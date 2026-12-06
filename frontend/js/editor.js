@@ -143,6 +143,11 @@
                     delay: 200,
                     maxWidth: Number(this.contentWidth || 820),
                     mode: 'both',
+                    // 清空设备切换条（Desktop / Tablet / Mobile）。
+                    // Vditor 默认给 ['desktop','tablet','mobile','mp-wechat','zhihu']，
+                    // 那几个设备宽度对桌面端 Markdown 编辑器没有意义，
+                    // 空数组时 Vditor 连容器都不渲染，预览直接按 maxWidth 排。
+                    actions: [],
                 hljs: {
                     enable: true,
                     lineNumber: false,
