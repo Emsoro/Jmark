@@ -1399,7 +1399,10 @@
         insertImage: insertImage,
         handleImageFiles: handleImageFiles,
         openPath: openPath,
-        save: saveFile
+        save: saveFile,
+        // 工具栏最右侧的大纲开关
+        toggleOutline: toggleOutline,
+        outlineEnabled: function () { return !!editor.outlineEnabled; }
     };
 
     var booted = false;

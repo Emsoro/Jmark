@@ -30,7 +30,11 @@
                 name: 'insert-image',
                 tip: '插入图片（本地文件转内嵌）',
                 tipPosition: 'n',
-                icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="2.6" y="4" width="14.8" height="12" rx="2"/><circle cx="7" cy="8.2" r="1.3"/><path d="M3.4 14.2 8 10.2l3 2.6 2.4-1.9 2.9 2.6"/></svg>',
+                icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">'
+                    + '<rect x="2.6" y="4" width="14.8" height="12" rx="2"/>'
+                    + '<circle cx="7" cy="8.2" r="1.3"/>'
+                    + '<path d="M3.4 14.2 8 10.2l3 2.6 2.4-1.9 2.9 2.6"/>'
+                    + '</svg>',
                 click: function () {
                     if (window.Jmark && window.Jmark.insertImage) window.Jmark.insertImage();
                 }
@@ -46,6 +50,30 @@
                 tip: '更多',
                 tipPosition: 'nw',
                 toolbar: ['outline', 'both', 'preview', 'fullscreen', 'emoji', 'content-theme', 'code-theme', 'devtools', 'info', 'help']
+            },
+            '|',
+            {
+                // 大纲开关：放在工具栏最右侧，点一下展开、再点折叠。
+                // 用自定义项而不是内置 'outline'，是为了让它始终可见并自带选中态
+                // （内置 outline 藏在「更多」子菜单里，且不反映当前状态）。
+                // 注意：自定义项只认 name / icon / click，className 无效，
+                // 选中态通过 [data-type] 属性选择器在 CSS 里表达。
+                name: 'jmark-outline-toggle',
+                tip: '大纲',
+                tipPosition: 'nw',
+                // 用实心填充：Vditor 的 `.vditor-toolbar__item svg` 设了
+                // stroke-width: 0，纯描边图标会被整条擦掉；fill 不受影响。
+                icon: '<svg viewBox="0 0 20 20" fill="currentColor">'
+                    + '<rect x="2.5" y="4.2" width="8.6" height="1.6" rx="0.8"/>'
+                    + '<rect x="2.5" y="9.2" width="8.6" height="1.6" rx="0.8"/>'
+                    + '<rect x="2.5" y="14.2" width="5.6" height="1.6" rx="0.8"/>'
+                    + '<path fill-rule="evenodd" d="M13.4 3.4h3.4c.66 0 1.2.54 1.2 1.2v10.8c0 .66-.54 1.2-1.2 1.2h-3.4c-.66 0-1.2-.54-1.2-1.2V4.6c0-.66.54-1.2 1.2-1.2zm.4 1.7v9.8h2.6V5.1h-2.6z"/>'
+                    + '</svg>',
+                click: function () {
+                    if (window.Jmark && window.Jmark.toggleOutline) {
+                        window.Jmark.toggleOutline();
+                    }
+                }
             }
         ];
     }
@@ -192,6 +220,7 @@
         this._pendingValue = null;
         this.applyTypography();
         this.applyOutlineWidth();
+        this.syncOutlineButton();
         if (this.onReady) this.onReady();
         if (!this._hasBeenReady) {
             this._hasBeenReady = true;
@@ -334,6 +363,33 @@
     };
 
     // ---- 视图选项 ----
+    /**
+     * 工具栏最右侧的大纲开关：负责「贴右布局」与「选中态」两件事。
+     *
+     * Vditor 的自定义 toolbar 项只接受 name / icon / click，加不了自定义 class，
+     * 所以挂载后从这里给 DOM 补类名：
+     *   - 父级 .vditor-toolbar__item 加 .tb-right → CSS 用 sticky 吸附在工具栏右侧
+     *   - 按钮本身按状态加 / 去 .jmark-on
+     *
+     * 这里不用 margin-left:auto：工具栏是 overflow-x:auto 的滚动容器，
+     * auto 外边距会把它推到滚动内容的最右端，内容超宽时按钮就跑出可视区了。
+     *
+     * 切模式会重建实例，所以每次 _afterReady 都要重新调用。
+     */
+    JmarkEditor.prototype.syncOutlineButton = function () {
+        if (!this.host) return;
+        var btn = this.host.querySelector('button[data-type="jmark-outline-toggle"]');
+        if (!btn) return;
+
+        var item = btn.closest('.vditor-toolbar__item');
+        if (item) {
+            item.classList.add('tb-right');
+        }
+
+        btn.classList.toggle('jmark-on', !!this.outlineEnabled);
+        btn.setAttribute('aria-pressed', this.outlineEnabled ? 'true' : 'false');
+    };
+
     JmarkEditor.prototype.setOutline = function (enabled) {
         this.outlineEnabled = !!enabled;
         if (!this.vditor) return;
@@ -343,6 +399,7 @@
             console.warn('[editor] outline toggle failed', e);
         }
         this.applyOutlineWidth();
+        this.syncOutlineButton();
     };
 
     JmarkEditor.prototype.toggleOutline = function () {

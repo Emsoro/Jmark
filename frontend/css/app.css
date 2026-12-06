@@ -420,6 +420,61 @@ body[data-appearance="dark"] #editorHost.vditor {
 #editorHost .vditor-toolbar__item button:hover { background: var(--hover); color: var(--text); }
 #editorHost .vditor-toolbar__divider { background: var(--line); }
 
+/* --------------------------------------------------------------------------
+   工具栏最右侧的大纲开关
+
+   它在 DOM 里是普通 toolbar 项（自定义 name 走 Vditor 的 default 分支）。
+   贴右与选中态由 JS 在挂载后处理（见 editor.js 的 syncOutlineButton）。
+
+   注意：工具栏是 overflow-x:auto 的横向滚动容器，给末尾项加 margin-left:auto
+   会把它推到「滚动内容」的最右侧 —— 内容比容器宽时按钮就跑到可视区之外了。
+   因此改为 sticky 定位吸附在容器右侧，无论怎么横向滚动都贴在可见范围内。
+   -------------------------------------------------------------------------- */
+#editorHost .vditor-toolbar__item.tb-right {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    /* 用背景色遮住从左侧滚过来的按钮，避免视觉重叠 */
+    background: var(--bg-sunken);
+    /* 左侧加一道分隔缝，区分「固定区」与「滚动区」 */
+    box-shadow: -8px 0 8px -6px var(--line);
+    padding-left: 4px;
+}
+
+/* 选中态：大纲展开时按钮高亮，一眼看出当前状态 */
+#editorHost .vditor-toolbar__item button[data-type="jmark-outline-toggle"] {
+    /* 保证图标有可见的尺寸与线宽（Vditor 默认 svg 尺寸偏小） */
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 4px;
+}
+#editorHost .vditor-toolbar__item button[data-type="jmark-outline-toggle"] svg {
+    width: 15px;
+    height: 15px;
+    display: block;
+    /* Vditor 的 `.vditor-toolbar__item svg` 里有 stroke-width: 0，
+       会把纯描边图标整个擦掉。这里的图标依赖描边，必须显式还回去。 */
+    stroke-width: 1.5;
+}
+
+/* 同理：工具栏里所有自定义的描边图标（如「插入图片」）都需要还原 stroke-width，
+   否则会被 Vditor 的 stroke-width: 0 抹掉。 */
+#editorHost .vditor-toolbar__item button[data-type="insert-image"] svg {
+    stroke-width: 1.5;
+}
+#editorHost .vditor-toolbar__item button[data-type="jmark-outline-toggle"].jmark-on {
+    background: var(--brand-soft);
+    color: var(--brand);
+    box-shadow: inset 0 0 0 1px var(--brand);
+}
+#editorHost .vditor-toolbar__item button[data-type="jmark-outline-toggle"].jmark-on:hover {
+    background: var(--brand);
+    color: var(--brand-on);
+}
+
 #editorHost .vditor-content { background: transparent; }
 #editorHost .vditor-reset {
     font-size: var(--editor-font-size);
