@@ -1041,13 +1041,8 @@
     function showAbout() {
         var html = [
             '<h3>Jmark ' + escapeHtml(state.appInfo.version) + '</h3>',
-            '<p>一个轻量的桌面 Markdown 编辑器：Vditor 负责编辑体验，TauriCPP（C++ + Win32 + WebView2）提供原生能力，'
-            + '前端资源全部内嵌在单个 exe 中，无需安装、无外部依赖。</p>',
-            '<table><tbody>',
-            '<tr><td>编辑器内核</td><th>Vditor ' + escapeHtml(state.appInfo.vditor) + '</th></tr>',
-            '<tr><td>应用框架</td><th>' + escapeHtml(state.appInfo.framework || 'TauriCPP') + '</th></tr>',
-            '<tr><td>运行环境</td><th>' + (Bridge.isNative ? '原生窗口（WebView2）' : '浏览器预览') + '</th></tr>',
-            '</tbody></table>',
+            '<p>一个轻量的桌面 Markdown 编辑器。单个程序文件，无需安装、无需联网，'
+            + '打开即用；文档始终保存在你选择的 .md 文件里。</p>',
             '<h3>快捷键</h3><p>Ctrl+N 新建 · Ctrl+O 打开 · Ctrl+S 保存 · Ctrl+F 查找 · Ctrl+P 打印</p>',
             '<h3>数据位置</h3><p>设置与草稿保存在本机应用数据目录；文档写回你选择的文件路径，不产生额外的临时文件。</p>'
         ].join('');
@@ -1266,7 +1261,8 @@
 
         // 项目方（无原生桥）时隐藏窗口控制按钮，避免误导
         document.body.classList.toggle('browser-mode', !Bridge.isNative);
-        $('#stEnv').textContent = Bridge.isNative ? 'TauriCPP · 原生' : '浏览器预览';
+        // 状态栏只表达「能否直接读写本地文件」这件事，不必暴露技术栈
+        $('#stEnv').textContent = Bridge.isNative ? '本地模式' : '浏览器预览';
         $('#stEnv').classList.toggle('readonly', !Bridge.isNative);
 
         setupMenus();

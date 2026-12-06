@@ -93,7 +93,7 @@
         var meta = [];
         meta.push('<meta charset="utf-8">');
         meta.push('<meta name="viewport" content="width=device-width,initial-scale=1">');
-        meta.push('<meta name="generator" content="Jmark (Vditor + TauriCPP)">');
+        meta.push('<meta name="generator" content="Jmark">');
         if (opts.sourcePath) {
             meta.push('<meta name="jmark-source" content="' + esc(opts.sourcePath) + '">');
         }
