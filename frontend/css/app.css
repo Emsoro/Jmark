@@ -440,32 +440,42 @@ body.is-maximized #btnMax .i-restore { display: block; }
    `padding-left = 大纲宽度`，让工具栏整体避开大纲侧栏。排在第一位的按钮
    因此也被推到了大纲右边 —— 看上去就不"贴左"了。
 
-   所以这里用绝对定位把按钮从文档流里摘出来：`left:0` 相对工具栏
-   （position:relative）的 border 盒左缘定位，不受 padding 影响 ——
-   无论大纲展开与否、Vditor 怎么改 padding-left，按钮都钉在最左。
+   所以这里用绝对定位把按钮从文档流里摘出来，`left` 写死为固定值 ——
+   既不受 Vditor 内联 paddingLeft 影响，也**不跟随大纲宽度**。
+   大纲开合时只有工具栏的内边距变（给侧栏让位），按钮始终钉在最左端。
 
-   同时必须用 !important 压掉 Vditor 的内联 paddingLeft，并在其中预留
-   按钮的宽度，否则后面的按钮会钻到它底下。
+   工具栏的 padding-left 必须用 !important 压掉 Vditor 的内联值，
+   并在其中预留按钮宽度，否则后面的按钮会钻到它底下。
    -------------------------------------------------------------------------- */
 #editorHost .vditor-toolbar {
     position: relative;
     /* --toolbar-lead = 按钮宽度(28) + 两侧留白(12) + 与后续按钮的间隙(8) */
     --toolbar-lead: 48px;
-    /* 大纲展开在左时要额外让出侧栏宽度。Vditor 原本用内联 paddingLeft 做这件事，
-       但那个值不包含我们新加的按钮。这里用 CSS 变量接管：
-       --outline-lead 由 JS 在大纲开合时写入（见 syncOutlineButton）。 */
-    padding-left: calc(var(--outline-lead, 0px) + var(--toolbar-lead)) !important;
+    /* 固定为按钮占位宽度，**不叠加大纲宽度**。
+
+       Vditor 默认会在大纲展开于左侧时给工具栏加 padding-left = 侧栏宽，
+       想让工具栏按钮与正文左缘对齐。但大纲其实在工具栏下方（.vditor-content
+       里），工具栏本身是整行横跨的，跟着缩进只会在左侧留出一大片空白。
+       这里统一覆盖掉，让工具栏始终从最左端排起。 */
+    padding-left: var(--toolbar-lead) !important;
 }
 
 #editorHost .vditor-toolbar__item.tb-left {
     position: absolute;
-    /* 跟随工具栏的左内边距一起右移，保证始终贴在大纲右缘 */
-    left: calc(var(--outline-lead, 0px) + 6px);
+    /* 固定在工具栏行最左端。刻意不叠加 --outline-lead：
+       大纲侧栏位于工具栏下方的 .vditor-content 里，只让工具栏的
+       内边距给侧栏让位即可，按钮本身不必跟着右移。 */
+    left: 6px;
     top: 50%;
     transform: translateY(-50%);
     z-index: 3;
     /* 用背景色盖住下方可能滑过的内容 */
     background: var(--bg-sunken);
+    /* 工具栏是 overflow-y:hidden + 定高，绝对定位元素不能撑满 100%，
+       否则图标会被上下裁掉。这里只留按钮本身的高度。 */
+    display: flex;
+    align-items: center;
+    height: 30px;
 }
 
 /* 选中态：大纲展开时按钮高亮，一眼看出当前状态 */

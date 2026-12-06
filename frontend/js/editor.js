@@ -274,7 +274,6 @@
     JmarkEditor.prototype.applyOutlineWidth = function () {
         if (!this.host) return;
         this.host.classList.toggle('has-outline', !!this.outlineEnabled);
-        this.syncToolbarLead();
     };
 
     // ---- 内容读写 ----
@@ -407,30 +406,6 @@
 
         btn.classList.toggle('jmark-on', !!this.outlineEnabled);
         btn.setAttribute('aria-pressed', this.outlineEnabled ? 'true' : 'false');
-
-        this.syncToolbarLead();
-    };
-
-    /**
-     * 让出大纲侧栏的宽度。
-     *
-     * 大纲展开在左侧时，工具栏整体要右移侧栏宽度，否则按钮会被侧栏压住。
-     * Vditor 原本用内联 style.paddingLeft 做这件事，但那个值不含我们新增的
-     * 大纲按钮，直接用会把按钮顶出可视区。这里改为写 CSS 变量，
-     * 由 app.css 里的 calc(var(--outline-lead) + var(--toolbar-lead)) 消费。
-     */
-    JmarkEditor.prototype.syncToolbarLead = function () {
-        if (!this.host) return;
-        var tb = this.host.querySelector('.vditor-toolbar');
-        if (!tb) return;
-        var ol = this.host.querySelector('.vditor-outline');
-        var lead = 0;
-        if (ol && ol.style.display !== 'none' && ol.offsetWidth > 0) {
-            // 大纲在左侧才需要避让（--right 变体不占左边）
-            var onLeft = !ol.classList.contains('vditor-outline--right');
-            lead = onLeft ? ol.offsetWidth : 0;
-        }
-        tb.style.setProperty('--outline-lead', lead + 'px');
     };
 
     JmarkEditor.prototype.setOutline = function (enabled) {
