@@ -1,13 +1,25 @@
-# ---- 构建产物 ----
+# ---------------------------------------------------------------
+# Jmark —— 构建产物
 # 只忽略项目根目录的构建输出；不要用裸 `dist/`，否则会把
 # frontend/vendor/vditor/dist（Vditor 静态资源）一起排除掉
+# ---------------------------------------------------------------
 /build/
 /out/
-/*.exe
-/*.pdb
-/*.ilk
+dist/
+!frontend/vendor/vditor/dist/
+
+# ---- 编译中间产物 ----
 *.obj
+*.pdb
+*.ilk
 *.lib
+*.exp
+*.d
+*.o
+*.lo
+*.slo
+*.gch
+*.pch
 
 # ---- Visual Studio ----
 .vs/
@@ -19,7 +31,7 @@ CMakeUserPresets.json
 CMakeCache.txt
 CMakeFiles/
 
-# ---- 运行时/临时 ----
+# ---- 运行时 / 临时 ----
 *.log
 temp_*.log
 *.tmp
@@ -28,7 +40,7 @@ Thumbs.db
 desktop.ini
 
 # ---- 图标生成的中间预览（成品是 src/app.ico 与 frontend/assets/*.png）----
-build/icon-preview/
+/build/icon-preview/
 
 # ---- 依赖与本地配置 ----
 node_modules/
