@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:;">
+    <title>Jmark</title>
+    <link rel="stylesheet" href="vendor/vditor/dist/index.css">
+    <link rel="stylesheet" href="css/themes.css">
+    <link rel="stylesheet" href="css/app.css">
+</head>
+<body data-theme="bloom" data-appearance="light">
+    <div id="app">
+        <!-- ===== 自绘标题栏（无边框窗口，拖拽区） ===== -->
+        <header id="titlebar">
+            <div class="tb-brand">
+                <img class="tb-logo" src="assets/jmark-64.png" width="18" height="18" alt="" aria-hidden="true">
+                <span class="tb-name">Jmark</span>
+            </div>
+
+            <nav class="tb-menu" id="menuBar">
+                <div class="menu" data-menu="file">
+                    <button class="menu-btn">文件</button>
+                    <div class="menu-pop">
+                        <button data-act="new">新建 <kbd>Ctrl+N</kbd></button>
+                        <button data-act="open">打开… <kbd>Ctrl+O</kbd></button>
+                        <button data-act="save">保存 <kbd>Ctrl+S</kbd></button>
+                        <button data-act="saveAs">另存为… <kbd>Ctrl+Shift+S</kbd></button>
+                        <div class="menu-sep"></div>
+                        <button data-act="reload">重新载入</button>
+                        <button data-act="reveal">在资源管理器中显示</button>
+                        <div class="menu-sep"></div>
+                        <button data-act="exportHtml">导出 HTML</button>
+                        <button data-act="exportMd">导出 Markdown 副本</button>
+                        <button data-act="exportTxt">导出纯文本</button>
+                        <button data-act="print">打印 / 存为 PDF…</button>
+                        <div class="menu-sep"></div>
+                        <button data-act="quit">退出 <kbd>Alt+F4</kbd></button>
+                    </div>
+                </div>
+                <div class="menu" data-menu="recent">
+                    <button class="menu-btn">最近</button>
+                    <div class="menu-pop" id="recentMenu"></div>
+                </div>
+                <div class="menu" data-menu="view">
+                    <button class="menu-btn">视图</button>
+                    <div class="menu-pop">
+                        <button data-act="mode-ir" data-radio="mode">即时渲染 <kbd>IR</kbd></button>
+                        <button data-act="mode-wysiwyg" data-radio="mode">所见即所得 <kbd>WYSIWYG</kbd></button>
+                        <button data-act="mode-sv" data-radio="mode">分屏预览 <kbd>SV</kbd></button>
+                        <div class="menu-sep"></div>
+                        <button data-act="toggleOutline" data-check="outline">大纲</button>
+                        <button data-act="toggleTypewriter" data-check="typewriter">打字机模式</button>
+                        <button data-act="toggleFocus" data-check="focus">专注模式</button>
+                        <button data-act="zoomIn">放大字号 <kbd>Ctrl+=</kbd></button>
+                        <button data-act="zoomOut">缩小字号 <kbd>Ctrl+-</kbd></button>
+                        <button data-act="zoomReset">重置字号 <kbd>Ctrl+0</kbd></button>
+                        <div class="menu-sep"></div>
+                        <button data-act="palette-bloom" data-radio="palette">晨樱 <kbd>Bloom</kbd></button>
+                        <button data-act="palette-lilac" data-radio="palette">薰衣草 <kbd>Lilac</kbd></button>
+                        <button data-act="palette-mocha" data-radio="palette">奶咖 <kbd>Mocha</kbd></button>
+                        <button data-act="palette-neon" data-radio="palette">霓虹蓝 <kbd>Neon</kbd></button>
+                        <div class="menu-sep"></div>
+                        <button data-act="theme-toggle" data-check="dark">切换明暗</button>
+                        <button data-act="settings">设置… <kbd>Ctrl+,</kbd></button>
+                    </div>
+                </div>
+                <div class="menu" data-menu="help">
+                    <button class="menu-btn">帮助</button>
+                    <div class="menu-pop">
+                        <button data-act="shortcuts">快捷键一览</button>
+                        <button data-act="markdownHelp">Markdown 语法</button>
+                        <button data-act="about">关于 Jmark</button>
+                    </div>
+                </div>
+            </nav>
+
+            <div class="tb-file" id="fileName" title="">
+                <span class="fname">未命名.md</span>
+                <span class="dirty-dot" id="dirtyDot" title="有未保存的修改">•</span>
+            </div>
+
+            <div class="tb-spacer"></div>
+
+            <div class="tb-actions">
+                <button class="tb-btn" id="btnSave" title="保存 (Ctrl+S)" aria-label="保存">
+                    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+                        <path d="M3.5 3.5h9L16.5 7.5v9h-13z"/>
+                        <path d="M6.5 3.5v4h6v-4M6.5 16.5v-5h7v5"/>
+                    </svg>
+                </button>
+                <button class="tb-btn" id="btnExport" title="导出" aria-label="导出">
+                    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M10 3v9M6.6 8.8 10 12.2l3.4-3.4M4 15.5h12"/>
+                    </svg>
+                </button>
+                <button class="tb-btn" id="btnTheme" title="切换明暗主题" aria-label="切换主题">
+                    <svg class="i-sun" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                        <circle cx="10" cy="10" r="3.4"/>
+                        <path d="M10 2.2v1.8M10 16v1.8M2.2 10h1.8M16 10h1.8M4.5 4.5l1.3 1.3M14.2 14.2l1.3 1.3M15.5 4.5l-1.3 1.3M5.8 14.2l-1.3 1.3"/>
+                    </svg>
+                    <svg class="i-moon" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M16.2 12.4A6.6 6.6 0 0 1 7.6 3.8a6.6 6.6 0 1 0 8.6 8.6z"/>
+                    </svg>
+                </button>
+                <span class="tb-sep"></span>
+                <button class="tb-btn win" id="btnMin" title="最小化" aria-label="最小化">
+                    <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.2"><path d="M2.5 6h7"/></svg>
+                </button>
+                <button class="tb-btn win" id="btnMax" title="最大化" aria-label="最大化">
+                    <svg class="i-max" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2">
+                        <rect x="2.6" y="2.6" width="6.8" height="6.8" rx="1"/>
+                    </svg>
+                    <svg class="i-restore" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2">
+                        <rect x="2.2" y="3.8" width="6" height="6" rx="1"/>
+                        <path d="M4.2 3.8V2.6a.6.6 0 0 1 .6-.6h4.6a.6.6 0 0 1 .6.6v4.6a.6.6 0 0 1-.6.6H8.2"/>
+                    </svg>
+                </button>
+                <button class="tb-btn win close" id="btnClose" title="关闭" aria-label="关闭">
+                    <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>
+                </button>
+            </div>
+        </header>
+
+        <!-- ===== 编辑区 ===== -->
+        <main id="main">
+            <div id="editorHost"></div>
+
+            <!-- 欢迎页 / 空文档提示 -->
+            <div id="welcome" class="hidden">
+                <div class="welcome-inner">
+                    <h1>Jmark</h1>
+                    <p class="sub">轻量 Markdown 编辑器 · Vditor + TauriCPP</p>
+                    <div class="welcome-actions">
+                        <button data-act="new">新建文档 <kbd>Ctrl+N</kbd></button>
+                        <button data-act="open">打开文件 <kbd>Ctrl+O</kbd></button>
+                        <button data-act="demo" class="ghost">查看示例</button>
+                    </div>
+                    <div class="welcome-recent" id="welcomeRecent"></div>
+                    <p class="hint">提示：把 .md 文件拖进窗口即可直接打开</p>
+                </div>
+            </div>
+
+            <!-- 查找 / 替换 -->
+            <div id="findPanel" class="panel hidden">
+                <div class="fp-row">
+                    <input id="fpFind" type="text" placeholder="查找内容" spellcheck="false">
+                    <span class="fp-count" id="fpCount">0/0</span>
+                    <button id="fpPrev" title="上一个">↑</button>
+                    <button id="fpNext" title="下一个">↓</button>
+                    <button id="fpClose" class="fp-x" title="关闭 (Esc)">×</button>
+                </div>
+                <div class="fp-row">
+                    <input id="fpReplace" type="text" placeholder="替换为" spellcheck="false">
+                    <button id="fpReplaceOne" title="替换当前">替换</button>
+                    <button id="fpReplaceAll" title="全部替换">全部替换</button>
+                </div>
+                <div class="fp-row fp-opts">
+                    <label><input type="checkbox" id="fpCase"> 区分大小写</label>
+                    <label><input type="checkbox" id="fpWhole"> 全词匹配</label>
+                </div>
+            </div>
+
+            <!-- 设置 -->
+            <div id="settingsPanel" class="panel hidden">
+                <div class="pn-head">
+                    <span>设置</span>
+                    <button class="fp-x" id="settingsClose" title="关闭">×</button>
+                </div>
+                <div class="pn-body">
+                    <label class="set-row">
+                        <span>配色</span>
+                        <select id="setPalette">
+                            <option value="bloom">晨樱 Bloom</option>
+                            <option value="lilac">薰衣草 Lilac</option>
+                            <option value="mocha">奶咖 Mocha</option>
+                            <option value="neon">霓虹蓝 Neon Blue</option>
+                        </select>
+                    </label>
+                    <label class="set-row">
+                        <span>明暗</span>
+                        <select id="setAppearance">
+                            <option value="auto">跟随系统</option>
+                            <option value="light">浅色</option>
+                            <option value="dark">深色</option>
+                        </select>
+                    </label>
+                    <label class="set-row">
+                        <span>正文配色</span>
+                        <select id="setContentTheme">
+                            <option value="light">Light</option>
+                            <option value="wechat">微信公众号</option>
+                            <option value="ant-design">Ant Design</option>
+                            <option value="dark">Dark</option>
+                        </select>
+                    </label>
+                    <label class="set-row">
+                        <span>代码高亮</span>
+                        <select id="setCodeTheme">
+                            <option value="github">GitHub</option>
+                            <option value="github-dark">GitHub Dark</option>
+                            <option value="atom-one-light">Atom One Light</option>
+                            <option value="atom-one-dark">Atom One Dark</option>
+                            <option value="monokai">Monokai</option>
+                            <option value="vs2015">VS2015</option>
+                        </select>
+                    </label>
+                    <label class="set-row">
+                        <span>默认编辑模式</span>
+                        <select id="setMode">
+                            <option value="ir">即时渲染（IR）</option>
+                            <option value="wysiwyg">所见即所得</option>
+                            <option value="sv">分屏预览（SV）</option>
+                        </select>
+                    </label>
+                    <label class="set-row">
+                        <span>正文字号</span>
+                        <input type="range" id="setFontSize" min="12" max="24" step="1">
+                        <b id="setFontSizeVal">15px</b>
+                    </label>
+                    <label class="set-row">
+                        <span>正文宽度</span>
+                        <input type="range" id="setWidth" min="600" max="1400" step="20">
+                        <b id="setWidthVal">820px</b>
+                    </label>
+                    <label class="set-row">
+                        <span>自动保存草稿</span>
+                        <input type="checkbox" id="setAutoSave">
+                    </label>
+                    <p class="set-note">设置、最近文档与草稿保存在本机应用数据中，重启后自动恢复。</p>
+                    <div class="set-actions">
+                        <button id="btnResetSettings" class="link-btn danger">恢复默认设置</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 通用信息弹层 -->
+            <div id="infoPanel" class="panel hidden">
+                <div class="pn-head">
+                    <span id="infoTitle">信息</span>
+                    <button class="fp-x" id="infoClose" title="关闭">×</button>
+                </div>
+                <div class="pn-body" id="infoBody"></div>
+            </div>
+
+            <div id="dropHint" class="hidden"><span>松开以打开文件</span></div>
+        </main>
+
+        <!-- ===== 状态栏 ===== -->
+        <footer id="statusbar">
+            <span class="st-item" id="stCursor">行 1, 列 1</span>
+            <span class="st-sep"></span>
+            <span class="st-item" id="stCount">0 字</span>
+            <span class="st-sep"></span>
+            <span class="st-item" id="stMode">即时渲染</span>
+            <span class="st-spacer"></span>
+            <span class="st-item" id="stEncoding">UTF-8</span>
+            <span class="st-sep"></span>
+            <span class="st-item" id="stEol">LF</span>
+            <span class="st-sep"></span>
+            <span class="st-item" id="stSave">已保存</span>
+            <span class="st-sep"></span>
+            <span class="st-item st-env" id="stEnv">浏览器预览</span>
+        </footer>
+    </div>
+
+    <div id="toast"></div>
+
+    <script src="js/bridge.js"></script>
+    <script src="js/store.js"></script>
+    <script src="js/demo.js"></script>
+    <script src="vendor/vditor/dist/index.min.js"></script>
+    <script src="js/exporter.js"></script>
+    <script src="js/editor.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,307 @@
+/* ==========================================================================
+   Jmark 配色主题 —— 取自 Silkit（D:\Cplusplus\Silkit）
+
+   四套主题：晨樱 bloom / 薰衣草 lilac / 奶咖 mocha / 霓虹蓝 neon
+
+   命名映射：Silkit 用 --bg-0..3 / --border / --accent / --text-dim，
+   Jmark 外壳用 --bg / --bg-sunken / --line / --brand / --text-muted。
+   这里做一对一转换，颜色值本身保持不变，保证两套产品观感一致。
+
+   色板与明暗是两个正交维度（见 app.css 顶部说明）：本文件只定义色板，
+   明暗由 body[data-appearance="light|dark"] 控制。深色时各主题的主色
+   通过下方的组合选择器提亮，保证在深底上仍然可读。
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   晨樱 Bloom —— 低饱和玫瑰 + 梅子墨色（Silkit 默认主题）
+   -------------------------------------------------------------------------- */
+body[data-theme="bloom"] {
+    color-scheme: light;
+
+    --brand: #C2255C;
+    --brand-hover: #A81D4E;
+    --brand-soft: #FCE7EF;
+    --brand-on: #FFFFFF;
+    --accent-2: #7C5CD6;
+
+    --bg: #FFF7F9;
+    --bg-sunken: #FCEFF3;
+    --bg-elevated: #FFFFFF;
+    --bg-titlebar: #FDF2F5;
+    --bg-stripe: #FEFAFB;
+
+    --line: #F1DEE5;
+    --line-strong: #B07F95;
+
+    --text: #3B2A33;
+    --text-muted: #7F6775;
+    --text-faint: #947E8A;
+
+    --hover: #FCEFF3;
+    --active: #F8E1E8;
+
+    --ok: #197A50;
+    --warn: #A15C00;
+    --danger: #C92A2A;
+    --info: #1C64B0;
+
+    --selection: #F9D3E0;
+    --focus-ring: rgba(194, 37, 92, .30);
+    --scroll-thumb: #E4C6D1;
+
+    --shadow-panel: 0 10px 30px rgba(92, 35, 55, .12), 0 2px 6px rgba(92, 35, 55, .06);
+
+    /* 代码高亮：Silkit 的 syntax token 映射到 hljs 常用类 */
+    --syntax-keyword: #A61E5A;
+    --syntax-string: #1F6F5C;
+    --syntax-number: #6D4FC4;
+    --syntax-comment: #7F6775;
+    --syntax-function: #96543C;
+    --syntax-type: #1C64B0;
+    --syntax-operator: #5C4652;
+    --syntax-line: #FFF0F5;
+}
+
+/* --------------------------------------------------------------------------
+   薰衣草 Lilac —— 紫罗兰主色 + 冷白底
+   -------------------------------------------------------------------------- */
+body[data-theme="lilac"] {
+    color-scheme: light;
+
+    --brand: #6A45EC;
+    --brand-hover: #5733D6;
+    --brand-soft: #EFEAFE;
+    --brand-on: #FFFFFF;
+    --accent-2: #0D7C67;
+
+    --bg: #F7F6FB;
+    --bg-sunken: #F3EFFD;
+    --bg-elevated: #FFFFFF;
+    --bg-titlebar: #FBFAFE;
+    --bg-stripe: #FBFAFE;
+
+    --line: #E7E1F4;
+    --line-strong: #8A7CA8;
+
+    --text: #1E1A2B;
+    --text-muted: #615B72;
+    --text-faint: #8B85A0;
+
+    --hover: #F3EFFD;
+    --active: #E9E2FB;
+
+    --ok: #17855C;
+    --warn: #A15C00;
+    --danger: #C93B3B;
+    --info: #2C5BD8;
+
+    --selection: #E3DBFB;
+    --focus-ring: rgba(106, 69, 236, .30);
+    --scroll-thumb: #D8CDF2;
+
+    --shadow-panel: 0 10px 30px rgba(46, 30, 90, .14), 0 2px 6px rgba(46, 30, 90, .07);
+
+    --syntax-keyword: #6B21C8;
+    --syntax-string: #1F6F5C;
+    --syntax-number: #A61E5A;
+    --syntax-comment: #615B72;
+    --syntax-function: #96543C;
+    --syntax-type: #2C5BD8;
+    --syntax-operator: #574F66;
+    --syntax-line: #F5F1FE;
+}
+
+/* --------------------------------------------------------------------------
+   奶咖 Mocha —— 焦糖暖中性，长时间录入不刺眼
+   -------------------------------------------------------------------------- */
+body[data-theme="mocha"] {
+    color-scheme: light;
+
+    --brand: #96563D;
+    --brand-hover: #854B35;
+    --brand-soft: #F7E9E0;
+    --brand-on: #FFFFFF;
+    --accent-2: #2F7D6B;
+
+    --bg: #FBF7F3;
+    --bg-sunken: #F6EFE8;
+    --bg-elevated: #FFFFFF;
+    --bg-titlebar: #FEFCF9;
+    --bg-stripe: #FEFCF9;
+
+    --line: #F0E4D8;
+    --line-strong: #AE8767;
+
+    --text: #3A2E26;
+    --text-muted: #7A675A;
+    --text-faint: #94816F;
+
+    --hover: #F6EFE8;
+    --active: #EFE4D8;
+
+    --ok: #197A50;
+    --warn: #A15C00;
+    --danger: #C92A2A;
+    --info: #1C64B0;
+
+    --selection: #F0DCCD;
+    --focus-ring: rgba(154, 91, 66, .30);
+    --scroll-thumb: #DFC9B6;
+
+    --shadow-panel: 0 10px 30px rgba(90, 60, 40, .14), 0 2px 6px rgba(90, 60, 40, .07);
+
+    --syntax-keyword: #8A3E22;
+    --syntax-string: #1F6F5C;
+    --syntax-number: #6D4FC4;
+    --syntax-comment: #7A675A;
+    --syntax-function: #9A5B42;
+    --syntax-type: #1C64B0;
+    --syntax-operator: #5C4A3E;
+    --syntax-line: #FBF2EA;
+}
+
+/* --------------------------------------------------------------------------
+   霓虹蓝 Neon Blue —— 冷白底 + 电光蓝
+   -------------------------------------------------------------------------- */
+body[data-theme="neon"] {
+    color-scheme: light;
+
+    --brand: #0A66C2;
+    --brand-hover: #0857A6;
+    --brand-soft: #E3EEFC;
+    --brand-on: #FFFFFF;
+    --accent-2: #5B3DF5;
+
+    --bg: #F4F7FC;
+    --bg-sunken: #E9F0FA;
+    --bg-elevated: #FFFFFF;
+    --bg-titlebar: #F8FBFF;
+    --bg-stripe: #F8FBFF;
+
+    --line: #DCE6F5;
+    --line-strong: #7C90AE;
+
+    --text: #101828;
+    --text-muted: #4E5F76;
+    --text-faint: #7E8FA6;
+
+    --hover: #E9F0FA;
+    --active: #DCE7F7;
+
+    --ok: #0E7C46;
+    --warn: #A15C00;
+    --danger: #C93B3B;
+    --info: #2563EB;
+
+    --selection: #CFE3FA;
+    --focus-ring: rgba(11, 111, 209, .30);
+    --scroll-thumb: #C9D8EA;
+
+    --shadow-panel: 0 10px 30px rgba(20, 40, 80, .14), 0 2px 6px rgba(20, 40, 80, .08);
+
+    --syntax-keyword: #0B6BA8;
+    --syntax-string: #187A50;
+    --syntax-number: #7A3FB8;
+    --syntax-comment: #5E6E80;
+    --syntax-function: #A34700;
+    --syntax-type: #1F5BB5;
+    --syntax-operator: #3E4C5C;
+    --syntax-line: #F1F6FD;
+}
+
+/* ==========================================================================
+   深色变体：只覆盖强调色与选中态
+
+   表面色（--bg / --bg-sunken / --text …）统一由 app.css 的
+   body[data-appearance="dark"] 提供，避免每个主题重复写一遍深色面板色。
+   这里只调整主色亮度 —— 浅色的玫瑰/紫罗兰/焦糖在深底上会发闷，需要提亮；
+   同时把 --brand-on 改成深色，保证按钮上的文字仍是深字浅底。
+   ========================================================================== */
+
+body[data-theme="bloom"][data-appearance="dark"] {
+    --brand: #F06595;
+    --brand-hover: #FF85AC;
+    --brand-soft: #3A2230;
+    --brand-on: #1F141A;
+    --accent-2: #A78BFA;
+    --selection: #573243;
+    --focus-ring: rgba(240, 101, 149, .35);
+    --bg: #17121A;
+    --bg-sunken: #1F141A;
+    --bg-elevated: #2A1B23;
+    --bg-titlebar: #141016;
+    --line: #3A2530;
+    --line-strong: #4A2F3E;
+    --text: #F4E9EF;
+    --text-muted: #B7A2AE;
+    --text-faint: #9A848F;
+    --hover: #2A1B23;
+    --active: #3A2530;
+    --scroll-thumb: #4D3341;
+}
+
+body[data-theme="lilac"][data-appearance="dark"] {
+    --brand: #A78BFA;
+    --brand-hover: #BCA6FF;
+    --brand-soft: #3C2C5E;
+    --brand-on: #1B1428;
+    --accent-2: #2DD4BF;
+    --selection: #4A3768;
+    --focus-ring: rgba(167, 139, 250, .35);
+    --bg: #16131F;
+    --bg-sunken: #1B1428;
+    --bg-elevated: #241B33;
+    --bg-titlebar: #131019;
+    --line: #31254A;
+    --line-strong: #3D2F5C;
+    --text: #F2ECFA;
+    --text-muted: #CFC2E4;
+    --text-faint: #9D8FB8;
+    --hover: #241B33;
+    --active: #31254A;
+    --scroll-thumb: #42345C;
+}
+
+body[data-theme="mocha"][data-appearance="dark"] {
+    --brand: #E8B58F;
+    --brand-hover: #F2C9A8;
+    --brand-soft: #3E2C20;
+    --brand-on: #1A1411;
+    --accent-2: #5FBFA8;
+    --selection: #4A3628;
+    --focus-ring: rgba(232, 181, 143, .35);
+    --bg: #15100D;
+    --bg-sunken: #1A1411;
+    --bg-elevated: #221A15;
+    --bg-titlebar: #120E0B;
+    --line: #2F241C;
+    --line-strong: #3D2F25;
+    --text: #F7EFE7;
+    --text-muted: #D8C7B7;
+    --text-faint: #AC9885;
+    --hover: #221A15;
+    --active: #2F241C;
+    --scroll-thumb: #42332A;
+}
+
+body[data-theme="neon"][data-appearance="dark"] {
+    --brand: #3FD8F2;
+    --brand-hover: #71E7FA;
+    --brand-soft: #123A48;
+    --brand-on: #04191D;
+    --accent-2: #8B7BFF;
+    --selection: #16465A;
+    --focus-ring: rgba(63, 216, 242, .35);
+    --bg: #070B14;
+    --bg-sunken: #0C1424;
+    --bg-elevated: #16213A;
+    --bg-titlebar: #060911;
+    --line: #24314C;
+    --line-strong: #2F3F5E;
+    --text: #E6EDF7;
+    --text-muted: #A9B6C9;
+    --text-faint: #8FA0B8;
+    --hover: #16213A;
+    --active: #1F2C49;
+    --scroll-thumb: #2E3A52;
+}
