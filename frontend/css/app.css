@@ -431,24 +431,41 @@ body.is-maximized #btnMax .i-restore { display: block; }
 #editorHost .vditor-toolbar__divider { background: var(--line); }
 
 /* --------------------------------------------------------------------------
-   工具栏最右侧的大纲开关
+   工具栏最左侧的大纲开关
 
-   它在 DOM 里是普通 toolbar 项（自定义 name 走 Vditor 的 default 分支）。
-   贴右与选中态由 JS 在挂载后处理（见 editor.js 的 syncOutlineButton）。
+   它在 DOM 里是普通 toolbar 项（自定义 name 走 Vditor 的 default 分支），
+   且排在 toolbar 数组第一位。
 
-   注意：工具栏是 overflow-x:auto 的横向滚动容器，给末尾项加 margin-left:auto
-   会把它推到「滚动内容」的最右侧 —— 内容比容器宽时按钮就跑到可视区之外了。
-   因此改为 sticky 定位吸附在容器右侧，无论怎么横向滚动都贴在可见范围内。
+   坑：大纲展开在左侧时，Vditor 会给整个工具栏设置
+   `padding-left = 大纲宽度`，让工具栏整体避开大纲侧栏。排在第一位的按钮
+   因此也被推到了大纲右边 —— 看上去就不"贴左"了。
+
+   所以这里用绝对定位把按钮从文档流里摘出来：`left:0` 相对工具栏
+   （position:relative）的 border 盒左缘定位，不受 padding 影响 ——
+   无论大纲展开与否、Vditor 怎么改 padding-left，按钮都钉在最左。
+
+   同时必须用 !important 压掉 Vditor 的内联 paddingLeft，并在其中预留
+   按钮的宽度，否则后面的按钮会钻到它底下。
    -------------------------------------------------------------------------- */
-#editorHost .vditor-toolbar__item.tb-right {
-    position: sticky;
-    right: 0;
-    z-index: 2;
-    /* 用背景色遮住从左侧滚过来的按钮，避免视觉重叠 */
+#editorHost .vditor-toolbar {
+    position: relative;
+    /* --toolbar-lead = 按钮宽度(28) + 两侧留白(12) + 与后续按钮的间隙(8) */
+    --toolbar-lead: 48px;
+    /* 大纲展开在左时要额外让出侧栏宽度。Vditor 原本用内联 paddingLeft 做这件事，
+       但那个值不包含我们新加的按钮。这里用 CSS 变量接管：
+       --outline-lead 由 JS 在大纲开合时写入（见 syncOutlineButton）。 */
+    padding-left: calc(var(--outline-lead, 0px) + var(--toolbar-lead)) !important;
+}
+
+#editorHost .vditor-toolbar__item.tb-left {
+    position: absolute;
+    /* 跟随工具栏的左内边距一起右移，保证始终贴在大纲右缘 */
+    left: calc(var(--outline-lead, 0px) + 6px);
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 3;
+    /* 用背景色盖住下方可能滑过的内容 */
     background: var(--bg-sunken);
-    /* 左侧加一道分隔缝，区分「固定区」与「滚动区」 */
-    box-shadow: -8px 0 8px -6px var(--line);
-    padding-left: 4px;
 }
 
 /* 选中态：大纲展开时按钮高亮，一眼看出当前状态 */

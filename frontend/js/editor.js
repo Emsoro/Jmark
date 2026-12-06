@@ -18,6 +18,33 @@
     /** 工具栏：只保留对桌面 Markdown 编辑有用的项，去掉上传/录音等依赖服务端的入口 */
     function buildToolbar() {
         return [
+            {
+                // 大纲开关：固定在工具栏最左侧，点一下展开、再点折叠。
+                // 放在数组首位以保证 DOM 顺序也在最前 —— 工具栏窄到需要横向滚动时，
+                // 靠前的项始终在初始可视区内，不会被挤出屏幕。
+                // 用自定义项而不是内置 'outline'，是为了让它始终可见并自带选中态
+                // （内置 outline 藏在「更多」子菜单里，且不反映当前状态）。
+                // 注意：自定义项只认 name / icon / click，className 无效，
+                // 选中态通过 [data-type] 属性选择器在 CSS 里表达。
+                name: 'jmark-outline-toggle',
+                tip: '大纲',
+                // 在最左边，用 nw 让提示框向左下展开，避免溢出到窗口外
+                tipPosition: 'nw',
+                // 用实心填充：Vditor 的 `.vditor-toolbar__item svg` 设了
+                // stroke-width: 0，纯描边图标会被整条擦掉；fill 不受影响。
+                icon: '<svg viewBox="0 0 20 20" fill="currentColor">'
+                    + '<rect x="2.5" y="4.2" width="8.6" height="1.6" rx="0.8"/>'
+                    + '<rect x="2.5" y="9.2" width="8.6" height="1.6" rx="0.8"/>'
+                    + '<rect x="2.5" y="14.2" width="5.6" height="1.6" rx="0.8"/>'
+                    + '<path fill-rule="evenodd" d="M13.4 3.4h3.4c.66 0 1.2.54 1.2 1.2v10.8c0 .66-.54 1.2-1.2 1.2h-3.4c-.66 0-1.2-.54-1.2-1.2V4.6c0-.66.54-1.2 1.2-1.2zm.4 1.7v9.8h2.6V5.1h-2.6z"/>'
+                    + '</svg>',
+                click: function () {
+                    if (window.Jmark && window.Jmark.toggleOutline) {
+                        window.Jmark.toggleOutline();
+                    }
+                }
+            },
+            '|',
             'headings',
             'bold', 'italic', 'strike',
             '|',
@@ -50,30 +77,6 @@
                 tip: '更多',
                 tipPosition: 'nw',
                 toolbar: ['outline', 'both', 'preview', 'fullscreen', 'emoji', 'content-theme', 'code-theme', 'devtools', 'info', 'help']
-            },
-            '|',
-            {
-                // 大纲开关：放在工具栏最右侧，点一下展开、再点折叠。
-                // 用自定义项而不是内置 'outline'，是为了让它始终可见并自带选中态
-                // （内置 outline 藏在「更多」子菜单里，且不反映当前状态）。
-                // 注意：自定义项只认 name / icon / click，className 无效，
-                // 选中态通过 [data-type] 属性选择器在 CSS 里表达。
-                name: 'jmark-outline-toggle',
-                tip: '大纲',
-                tipPosition: 'nw',
-                // 用实心填充：Vditor 的 `.vditor-toolbar__item svg` 设了
-                // stroke-width: 0，纯描边图标会被整条擦掉；fill 不受影响。
-                icon: '<svg viewBox="0 0 20 20" fill="currentColor">'
-                    + '<rect x="2.5" y="4.2" width="8.6" height="1.6" rx="0.8"/>'
-                    + '<rect x="2.5" y="9.2" width="8.6" height="1.6" rx="0.8"/>'
-                    + '<rect x="2.5" y="14.2" width="5.6" height="1.6" rx="0.8"/>'
-                    + '<path fill-rule="evenodd" d="M13.4 3.4h3.4c.66 0 1.2.54 1.2 1.2v10.8c0 .66-.54 1.2-1.2 1.2h-3.4c-.66 0-1.2-.54-1.2-1.2V4.6c0-.66.54-1.2 1.2-1.2zm.4 1.7v9.8h2.6V5.1h-2.6z"/>'
-                    + '</svg>',
-                click: function () {
-                    if (window.Jmark && window.Jmark.toggleOutline) {
-                        window.Jmark.toggleOutline();
-                    }
-                }
             }
         ];
     }
@@ -271,6 +274,7 @@
     JmarkEditor.prototype.applyOutlineWidth = function () {
         if (!this.host) return;
         this.host.classList.toggle('has-outline', !!this.outlineEnabled);
+        this.syncToolbarLead();
     };
 
     // ---- 内容读写 ----
@@ -379,15 +383,15 @@
 
     // ---- 视图选项 ----
     /**
-     * 工具栏最右侧的大纲开关：负责「贴右布局」与「选中态」两件事。
+     * 工具栏最左侧的大纲开关：负责「贴左布局」与「选中态」两件事。
      *
      * Vditor 的自定义 toolbar 项只接受 name / icon / click，加不了自定义 class，
      * 所以挂载后从这里给 DOM 补类名：
-     *   - 父级 .vditor-toolbar__item 加 .tb-right → CSS 用 sticky 吸附在工具栏右侧
+     *   - 父级 .vditor-toolbar__item 加 .tb-left → CSS 用 sticky 吸附在工具栏左侧
      *   - 按钮本身按状态加 / 去 .jmark-on
      *
-     * 这里不用 margin-left:auto：工具栏是 overflow-x:auto 的滚动容器，
-     * auto 外边距会把它推到滚动内容的最右端，内容超宽时按钮就跑出可视区了。
+     * 按钮本身已经排在 toolbar 数组第一位，DOM 顺序天然在最前；
+     * 这里补类名只是为了保证「横向滚动时仍贴住左边缘」。
      *
      * 切模式会重建实例，所以每次 _afterReady 都要重新调用。
      */
@@ -398,11 +402,35 @@
 
         var item = btn.closest('.vditor-toolbar__item');
         if (item) {
-            item.classList.add('tb-right');
+            item.classList.add('tb-left');
         }
 
         btn.classList.toggle('jmark-on', !!this.outlineEnabled);
         btn.setAttribute('aria-pressed', this.outlineEnabled ? 'true' : 'false');
+
+        this.syncToolbarLead();
+    };
+
+    /**
+     * 让出大纲侧栏的宽度。
+     *
+     * 大纲展开在左侧时，工具栏整体要右移侧栏宽度，否则按钮会被侧栏压住。
+     * Vditor 原本用内联 style.paddingLeft 做这件事，但那个值不含我们新增的
+     * 大纲按钮，直接用会把按钮顶出可视区。这里改为写 CSS 变量，
+     * 由 app.css 里的 calc(var(--outline-lead) + var(--toolbar-lead)) 消费。
+     */
+    JmarkEditor.prototype.syncToolbarLead = function () {
+        if (!this.host) return;
+        var tb = this.host.querySelector('.vditor-toolbar');
+        if (!tb) return;
+        var ol = this.host.querySelector('.vditor-outline');
+        var lead = 0;
+        if (ol && ol.style.display !== 'none' && ol.offsetWidth > 0) {
+            // 大纲在左侧才需要避让（--right 变体不占左边）
+            var onLeft = !ol.classList.contains('vditor-outline--right');
+            lead = onLeft ? ol.offsetWidth : 0;
+        }
+        tb.style.setProperty('--outline-lead', lead + 'px');
     };
 
     JmarkEditor.prototype.setOutline = function (enabled) {

@@ -12,7 +12,7 @@
     var K_DRAFT = 'jmark.draft.v1';
 
     var DEFAULT_SETTINGS = {
-        palette: 'bloom',         // bloom | lilac | mocha | neon（见 css/themes.css）
+        palette: 'neon',          // bloom | lilac | mocha | neon（见 css/themes.css）
         appearance: 'auto',       // auto | light | dark
         contentTheme: 'light',    // Vditor 正文配色
         codeTheme: 'github',      // Vditor 代码高亮
