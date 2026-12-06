@@ -6,6 +6,11 @@
      data-theme       色板（bloom / lilac / mocha / neon，见 themes.css）
      data-appearance  light | dark
    这样「晨樱 + 深色」这类组合也能成立，而不是把明暗塞进主题里。
+
+   深色采用「熊猫配色」：只把外壳（标题栏 / 菜单 / 状态栏 / 面板 / 大纲）
+   压深，正文纸张保持色板的浅色。因此正文相关的颜色必须走独立的
+   --paper-* 变量，不能和外壳共用 --bg / --text —— 否则一提亮文字，
+   外壳和正文就会互相拉扯。
    ========================================================================== */
 
 :root {
@@ -25,6 +30,13 @@
     --text: #23252b;
     --text-muted: #6b7280;
     --text-faint: #9aa1ad;
+    /* 正文纸张：浅色下与外壳一致，深色下保持不变（熊猫配色的核心） */
+    --paper: #ffffff;
+    --paper-text: #23252b;
+    --paper-muted: #6b7280;
+    --paper-line: #e6e8ee;
+    --paper-code-bg: #f2f3f7;
+    --paper-code-text: #b4451d;
     --hover: #f1f2f6;
     --active: #e8ebf3;
     --danger: #e5484d;
@@ -67,6 +79,16 @@ body[data-appearance="dark"] {
     --selection: #2c3556;
     --scroll-thumb: #3a3f4b;
     --shadow-panel: 0 14px 36px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
+
+    /* 正文纸张保持浅色：这里显式锁定为色板自己的浅色值。
+       themes.css 会在 body[data-theme=...][data-appearance="dark"] 里
+       用各主题的浅色重新覆盖，确保「晨樱深色」的纸仍是晨樱的粉白。 */
+    --paper: #ffffff;
+    --paper-text: #23252b;
+    --paper-muted: #6b7280;
+    --paper-line: #e6e8ee;
+    --paper-code-bg: #f2f3f7;
+    --paper-code-text: #b4451d;
 }
 
 * { box-sizing: border-box; }
@@ -347,6 +369,7 @@ body.is-maximized #btnMax .i-restore { display: block; }
     flex: 1 1 auto;
     min-height: 0;
     display: flex;
+    /* 编辑区外围（大纲与正文之间的底色）跟随外壳，正文纸张由 #editorHost 负责 */
     background: var(--bg);
     overflow: hidden;
 }
@@ -359,18 +382,32 @@ body.is-maximized #btnMax .i-restore { display: block; }
     display: flex;
 }
 
-#editorHost > .vditor {
+/* 注意：Vditor 直接挂载在 #editorHost 上，因此 #editorHost 自己就是 .vditor 元素
+   （同时带 .vditor--dark）。用后代选择器 `> .vditor` 是匹配不到的 —— 之前
+   正文背景一直是 .vditor--dark 的 #24292e 就是这个原因。 */
+#editorHost.vditor {
     flex: 1 1 auto;
     border: 0 !important;
-    background: transparent;
+    /* 正文纸张：深色模式下这里仍是色板的浅色底 */
+    background: var(--paper);
+}
+
+/* 熊猫配色：外壳深、纸张浅，两者交界处需要一条明确的边界，
+   否则正文像是「浮」在深色工具栏下面，缺乏容器感。 */
+body[data-appearance="dark"] #editorHost.vditor {
+    box-shadow: inset 0 0 0 1px var(--line);
 }
 
 /* Vditor 内部尺寸与配色适配 */
 #editorHost .vditor-toolbar {
+    /* 工具栏属于外壳：用不透明的表面色盖住下面浅色的纸张底 */
     background: var(--bg-sunken);
     border-bottom: 1px solid var(--line);
     padding-left: 8px;
-    /* 工具栏单行显示，窄窗口时横向滚动而不是折行 */
+    /* Vditor 的工具栏默认不是 flex 容器：直接写 flex-wrap 无效，会按行内块
+       自然换行成多行（窄窗口下尤其明显）。这里显式设为 flex 才能单行 + 横向滚动。 */
+    display: flex;
+    align-items: center;
     flex-wrap: nowrap;
     overflow-x: auto;
     overflow-y: hidden;
@@ -387,7 +424,7 @@ body.is-maximized #btnMax .i-restore { display: block; }
 #editorHost .vditor-reset {
     font-size: var(--editor-font-size);
     max-width: var(--editor-width);
-    color: var(--text);
+    color: var(--paper-text);
 }
 #editorHost .vditor-reset > * { max-width: 100%; }
 
@@ -395,18 +432,98 @@ body.is-maximized #btnMax .i-restore { display: block; }
 #editorHost .vditor-wysiwyg,
 #editorHost .vditor-ir,
 #editorHost .vditor-sv { padding: 0 6%; }
-#editorHost .vditor-preview { border-left: 1px solid var(--line); background: var(--bg-sunken); }
+#editorHost .vditor-preview {
+    border-left: 1px solid var(--paper-line);
+    background: var(--paper);
+}
 
-body[data-appearance="dark"] #editorHost .vditor {
-    --panel-background-color: var(--bg-sunken);
-    --textarea-background-color: var(--bg);
+/* --------------------------------------------------------------------------
+   正文纸张：无论外壳明暗，编辑区都用 --paper-* 这一组浅色值
+
+   Vditor 的正文背景其实来自 --panel-background-color / --textarea-background-color，
+   大纲、分屏预览、SV 源码框都读这两个变量。这里统一指到 paper，避免遗漏某处
+   —— 之前漏改 SV 时，源码模式会露出深色底配浅字。
+   -------------------------------------------------------------------------- */
+#editorHost.vditor {
+    /* 纸张相关的 Vditor 变量（正文、预览、SV 源码框） */
+    --panel-background-color: var(--paper);
+    --textarea-background-color: var(--paper);
+    --textarea-text-color: var(--paper-text);
+    --heading-border-color: var(--paper-line);
+    --blockquote-border-color: var(--paper-line);
+    --blockquote-text-color: var(--paper-muted);
+    --blockquote-color: var(--paper-muted);
+    /* 外壳相关的 Vditor 变量（工具栏、分隔线、图标）—— 必须跟着外壳压深，
+       否则工具栏会用 --paper 的浅色底，在深色模式下变成一条亮带。 */
     --toolbar-background-color: var(--bg-sunken);
+    --toolbar-icon-color: var(--text-muted);
+    --toolbar-icon-hover-color: var(--text);
     --border-color: var(--line);
     --second-color: var(--text-muted);
+    color: var(--paper-text);
 }
-body[data-appearance="dark"] #editorHost .vditor-reset { color: var(--text); }
-body[data-appearance="dark"] #editorHost .vditor-reset a { color: var(--brand); }
-body[data-appearance="dark"] #editorHost .vditor-reset code:not(.hljs) { background: #2a2e38; color: #e6b673; }
+
+#editorHost .vditor-reset,
+#editorHost .vditor-reset p,
+#editorHost .vditor-reset li,
+#editorHost .vditor-reset blockquote {
+    color: var(--paper-text);
+}
+#editorHost .vditor-reset a { color: var(--brand); }
+#editorHost .vditor-reset code:not(.hljs) {
+    background: var(--paper-code-bg);
+    color: var(--paper-code-text);
+}
+
+/* 行内代码在深色壳里若沿用浅字会看不清，这里统一走 paper 配色 */
+#editorHost .vditor-reset h1,
+#editorHost .vditor-reset h2,
+#editorHost .vditor-reset h3,
+#editorHost .vditor-reset h4,
+#editorHost .vditor-reset h5,
+#editorHost .vditor-reset h6 {
+    color: var(--paper-text);
+    border-bottom-color: var(--paper-line);
+}
+
+/* IR 模式的标题标记、括号等辅助符号也要按纸张色走 */
+#editorHost .vditor-ir__marker {
+    color: var(--paper-muted);
+}
+
+/* --------------------------------------------------------------------------
+   大纲：属于「外壳」而不是「纸张」
+
+   Vditor 默认让大纲读 --panel-background-color，但那已经指给 paper 了。
+   大纲在熊猫配色下应该跟着标题栏一起压深，所以这里单独拎出来覆盖，
+   正文和预览仍保持浅色。
+   -------------------------------------------------------------------------- */
+#editorHost .vditor-outline {
+    background-color: var(--bg-sunken);
+    border-right: 1px solid var(--line);
+    color: var(--text-muted);
+}
+#editorHost .vditor-outline--right {
+    border-right: 0;
+    border-left: 1px solid var(--line);
+}
+#editorHost .vditor-outline .vditor-outline__title {
+    color: var(--text);
+    border-bottom-color: var(--line);
+}
+#editorHost .vditor-outline .vditor-outline__item,
+#editorHost .vditor-outline li {
+    color: var(--text-muted);
+}
+#editorHost .vditor-outline li:hover,
+#editorHost .vditor-outline .vditor-outline__item:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+#editorHost .vditor-outline li.vditor-outline__item--current,
+#editorHost .vditor-outline .vditor-outline__item--current {
+    color: var(--brand);
+}
 
 /* 隐藏 Vditor 的 “devtools/记录” 等不适用入口由 toolbar 配置控制，无需 CSS */
 

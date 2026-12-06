@@ -210,12 +210,14 @@ body[data-theme="neon"] {
 }
 
 /* ==========================================================================
-   深色变体：只覆盖强调色与选中态
+   深色变体（熊猫配色）：外壳压深，正文纸张保持浅色
 
-   表面色（--bg / --bg-sunken / --text …）统一由 app.css 的
-   body[data-appearance="dark"] 提供，避免每个主题重复写一遍深色面板色。
-   这里只调整主色亮度 —— 浅色的玫瑰/紫罗兰/焦糖在深底上会发闷，需要提亮；
-   同时把 --brand-on 改成深色，保证按钮上的文字仍是深字浅底。
+   外壳的表面色（--bg / --bg-sunken / --line / --text …）在本文件里给出
+   各主题自己的深色值；正文纸张用 --paper-* 一组变量，取该主题**浅色态**
+   的底与文字，所以「晨樱深色」读起来仍是晨樱的粉白纸，只是四周变暗。
+
+   主色同时提亮 —— 浅色的玫瑰/紫罗兰/焦糖在深底上会发闷；
+   --brand-on 改成深色，保证按钮上仍是深字浅底。
    ========================================================================== */
 
 body[data-theme="bloom"][data-appearance="dark"] {
@@ -238,6 +240,13 @@ body[data-theme="bloom"][data-appearance="dark"] {
     --hover: #2A1B23;
     --active: #3A2530;
     --scroll-thumb: #4D3341;
+    /* 纸张：沿用晨樱浅色态 */
+    --paper: #FFF7F9;
+    --paper-text: #3B2A33;
+    --paper-muted: #7F6775;
+    --paper-line: #F1DEE5;
+    --paper-code-bg: #FCE7EF;
+    --paper-code-text: #A81D4E;
 }
 
 body[data-theme="lilac"][data-appearance="dark"] {
@@ -260,6 +269,13 @@ body[data-theme="lilac"][data-appearance="dark"] {
     --hover: #241B33;
     --active: #31254A;
     --scroll-thumb: #42345C;
+    /* 纸张：沿用薰衣草浅色态 */
+    --paper: #F7F6FB;
+    --paper-text: #1E1A2B;
+    --paper-muted: #615B72;
+    --paper-line: #E7E1F4;
+    --paper-code-bg: #EFEAFE;
+    --paper-code-text: #5733D6;
 }
 
 body[data-theme="mocha"][data-appearance="dark"] {
@@ -282,6 +298,13 @@ body[data-theme="mocha"][data-appearance="dark"] {
     --hover: #221A15;
     --active: #2F241C;
     --scroll-thumb: #42332A;
+    /* 纸张：沿用奶咖浅色态 */
+    --paper: #FBF7F3;
+    --paper-text: #3A2E26;
+    --paper-muted: #7A675A;
+    --paper-line: #F0E4D8;
+    --paper-code-bg: #F7E9E0;
+    --paper-code-text: #854B35;
 }
 
 body[data-theme="neon"][data-appearance="dark"] {
@@ -304,4 +327,11 @@ body[data-theme="neon"][data-appearance="dark"] {
     --hover: #16213A;
     --active: #1F2C49;
     --scroll-thumb: #2E3A52;
+    /* 纸张：沿用霓虹蓝浅色态 */
+    --paper: #F4F7FC;
+    --paper-text: #101828;
+    --paper-muted: #4E5F76;
+    --paper-line: #DCE6F5;
+    --paper-code-bg: #E3EEFC;
+    --paper-code-text: #0857A6;
 }
