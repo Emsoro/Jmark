@@ -210,153 +210,90 @@ body[data-theme="neon"] {
 }
 
 /* ==========================================================================
-   深色变体（熊猫配色）：外壳压深，正文纸张保持浅色
+   深色变体：**只有大纲与状态栏转深**，标题栏 / 菜单 / 工具栏 / 正文保持浅色
 
-   外壳的表面色（--bg / --bg-sunken / --line / --text …）在本文件里给出
-   各主题自己的深色值；正文纸张用 --paper-* 一组变量，取该主题**浅色态**
-   的底与文字，所以「晨樱深色」读起来仍是晨樱的粉白纸，只是四周变暗。
+   因此这里只覆盖两件事：
+     --sidebar-*   大纲侧栏（左）
+     --status-*    状态栏（底）
 
-   主色同时提亮 —— 浅色的玫瑰/紫罗兰/焦糖在深底上会发闷；
-   --brand-on 改成深色，保证按钮上仍是深字浅底。
+   刻意**不覆盖** --bg / --bg-sunken / --bg-titlebar / --line / --text /
+   --brand / --brand-soft —— 这些变量服务的是标题栏、菜单、工具栏和正文，
+   它们在任何模式下都是浅色，用浅色态的值才对。
+
+   强调色也不提亮：大纲要的高亮由 --sidebar-accent 单独给，
+   浅色区域继续用浅色态的 --brand 反而更清楚。
    ========================================================================== */
 
 body[data-theme="bloom"][data-appearance="dark"] {
-    --brand: #F06595;
-    --brand-hover: #FF85AC;
-    --brand-soft: #3A2230;
-    --brand-on: #1F141A;
-    --accent-2: #A78BFA;
-    --selection: #573243;
-    --focus-ring: rgba(240, 101, 149, .35);
-    --bg: #17121A;
-    --bg-sunken: #1F141A;
-    --bg-elevated: #2A1B23;
-    --bg-titlebar: #141016;
-    --line: #3A2530;
-    --line-strong: #4A2F3E;
-    --text: #F4E9EF;
-    --text-muted: #B7A2AE;
-    --text-faint: #9A848F;
-    --hover: #2A1B23;
-    --active: #3A2530;
-    --scroll-thumb: #4D3341;
-    /* 纸张：沿用晨樱浅色态 */
-    --paper: #FFF7F9;
-    --paper-text: #3B2A33;
-    --paper-muted: #7F6775;
-    --paper-line: #F1DEE5;
-    --paper-code-bg: #FCE7EF;
-    --paper-code-text: #A81D4E;
-    /* 大纲（深色侧栏）：直接取 Silkit 侧栏那一套，比通用 --text 更亮更透
-       —— 侧栏是大面积色块，用通用正文色会显得发灰、发闷。 */
-    --toc-text: #FBF0F4;
-    --toc-text-dim: #DCC0CC;
-    --toc-text-faint: #B08F9E;
-    --toc-accent: #FFA8C5;
-    --toc-hover: #4A2B3A;
+    /* 大纲侧栏（深）：取 Silkit 的 .sidebar 这一套 */
+    --sidebar-bg: #1F141A;
+    --sidebar-line: #462C39;
+    --sidebar-text: #FBF0F4;
+    --sidebar-text-dim: #DCC0CC;
+    --sidebar-text-faint: #B08F9E;
+    --sidebar-accent: #FFA8C5;
+    --sidebar-hover: #4A2B3A;
+    --sidebar-active: #3A2530;
+    --sidebar-scroll-thumb: #4D3341;
+
+    /* 状态栏（深）：比大纲稍亮半档，避免整条底边糊成一块 */
+    --status-bg: #2A1B23;
+    --status-line: #462C39;
+    --status-text: #DCC0CC;
+    --status-text-strong: #FBF0F4;
+    --status-hover: #3A2530;
 }
 
 body[data-theme="lilac"][data-appearance="dark"] {
-    --brand: #A78BFA;
-    --brand-hover: #BCA6FF;
-    --brand-soft: #3C2C5E;
-    --brand-on: #1B1428;
-    --accent-2: #2DD4BF;
-    --selection: #4A3768;
-    --focus-ring: rgba(167, 139, 250, .35);
-    --bg: #16131F;
-    --bg-sunken: #1B1428;
-    --bg-elevated: #241B33;
-    --bg-titlebar: #131019;
-    --line: #31254A;
-    --line-strong: #3D2F5C;
-    --text: #F2ECFA;
-    --text-muted: #CFC2E4;
-    --text-faint: #9D8FB8;
-    --hover: #241B33;
-    --active: #31254A;
-    --scroll-thumb: #42345C;
-    /* 纸张：沿用薰衣草浅色态 */
-    --paper: #F7F6FB;
-    --paper-text: #1E1A2B;
-    --paper-muted: #615B72;
-    --paper-line: #E7E1F4;
-    --paper-code-bg: #EFEAFE;
-    --paper-code-text: #5733D6;
-    /* 大纲（深色侧栏）：取 Silkit 侧栏那一套 */
-    --toc-text: #F2ECFA;
-    --toc-text-dim: #CFC2E4;
-    --toc-text-faint: #9D8FB8;
-    --toc-accent: #A78BFA;
-    --toc-hover: #31254A;
+    --sidebar-bg: #1B1428;
+    --sidebar-line: #3A2C55;
+    --sidebar-text: #F2ECFA;
+    --sidebar-text-dim: #CFC2E4;
+    --sidebar-text-faint: #9D8FB8;
+    --sidebar-accent: #A78BFA;
+    --sidebar-hover: #31254A;
+    --sidebar-active: #241B33;
+    --sidebar-scroll-thumb: #42345C;
+
+    --status-bg: #241B33;
+    --status-line: #3A2C55;
+    --status-text: #CFC2E4;
+    --status-text-strong: #F2ECFA;
+    --status-hover: #31254A;
 }
 
 body[data-theme="mocha"][data-appearance="dark"] {
-    --brand: #E8B58F;
-    --brand-hover: #F2C9A8;
-    --brand-soft: #3E2C20;
-    --brand-on: #1A1411;
-    --accent-2: #5FBFA8;
-    --selection: #4A3628;
-    --focus-ring: rgba(232, 181, 143, .35);
-    --bg: #15100D;
-    --bg-sunken: #1A1411;
-    --bg-elevated: #221A15;
-    --bg-titlebar: #120E0B;
-    --line: #2F241C;
-    --line-strong: #3D2F25;
-    --text: #F7EFE7;
-    --text-muted: #D8C7B7;
-    --text-faint: #AC9885;
-    --hover: #221A15;
-    --active: #2F241C;
-    --scroll-thumb: #42332A;
-    /* 纸张：沿用奶咖浅色态 */
-    --paper: #FBF7F3;
-    --paper-text: #3A2E26;
-    --paper-muted: #7A675A;
-    --paper-line: #F0E4D8;
-    --paper-code-bg: #F7E9E0;
-    --paper-code-text: #854B35;
-    /* 大纲（深色侧栏）：取 Silkit 侧栏那一套 */
-    --toc-text: #F7EFE7;
-    --toc-text-dim: #D8C7B7;
-    --toc-text-faint: #AC9885;
-    --toc-accent: #E8B58F;
-    --toc-hover: #2F241C;
+    --sidebar-bg: #1A1411;
+    --sidebar-line: #3A2C22;
+    --sidebar-text: #F7EFE7;
+    --sidebar-text-dim: #D8C7B7;
+    --sidebar-text-faint: #AC9885;
+    --sidebar-accent: #E8B58F;
+    --sidebar-hover: #2F241C;
+    --sidebar-active: #221A15;
+    --sidebar-scroll-thumb: #42332A;
+
+    --status-bg: #221A15;
+    --status-line: #3A2C22;
+    --status-text: #D8C7B7;
+    --status-text-strong: #F7EFE7;
+    --status-hover: #2F241C;
 }
 
 body[data-theme="neon"][data-appearance="dark"] {
-    --brand: #3FD8F2;
-    --brand-hover: #71E7FA;
-    --brand-soft: #123A48;
-    --brand-on: #04191D;
-    --accent-2: #8B7BFF;
-    --selection: #16465A;
-    --focus-ring: rgba(63, 216, 242, .35);
-    --bg: #070B14;
-    --bg-sunken: #0C1424;
-    --bg-elevated: #16213A;
-    --bg-titlebar: #060911;
-    --line: #24314C;
-    --line-strong: #2F3F5E;
-    --text: #E6EDF7;
-    --text-muted: #A9B6C9;
-    --text-faint: #8FA0B8;
-    --hover: #16213A;
-    --active: #1F2C49;
-    --scroll-thumb: #2E3A52;
-    /* 纸张：沿用霓虹蓝浅色态 */
-    --paper: #F4F7FC;
-    --paper-text: #101828;
-    --paper-muted: #4E5F76;
-    --paper-line: #DCE6F5;
-    --paper-code-bg: #E3EEFC;
-    --paper-code-text: #0857A6;
-    /* 大纲（深色侧栏）：取 Silkit 侧栏那一套 */
-    --toc-text: #E6EDF7;
-    --toc-text-dim: #A9B6C9;
-    --toc-text-faint: #8FA0B8;
-    --toc-accent: #3FD8F2;
-    --toc-hover: #16213A;
+    --sidebar-bg: #0C1424;
+    --sidebar-line: #24314C;
+    --sidebar-text: #E6EDF7;
+    --sidebar-text-dim: #A9B6C9;
+    --sidebar-text-faint: #8FA0B8;
+    --sidebar-accent: #3FD8F2;
+    --sidebar-hover: #16213A;
+    --sidebar-active: #1F2C49;
+    --sidebar-scroll-thumb: #2E3A52;
+
+    --status-bg: #16213A;
+    --status-line: #24314C;
+    --status-text: #A9B6C9;
+    --status-text-strong: #E6EDF7;
+    --status-hover: #1F2C49;
 }

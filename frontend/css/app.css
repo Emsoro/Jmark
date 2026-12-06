@@ -55,52 +55,56 @@
     --editor-font-size: 15px;
     --editor-width: 820px;
 
-    /* 大纲（侧栏）文字色。
+    /* ------------------------------------------------------------------
+       深色只作用于「大纲侧栏」与「状态栏」两块，标题栏 / 菜单 / 工具栏
+       在任何模式下都保持浅色。所以这两块各有专属变量，不复用外壳的
+       --bg-sunken —— 那个还兼着工具栏的底色，一改就一起变暗了。
 
-       浅色模式下 Silkit 的侧栏就是主题本身的 --text / --text-dim / --text-faint，
-       和 Jmark 外壳那一套是同一个值，所以这里直接用变量引用，不必逐套主题写死。
-       深色模式下侧栏是大面积深色块，Silkit 另给了更亮一档的专用色，
-       由 themes.css 的 body[data-theme][data-appearance="dark"] 覆盖 --toc-*。 */
-    --toc-text: var(--text);
-    --toc-text-dim: var(--text-muted);
-    --toc-text-faint: var(--text-faint);
-    --toc-accent: var(--brand);
-    --toc-hover: var(--hover);
+       浅色模式下二者与外壳同色，直接用变量引用；
+       深色模式由 themes.css 的 body[data-theme][data-appearance="dark"] 覆盖。
+       ------------------------------------------------------------------ */
+    /* 大纲侧栏 */
+    --sidebar-bg: var(--bg-sunken);
+    --sidebar-line: var(--line);
+    --sidebar-text: var(--text);
+    --sidebar-text-dim: var(--text-muted);
+    --sidebar-text-faint: var(--text-faint);
+    --sidebar-accent: var(--brand);
+    --sidebar-hover: var(--hover);
+    --sidebar-active: var(--active);
+    --sidebar-scroll-thumb: var(--scroll-thumb);
+
+    /* 状态栏 */
+    --status-bg: var(--bg-sunken);
+    --status-line: var(--line);
+    --status-text: var(--text-muted);
+    --status-text-strong: var(--text);
+    --status-hover: var(--hover);
 }
 
-/* 深色：只覆盖“表面 + 文字”，色板主色由 themes.css 的
-   body[data-theme=...][data-appearance="dark"] 组合选择器接管，
-   这里给出中性兜底（未选主题时的深色）。 */
-body[data-appearance="dark"] {
-    --bg: #1b1d23;
-    --bg-sunken: #16181d;
-    --bg-elevated: #22252c;
-    --bg-titlebar: #191b21;
-    --bg-stripe: #1e2027;
-    --line: #2c303a;
-    --line-strong: #3a3f4b;
-    --text: #e6e8ee;
-    --text-muted: #a4abb8;
-    --text-faint: #7c8493;
-    --hover: #262a33;
-    --active: #2f3441;
-    --brand: #6b86ff;
-    --brand-hover: #8098ff;
-    --brand-soft: #232a44;
-    --brand-on: #10131c;
-    --selection: #2c3556;
-    --scroll-thumb: #3a3f4b;
-    --shadow-panel: 0 14px 36px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
+/* 深色只作用于大纲与状态栏两处；标题栏、菜单、工具栏在深色下**保持浅色**。
 
-    /* 正文纸张保持浅色：这里显式锁定为色板自己的浅色值。
-       themes.css 会在 body[data-theme=...][data-appearance="dark"] 里
-       用各主题的浅色重新覆盖，确保「晨樱深色」的纸仍是晨樱的粉白。 */
-    --paper: #ffffff;
-    --paper-text: #23252b;
-    --paper-muted: #6b7280;
-    --paper-line: #e6e8ee;
-    --paper-code-bg: #f2f3f7;
-    --paper-code-text: #b4451d;
+   因此这里刻意不覆盖 --bg / --bg-sunken / --bg-titlebar / --line / --text
+   等外壳变量 —— 它们是标题栏与工具栏的底色。深色所需的两个区域各自走
+   --sidebar-* / --status-*，具体值由 themes.css 按主题给出。
+
+   未选主题（--sidebar-* 仍指向外壳变量）时给出中性深色兜底。 */
+body[data-appearance="dark"] {
+    --sidebar-bg: #1b1d23;
+    --sidebar-line: #2c303a;
+    --sidebar-text: #e6e8ee;
+    --sidebar-text-dim: #a4abb8;
+    --sidebar-text-faint: #7c8493;
+    --sidebar-accent: #6b86ff;
+    --sidebar-hover: #262a33;
+    --sidebar-active: #2f3441;
+    --sidebar-scroll-thumb: #3a3f4b;
+
+    --status-bg: #22252c;
+    --status-line: #2c303a;
+    --status-text: #a4abb8;
+    --status-text-strong: #e6e8ee;
+    --status-hover: #262a33;
 }
 
 * { box-sizing: border-box; }
@@ -404,12 +408,6 @@ body.is-maximized #btnMax .i-restore { display: block; }
     background: var(--paper);
 }
 
-/* 熊猫配色：外壳深、纸张浅，两者交界处需要一条明确的边界，
-   否则正文像是「浮」在深色工具栏下面，缺乏容器感。 */
-body[data-appearance="dark"] #editorHost.vditor {
-    box-shadow: inset 0 0 0 1px var(--line);
-}
-
 /* Vditor 内部尺寸与配色适配 */
 #editorHost .vditor-toolbar {
     /* 工具栏属于外壳：用不透明的表面色盖住下面浅色的纸张底 */
@@ -587,29 +585,27 @@ body[data-appearance="dark"] #editorHost.vditor {
    正文和预览仍保持浅色。
    -------------------------------------------------------------------------- */
 #editorHost .vditor-outline {
-    /* 大纲属于「外壳」，颜色全部走外壳变量。
+    /* 大纲是深色模式下唯一变深的两块之一，颜色全部走 --sidebar-*。
        Vditor 自己的规则用的是 --panel-background-color（已指给纸张浅色）和
        --textarea-text-color（已指给纸张文字），所以这里除了背景，还要把这两个
-       变量在大纲作用域内改回外壳值 —— 这样条目文字、标题、分隔线会自动跟着变，
+       变量在大纲作用域内改回侧栏值 —— 这样条目文字、标题、分隔线会自动跟着变，
        不必逐条覆盖。 */
-    --panel-background-color: var(--bg-sunken);
-    /* 用 --toc-text 而非通用 --text：侧栏是大面积深色块，
-       通用正文色在上面会发灰；各主题的 --toc-* 直接对应 Silkit 的 .sidebar。 */
-    --textarea-text-color: var(--toc-text);
-    --border-color: var(--line);
-    --toolbar-icon-color: var(--toc-text-faint);
-    background: var(--bg-sunken);
-    background-color: var(--bg-sunken);
-    border-right: 1px solid var(--line);
-    color: var(--toc-text-dim);
+    --panel-background-color: var(--sidebar-bg);
+    --textarea-text-color: var(--sidebar-text);
+    --border-color: var(--sidebar-line);
+    --toolbar-icon-color: var(--sidebar-text-faint);
+    background: var(--sidebar-bg);
+    background-color: var(--sidebar-bg);
+    border-right: 1px solid var(--sidebar-line);
+    color: var(--sidebar-text-dim);
 }
 #editorHost .vditor-outline--right {
     border-right: 0;
-    border-left: 1px solid var(--line);
+    border-left: 1px solid var(--sidebar-line);
 }
 #editorHost .vditor-outline .vditor-outline__title {
-    color: var(--toc-text-dim);
-    border-bottom-color: var(--line);
+    color: var(--sidebar-text-dim);
+    border-bottom-color: var(--sidebar-line);
 }
 
 /* 大纲条目：Vditor 的规则写在 `li > span` 上（color: --textarea-text-color），
@@ -617,16 +613,16 @@ body[data-appearance="dark"] #editorHost.vditor {
    于是出现「深字压深底」看不清。必须直接命中 li > span 才能覆盖 ——
    只写 li 会被子元素的显式 color 盖掉，因为继承永远输给直接声明。 */
 #editorHost .vditor-outline li > span {
-    color: var(--toc-text);
+    color: var(--sidebar-text);
 }
 #editorHost .vditor-outline li > span:hover {
-    background: var(--toc-hover);
-    color: var(--toc-accent);
+    background: var(--sidebar-hover);
+    color: var(--sidebar-accent);
 }
 /* 折叠箭头跟着文字色走（原本用 currentColor 填充） */
 #editorHost .vditor-outline .vditor-outline__action {
     fill: currentColor;
-    color: var(--toc-text-faint);
+    color: var(--sidebar-text-faint);
 }
 
 /* 隐藏 Vditor 的 “devtools/记录” 等不适用入口由 toolbar 配置控制，无需 CSS */
@@ -894,19 +890,20 @@ body.focus-mode #statusbar:hover { opacity: 1; }
     flex: 0 0 auto;
     padding: 0 12px;
     font-size: 11.5px;
-    color: var(--text-muted);
-    background: var(--bg-sunken);
-    border-top: 1px solid var(--line);
+    /* 状态栏是深色模式下唯二变深的一块，走 --status-* */
+    color: var(--status-text);
+    background: var(--status-bg);
+    border-top: 1px solid var(--status-line);
     user-select: none;
 }
 .st-item { padding: 0 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .st-item.clickable { cursor: default; border-radius: 4px; }
-.st-item.clickable:hover { background: var(--hover); color: var(--text); }
-.st-sep { width: 1px; height: 11px; background: var(--line-strong); opacity: .7; }
+.st-item.clickable:hover { background: var(--status-hover); color: var(--status-text-strong); }
+.st-sep { width: 1px; height: 11px; background: var(--status-line); opacity: .8; }
 .st-spacer { flex: 1 1 auto; }
 #stSave.saved { color: var(--ok); }
 #stSave.dirty { color: var(--warn); }
-.st-env.readonly { color: var(--text-faint); }
+.st-env.readonly { color: var(--status-text); opacity: .7; }
 
 /* ==========================================================================
    Toast

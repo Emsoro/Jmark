@@ -337,12 +337,22 @@
     };
 
     // ---- 主题 ----
+    /**
+     * 深色模式只让大纲与状态栏变深，标题栏 / 菜单 / 工具栏 / 正文一律浅色。
+     *
+     * Vditor 自己的 `dark` 主题会把工具栏、正文、面板全刷成深色（并挂上
+     * .vditor--dark），与上述需求冲突，所以这里**始终**用 classic。
+     * 大纲的深色是在 CSS 里通过 --sidebar-* 单独覆盖的，不依赖 Vditor 主题。
+     *
+     * 参数 dark 仍然保留：正文主题（contentTheme）的自动切换逻辑要用到它，
+     * 便于将来若要恢复「整窗深色」时直接改这一处。
+     */
     JmarkEditor.prototype.setTheme = function (dark) {
         this.themeDark = !!dark;
         if (!this.vditor) return;
         try {
             this.vditor.setTheme(
-                dark ? 'dark' : 'classic',
+                'classic',
                 this.contentTheme,
                 this.codeTheme,
                 CONTENT_THEME_PATH

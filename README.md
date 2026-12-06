@@ -97,20 +97,34 @@
 **色板与明暗是两个独立维度**：`data-theme` 管色板，`data-appearance` 管明暗，
 因此「晨樱 + 深色」这类组合也成立。
 
-**深色采用「熊猫配色」**：只把外壳（标题栏 / 菜单 / 状态栏 / 面板 / 大纲 / 工具栏）
-压深，正文纸张保持该色板的浅色。为此正文相关颜色走独立的 `--paper-*` 变量，
-不与外壳共用 `--bg` / `--text`：
+**深色只作用于两块：左侧大纲 + 底部状态栏。**
+标题栏、菜单、工具栏、正文在任何模式下都保持该色板的浅色。
+
+深色涉及的三类区域各有独立变量，彼此不共用 —— 这是关键：
+如果都挂在 `--bg-sunken` 上，改一处会连带改动工具栏，无法只让两块变深。
+
+| 变量组 | 作用域 | 深色下 |
+| --- | --- | --- |
+| `--sidebar-*` | 左侧大纲 | **变深** |
+| `--status-*` | 底部状态栏 | **变深** |
+| `--paper-*` | 正文纸张 | 保持浅色 |
+| `--bg` / `--bg-titlebar` / `--bg-sunken` / `--text` … | 标题栏、菜单、工具栏 | 保持浅色 |
+
+具体变量：
 
 | 变量 | 作用 |
 | --- | --- |
-| `--paper` | 正文纸张底色（深色下仍是该主题的浅色） |
-| `--paper-text` | 正文文字色 |
-| `--paper-muted` | 引用、辅助符号 |
-| `--paper-line` | 正文内分隔线、预览分栏线 |
-| `--paper-code-bg` / `--paper-code-text` | 行内代码 |
+| `--sidebar-bg` / `--sidebar-line` | 大纲底色与分隔线 |
+| `--sidebar-text` / `-dim` / `-faint` | 大纲三级文字（**直接取 Silkit 的 `.sidebar` 那一套**，比通用正文色更亮，避免深底发灰） |
+| `--sidebar-accent` / `--sidebar-hover` | 大纲悬停与高亮 |
+| `--status-bg` / `--status-line` / `--status-text` / `--status-text-strong` | 状态栏 |
+| `--paper` / `--paper-text` / `--paper-muted` / `--paper-line` | 正文纸张与文字 |
 
-大纲属于外壳而非纸张，单独用 `--bg-sunken` 覆盖 —— 它在深色下会跟着标题栏一起变暗，
-这样「左深右浅」的分区才有层次。
+配色写在 `themes.css` 的四个 `body[data-theme=...][data-appearance="dark"]`
+块里，每个主题只覆盖 `--sidebar-*` 与 `--status-*` 两组 —— 不再触碰外壳变量。
+
+> 注意 `frontend/js/editor.js` 的 `setTheme()` 始终传 `'classic'`：
+> Vditor 自己的 `dark` 主题会把工具栏、正文、面板全刷深，与本设定冲突。
 
 切换入口：视图菜单、设置面板、标题栏主题按钮（切明暗）。选择保存在
 `localStorage` 的 `jmark.settings.v1`（`palette` / `appearance` 两个键）。

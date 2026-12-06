@@ -499,11 +499,13 @@
         document.body.dataset.theme = effectivePalette();
         document.body.dataset.appearance = dark ? 'dark' : 'light';
         editor.setTheme(dark);
-        // 深色时正文配色若仍为浅色主题，切到 dark 内容主题，避免白底黑字
-        var targetContent = state.settings.contentTheme;
-        if (dark && targetContent === 'light') targetContent = 'dark';
-        if (!dark && targetContent === 'dark') targetContent = 'light';
-        if (targetContent !== editor.contentTheme) editor.setContentTheme(targetContent);
+        // 不再因「深色」强制切换正文内容主题。
+        // 深色现在只作用于大纲与状态栏，正文纸张始终是浅色，
+        // 若把 contentTheme 切成 dark 反而会让正文变成深底浅字。
+        // 正文配色完全由用户在设置里选择。
+        if (state.settings.contentTheme !== editor.contentTheme) {
+            editor.setContentTheme(state.settings.contentTheme);
+        }
     }
 
     /** 循环切换配色（视图菜单 / Ctrl+Shift+P） */
