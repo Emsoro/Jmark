@@ -247,6 +247,13 @@ body[data-theme="bloom"][data-appearance="dark"] {
     --paper-line: #F1DEE5;
     --paper-code-bg: #FCE7EF;
     --paper-code-text: #A81D4E;
+    /* 大纲（深色侧栏）：直接取 Silkit 侧栏那一套，比通用 --text 更亮更透
+       —— 侧栏是大面积色块，用通用正文色会显得发灰、发闷。 */
+    --toc-text: #FBF0F4;
+    --toc-text-dim: #DCC0CC;
+    --toc-text-faint: #B08F9E;
+    --toc-accent: #FFA8C5;
+    --toc-hover: #4A2B3A;
 }
 
 body[data-theme="lilac"][data-appearance="dark"] {
@@ -276,6 +283,12 @@ body[data-theme="lilac"][data-appearance="dark"] {
     --paper-line: #E7E1F4;
     --paper-code-bg: #EFEAFE;
     --paper-code-text: #5733D6;
+    /* 大纲（深色侧栏）：取 Silkit 侧栏那一套 */
+    --toc-text: #F2ECFA;
+    --toc-text-dim: #CFC2E4;
+    --toc-text-faint: #9D8FB8;
+    --toc-accent: #A78BFA;
+    --toc-hover: #31254A;
 }
 
 body[data-theme="mocha"][data-appearance="dark"] {
@@ -305,6 +318,12 @@ body[data-theme="mocha"][data-appearance="dark"] {
     --paper-line: #F0E4D8;
     --paper-code-bg: #F7E9E0;
     --paper-code-text: #854B35;
+    /* 大纲（深色侧栏）：取 Silkit 侧栏那一套 */
+    --toc-text: #F7EFE7;
+    --toc-text-dim: #D8C7B7;
+    --toc-text-faint: #AC9885;
+    --toc-accent: #E8B58F;
+    --toc-hover: #2F241C;
 }
 
 body[data-theme="neon"][data-appearance="dark"] {
@@ -334,4 +353,10 @@ body[data-theme="neon"][data-appearance="dark"] {
     --paper-line: #DCE6F5;
     --paper-code-bg: #E3EEFC;
     --paper-code-text: #0857A6;
+    /* 大纲（深色侧栏）：取 Silkit 侧栏那一套 */
+    --toc-text: #E6EDF7;
+    --toc-text-dim: #A9B6C9;
+    --toc-text-faint: #8FA0B8;
+    --toc-accent: #3FD8F2;
+    --toc-hover: #16213A;
 }

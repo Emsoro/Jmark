@@ -54,6 +54,18 @@
     --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
     --editor-font-size: 15px;
     --editor-width: 820px;
+
+    /* 大纲（侧栏）文字色。
+
+       浅色模式下 Silkit 的侧栏就是主题本身的 --text / --text-dim / --text-faint，
+       和 Jmark 外壳那一套是同一个值，所以这里直接用变量引用，不必逐套主题写死。
+       深色模式下侧栏是大面积深色块，Silkit 另给了更亮一档的专用色，
+       由 themes.css 的 body[data-theme][data-appearance="dark"] 覆盖 --toc-*。 */
+    --toc-text: var(--text);
+    --toc-text-dim: var(--text-muted);
+    --toc-text-faint: var(--text-faint);
+    --toc-accent: var(--brand);
+    --toc-hover: var(--hover);
 }
 
 /* 深色：只覆盖“表面 + 文字”，色板主色由 themes.css 的
@@ -581,20 +593,22 @@ body[data-appearance="dark"] #editorHost.vditor {
        变量在大纲作用域内改回外壳值 —— 这样条目文字、标题、分隔线会自动跟着变，
        不必逐条覆盖。 */
     --panel-background-color: var(--bg-sunken);
-    --textarea-text-color: var(--text);
+    /* 用 --toc-text 而非通用 --text：侧栏是大面积深色块，
+       通用正文色在上面会发灰；各主题的 --toc-* 直接对应 Silkit 的 .sidebar。 */
+    --textarea-text-color: var(--toc-text);
     --border-color: var(--line);
-    --toolbar-icon-color: var(--text-faint);
+    --toolbar-icon-color: var(--toc-text-faint);
     background: var(--bg-sunken);
     background-color: var(--bg-sunken);
     border-right: 1px solid var(--line);
-    color: var(--text-muted);
+    color: var(--toc-text-dim);
 }
 #editorHost .vditor-outline--right {
     border-right: 0;
     border-left: 1px solid var(--line);
 }
 #editorHost .vditor-outline .vditor-outline__title {
-    color: var(--text-muted);
+    color: var(--toc-text-dim);
     border-bottom-color: var(--line);
 }
 
@@ -603,16 +617,16 @@ body[data-appearance="dark"] #editorHost.vditor {
    于是出现「深字压深底」看不清。必须直接命中 li > span 才能覆盖 ——
    只写 li 会被子元素的显式 color 盖掉，因为继承永远输给直接声明。 */
 #editorHost .vditor-outline li > span {
-    color: var(--text);
+    color: var(--toc-text);
 }
 #editorHost .vditor-outline li > span:hover {
-    background: var(--hover);
-    color: var(--text);
+    background: var(--toc-hover);
+    color: var(--toc-accent);
 }
 /* 折叠箭头跟着文字色走（原本用 currentColor 填充） */
 #editorHost .vditor-outline .vditor-outline__action {
     fill: currentColor;
-    color: var(--text-faint);
+    color: var(--toc-text-faint);
 }
 
 /* 隐藏 Vditor 的 “devtools/记录” 等不适用入口由 toolbar 配置控制，无需 CSS */
