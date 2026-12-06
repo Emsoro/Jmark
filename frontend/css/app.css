@@ -492,6 +492,27 @@ body[data-appearance="dark"] #editorHost.vditor {
 }
 
 /* --------------------------------------------------------------------------
+   表格：Vditor 把表头/斑马纹的背景写死成浅色常量（#fafbfc / #fff），
+   在深色壳里会出现「浅底 + 浅字」或「深字压浅底」的割裂。这里改成纸张色系。
+   -------------------------------------------------------------------------- */
+#editorHost .vditor-reset table tr {
+    background-color: var(--paper);
+    border-top-color: var(--paper-line);
+}
+#editorHost .vditor-reset table tbody tr:nth-child(2n) {
+    background-color: var(--paper-code-bg);
+}
+#editorHost .vditor-reset table td,
+#editorHost .vditor-reset table th {
+    border-color: var(--paper-line);
+    color: var(--paper-text);
+}
+#editorHost .vditor-reset table th {
+    /* 表头略作强调，但仍在纸张色系内 */
+    background-color: var(--paper-code-bg);
+}
+
+/* --------------------------------------------------------------------------
    大纲：属于「外壳」而不是「纸张」
 
    Vditor 默认让大纲读 --panel-background-color，但那已经指给 paper 了。
@@ -499,6 +520,16 @@ body[data-appearance="dark"] #editorHost.vditor {
    正文和预览仍保持浅色。
    -------------------------------------------------------------------------- */
 #editorHost .vditor-outline {
+    /* 大纲属于「外壳」，颜色全部走外壳变量。
+       Vditor 自己的规则用的是 --panel-background-color（已指给纸张浅色）和
+       --textarea-text-color（已指给纸张文字），所以这里除了背景，还要把这两个
+       变量在大纲作用域内改回外壳值 —— 这样条目文字、标题、分隔线会自动跟着变，
+       不必逐条覆盖。 */
+    --panel-background-color: var(--bg-sunken);
+    --textarea-text-color: var(--text);
+    --border-color: var(--line);
+    --toolbar-icon-color: var(--text-faint);
+    background: var(--bg-sunken);
     background-color: var(--bg-sunken);
     border-right: 1px solid var(--line);
     color: var(--text-muted);
@@ -508,21 +539,25 @@ body[data-appearance="dark"] #editorHost.vditor {
     border-left: 1px solid var(--line);
 }
 #editorHost .vditor-outline .vditor-outline__title {
-    color: var(--text);
+    color: var(--text-muted);
     border-bottom-color: var(--line);
 }
-#editorHost .vditor-outline .vditor-outline__item,
-#editorHost .vditor-outline li {
-    color: var(--text-muted);
+
+/* 大纲条目：Vditor 的规则写在 `li > span` 上（color: --textarea-text-color），
+   而 --textarea-text-color 已经指给纸张的深色文字。大纲属于外壳、底色是深的，
+   于是出现「深字压深底」看不清。必须直接命中 li > span 才能覆盖 ——
+   只写 li 会被子元素的显式 color 盖掉，因为继承永远输给直接声明。 */
+#editorHost .vditor-outline li > span {
+    color: var(--text);
 }
-#editorHost .vditor-outline li:hover,
-#editorHost .vditor-outline .vditor-outline__item:hover {
+#editorHost .vditor-outline li > span:hover {
     background: var(--hover);
     color: var(--text);
 }
-#editorHost .vditor-outline li.vditor-outline__item--current,
-#editorHost .vditor-outline .vditor-outline__item--current {
-    color: var(--brand);
+/* 折叠箭头跟着文字色走（原本用 currentColor 填充） */
+#editorHost .vditor-outline .vditor-outline__action {
+    fill: currentColor;
+    color: var(--text-faint);
 }
 
 /* 隐藏 Vditor 的 “devtools/记录” 等不适用入口由 toolbar 配置控制，无需 CSS */
