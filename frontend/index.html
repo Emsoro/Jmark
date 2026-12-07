@@ -243,6 +243,22 @@
                 <div class="pn-body" id="infoBody"></div>
             </div>
 
+            <!-- 确认对话框：替代浏览器原生 confirm()。
+
+                 WebView2 的 confirm() 会弹出由内核绘制的对话框，标题取自页面
+                 域名（显示为「tauricpp.app 显示」），既不是应用名也不受我们控制。
+                 用自绘对话框即可完全掌握标题与按钮文案。 -->
+            <div id="confirmMask" class="confirm-mask hidden">
+                <div class="confirm-box" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+                    <div class="confirm-title" id="confirmTitle">提示</div>
+                    <div class="confirm-body" id="confirmBody"></div>
+                    <div class="confirm-actions">
+                        <button type="button" class="confirm-btn" id="confirmCancel">取消</button>
+                        <button type="button" class="confirm-btn primary" id="confirmOk">确定</button>
+                    </div>
+                </div>
+            </div>
+
             <div id="dropHint" class="hidden"><span>松开以打开文件</span></div>
         </main>
 

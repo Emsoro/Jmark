@@ -170,7 +170,11 @@
         if (!res || !res.ok) return;
         if (state.doc.mtime && res.mtime && res.mtime !== state.doc.mtime) {
             state.doc.mtime = res.mtime;
-            var reload = confirm('「' + displayName() + '」已在其他程序中修改。\n\n是否重新载入磁盘上的最新内容？\n（选择“取消”将保留当前编辑内容）');
+            var reload = await askConfirm(
+                '文件已被修改',
+                '「' + displayName() + '」已在其他程序中修改。\n\n是否重新载入磁盘上的最新内容？\n（选择“保留”将维持当前编辑内容）',
+                { okText: '重新载入', cancelText: '保留' }
+            );
             if (reload) await openPath(state.doc.path, { silent: false, force: true });
         }
     }
@@ -220,7 +224,11 @@
 
     function confirmDiscard() {
         if (!state.doc.dirty) return Promise.resolve(true);
-        return Promise.resolve(confirm('「' + displayName() + '」有未保存的修改。\n\n确定要丢弃这些修改吗？'));
+        return askConfirm(
+            '放弃修改',
+            '「' + displayName() + '」有未保存的修改。\n\n确定要丢弃这些修改吗？',
+            { okText: '丢弃修改', cancelText: '保留', danger: true }
+        );
     }
 
     async function openFile() {
@@ -323,7 +331,14 @@
             toast('当前文档还没有对应的文件');
             return;
         }
-        if (state.doc.dirty && !confirm('重新载入会丢弃当前未保存的修改，继续吗？')) return;
+        if (state.doc.dirty) {
+            var reloadOk = await askConfirm(
+                '重新载入',
+                '重新载入会丢弃当前未保存的修改，继续吗？',
+                { okText: '重新载入', cancelText: '取消', danger: true }
+            );
+            if (!reloadOk) return;
+        }
         await openPath(state.doc.path, { silent: false, force: true });
     }
 
@@ -771,7 +786,16 @@
     }
 
     async function requestQuit() {
-        if (!(await confirmDiscard())) return;
+        // 退出场景单独给出更贴切的标题与按钮文案，
+        // 不走 confirmDiscard() 的通用「放弃修改」措辞
+        if (state.doc.dirty) {
+            var ok = await askConfirm(
+                '退出 Jmark',
+                '「' + displayName() + '」有未保存的修改。\n\n确定要退出并丢弃这些修改吗？',
+                { okText: '退出', cancelText: '返回', danger: true }
+            );
+            if (!ok) return;
+        }
         Bridge.invoke('set_dirty', { dirty: false });
         Bridge.invoke('window_close', {});
     }
@@ -883,8 +907,13 @@
             if (e.target.checked) scheduleDraft();
         });
 
-        $('#btnResetSettings').addEventListener('click', function () {
-            if (!confirm('确定要把所有设置恢复为默认值吗？\n（最近文档与草稿不受影响）')) return;
+        $('#btnResetSettings').addEventListener('click', async function () {
+            var resetOk = await askConfirm(
+                '恢复默认设置',
+                '确定要把所有设置恢复为默认值吗？\n（最近文档与草稿不受影响）',
+                { okText: '恢复默认', cancelText: '取消' }
+            );
+            if (!resetOk) return;
             state.settings = Store.patchSettings(Store.DEFAULT_SETTINGS);
             applyTheme();
             applyTypography();
@@ -991,6 +1020,62 @@
         $('#infoBody').innerHTML = html;
         $$('.panel').forEach(function (p) { p.classList.add('hidden'); });
         $('#infoPanel').classList.remove('hidden');
+    }
+
+    // =====================================================================
+    // 确认对话框
+    // =====================================================================
+    /**
+     * 自绘确认框，替代浏览器原生 confirm()。
+     *
+     * 为什么不用 confirm()：WebView2 弹出的原生对话框标题取自页面域名，
+     * 会显示成「tauricpp.app 显示」—— 既不是应用名，也无法通过 JS 修改。
+     * 自绘对话框可以完全控制标题、按钮文案与样式，且深浅色模式都跟随主题。
+     *
+     * @param {string} title 对话框标题
+     * @param {string} message 正文（支持 \n 换行）
+     * @param {object} [opts] { okText, cancelText, danger }
+     * @returns {Promise<boolean>} 点「确定」为 true
+     */
+    function askConfirm(title, message, opts) {
+        opts = opts || {};
+        return new Promise(function (resolve) {
+            var mask = $('#confirmMask');
+            var okBtn = $('#confirmOk');
+            var cancelBtn = $('#confirmCancel');
+            var body = $('#confirmBody');
+
+            $('#confirmTitle').textContent = title || '提示';
+            body.textContent = message || '';
+            okBtn.textContent = opts.okText || '确定';
+            cancelBtn.textContent = opts.cancelText || '取消';
+
+            // 焦点默认落在「确定」上，回车可直接确认；Esc 视为取消
+            function cleanup(result) {
+                mask.classList.add('hidden');
+                document.removeEventListener('keydown', onKey, true);
+                okBtn.removeEventListener('click', onOk);
+                cancelBtn.removeEventListener('click', onCancel);
+                mask.removeEventListener('mousedown', onMaskDown);
+                resolve(result);
+            }
+            function onOk() { cleanup(true); }
+            function onCancel() { cleanup(false); }
+            function onKey(e) {
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); }
+                else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); onOk(); }
+            }
+            // 点遮罩空白处 = 取消；点对话框内部不触发
+            function onMaskDown(e) { if (e.target === mask) onCancel(); }
+
+            okBtn.addEventListener('click', onOk);
+            cancelBtn.addEventListener('click', onCancel);
+            mask.addEventListener('mousedown', onMaskDown);
+            document.addEventListener('keydown', onKey, true);
+
+            mask.classList.remove('hidden');
+            okBtn.focus();
+        });
     }
 
     function showShortcuts() {
@@ -1384,8 +1469,12 @@
             var hasDiskFile = !!draft.path;
             var restore = true;
             if (hasDiskFile) {
-                restore = confirm('上次退出时有未保存的编辑内容（' + (draft.name || baseName(draft.path)) +
-                    '）。\n\n是否恢复？\n（选择“取消”将从磁盘重新载入该文件）');
+                restore = await askConfirm(
+                    '恢复未保存的内容',
+                    '上次退出时有未保存的编辑内容（' + (draft.name || baseName(draft.path)) +
+                    '）。\n\n是否恢复？\n（选择“从磁盘重载”将打开该文件在磁盘上的版本）',
+                    { okText: '恢复', cancelText: '从磁盘重载' }
+                );
             }
             if (restore) {
                 state.doc.path = draft.path || '';

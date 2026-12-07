@@ -865,6 +865,82 @@ body.focus-mode #statusbar:hover { opacity: 1; }
 .link-btn.danger:hover { background: rgba(229, 72, 77, .08); border-color: var(--danger); }
 
 #infoPanel { width: 460px; }
+
+/* --------------------------------------------------------------------------
+   确认对话框
+
+   替代浏览器原生 confirm()：WebView2 那个对话框的标题取自页面域名
+   （显示为「tauricpp.app 显示」），改不了，只能用自绘的。
+   颜色全部走外壳变量，深浅色模式下都跟应用一致。
+   -------------------------------------------------------------------------- */
+.confirm-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(12, 14, 18, .38);
+    /* 遮罩本身不拦截输入事件之外的任何东西；点遮罩等于取消 */
+    -webkit-app-region: no-drag;
+}
+.confirm-mask.hidden { display: none; }
+
+.confirm-box {
+    width: 400px;
+    max-width: calc(100vw - 64px);
+    background: var(--bg-elevated);
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    box-shadow: var(--shadow-panel);
+    padding: 18px 20px 16px;
+    animation: confirm-pop .13s ease-out;
+}
+@keyframes confirm-pop {
+    from { opacity: 0; transform: translateY(-6px) scale(.98); }
+    to   { opacity: 1; transform: none; }
+}
+
+.confirm-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    margin-bottom: 10px;
+}
+.confirm-body {
+    font-size: 12.5px;
+    line-height: 1.75;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 18px;
+}
+.confirm-btn {
+    min-width: 76px;
+    height: 30px;
+    padding: 0 14px;
+    font-size: 12.5px;
+    font-family: inherit;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    cursor: default;
+}
+.confirm-btn:hover { background: var(--hover); }
+.confirm-btn.primary {
+    background: var(--brand);
+    border-color: var(--brand);
+    color: var(--brand-on);
+}
+.confirm-btn.primary:hover { background: var(--brand-hover); border-color: var(--brand-hover); }
+.confirm-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
 #infoBody h3 { margin: 14px 0 6px; font-size: 12.5px; color: var(--text); }
 #infoBody h3:first-child { margin-top: 0; }
 #infoBody p { margin: 0 0 8px; color: var(--text-muted); line-height: 1.7; }
