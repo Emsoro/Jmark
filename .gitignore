@@ -46,3 +46,6 @@ desktop.ini
 node_modules/
 .vscode/
 .idea/
+
+# ---- 推广文稿（知乎 / CSDN 等对外发布内容，不进仓库）----
+/docs/
