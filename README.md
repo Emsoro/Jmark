@@ -4,6 +4,8 @@
 
 界面语言为中文，自带明暗主题、即时渲染 / 所见即所得 / 分屏预览三种编辑模式。
 
+当前版本：**1.0.1**
+
 ## 功能
 
 ### 编辑
@@ -89,10 +91,10 @@
 
 | id | 名称 | 主色 | 风格 |
 | --- | --- | --- | --- |
-| `bloom` | 晨樱 Bloom | `#C2255C` 玫瑰 | **默认**；低饱和玫瑰 + 梅子墨色，时尚轻盈 |
+| `bloom` | 晨樱 Bloom | `#C2255C` 玫瑰 | 低饱和玫瑰 + 梅子墨色，时尚轻盈 |
 | `lilac` | 薰衣草 Lilac | `#6A45EC` 紫罗兰 | 冷静柔和，偏理性 |
 | `mocha` | 奶咖 Mocha | `#96563D` 焦糖 | 暖中性，长时间录入不刺眼 |
-| `neon` | 霓虹蓝 Neon Blue | `#0A66C2` 电光蓝 | 冷白底 + 高对比，偏专业工具 |
+| `neon` | 霓虹蓝 Neon Blue | `#0A66C2` 电光蓝 | **默认**；冷白底 + 高对比，偏专业工具 |
 
 **色板与明暗是两个独立维度**：`data-theme` 管色板，`data-appearance` 管明暗，
 因此「晨樱 + 深色」这类组合也成立。
@@ -148,6 +150,37 @@ python tools/make_icon.py          # 重新生成 src/app.ico 与前端 PNG
 
 > 提示：`icon.png` 换成新图后直接 `build.ps1`，无需手动跑脚本。
 
+## 启动性能
+
+启动耗时几乎全部来自 Vditor 初始化。它默认在初始化末尾才动态注入 `<script>` 去拉
+`lute.min.js`（Markdown 解析内核，约 3.6MB），等下载并解析完才置为可用。
+
+`index.html` 里改为提前同步引入并标注固定 id：
+
+```html
+<script src="vendor/vditor/dist/js/lute/lute.min.js" id="vditorLuteScript"></script>
+```
+
+Vditor 的加载器逻辑是「该 id 已存在就直接复用」，于是原本的两段串行等待变成并行：
+
+| 阶段 | 改前 | 改后 |
+| --- | --- | --- |
+| 编辑器首次 ready | 3088ms | **11ms** |
+
+mermaid / echarts / highlight.js / KaTeX 都是**按需加载**（文档里真的出现对应图表、代码块或公式时才拉取），
+不影响启动。
+
+> 需要排查启动耗时可在控制台设 `window.__JMARK_PERF__ = true`，
+> 会打印各阶段打点；默认静默。
+
+## 交互约定
+
+- **大纲开关**固定在工具栏最左端，开合大纲不改变其位置
+- **预览区**没有设备切换条（Desktop / Tablet / Mobile），预览固定按正文宽度排版
+- **确认对话框**是自绘的，标题与按钮文案按场景定制（如「退出 Jmark」的按钮是「返回 / 退出」），
+  不使用浏览器原生 `confirm()` —— 那个对话框的标题取自页面域名，既不是应用名也无法修改
+- **深浅切换**只影响大纲与状态栏，其余区域保持浅色
+
 ## 构建环境
 
 - Windows 10 / 11（x64）
@@ -176,8 +209,10 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -Clean -TauriCppDir "D:/Cplus
 
 产物：`build\Release\Jmark.exe`
 
-> 版本号只在 `CMakeLists.txt` 的 `project(Jmark VERSION x.y.z)` 维护一处，通过编译宏传给 exe，
-> 运行时由 `app_info` 命令提供给「关于」窗口和帮助菜单，避免多处同步。
+> 版本号需要同步四处：`CMakeLists.txt` 的 `project(Jmark VERSION x.y.z)`、
+> `src/main.cpp` 的 `JMARK_VERSION`，以及 `frontend/js/app.js` / `frontend/js/bridge.js`
+> 里的 `version` 字段（后者是浏览器预览时的 mock 值）。
+> 前两处通过编译宏传给 exe，运行时由 `app_info` 命令提供给「关于」窗口和帮助菜单。
 
 ## 使用
 

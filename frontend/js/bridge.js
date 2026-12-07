@@ -43,7 +43,7 @@
         args = args || {};
         switch (cmd) {
             case 'app_info':
-                return { ok: true, version: '1.0.0', vditor: '4.0.1', framework: 'Browser Mock', startup_path: '' };
+                return { ok: true, version: '1.0.1', vditor: '4.0.1', framework: 'Browser Mock', startup_path: '' };
             case 'open_file':
             case 'open_path': {
                 var raw = localStorage.getItem(MOCK_STORE_KEY);

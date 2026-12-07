@@ -22,7 +22,7 @@
             mtime: 0,
             dirty: false
         },
-        appInfo: { version: '1.0.0', vditor: '4.0.1' },
+        appInfo: { version: '1.0.1', vditor: '4.0.1' },
         ready: false,
         lastSavedContent: '',
         find: { marks: [], index: -1 },
