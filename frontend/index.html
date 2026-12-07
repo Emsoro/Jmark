@@ -266,10 +266,25 @@
 
     <div id="toast"></div>
 
+    <script>
+        // 记录脚本开始解析的时刻，供启动耗时打点使用（打点默认关闭，见 app.js）
+        window.__JMARK_T_START__ = performance.now();
+    </script>
     <script src="js/bridge.js"></script>
     <script src="js/store.js"></script>
     <script src="js/demo.js"></script>
     <script src="vendor/vditor/dist/index.min.js"></script>
+    <!-- lute（Markdown 解析内核，约 3.6MB）预加载。
+
+         Vditor 默认在初始化时动态注入 <script> 拉取它，加载器逻辑是：
+             if (document.getElementById('vditorLuteScript')) return true;
+         也就是说只要带这个 id 的元素已存在，Vditor 就直接复用、不再重复加载。
+
+         这里同步预加载并显式标注 id，可把「3 秒白屏」压缩到「解析完成即用」：
+         原本是「Vditor 初始化 → 才开始下载 lute → 等下载+解析 → ready」，
+         现在是「lute 随页面一起下载解析 → Vditor 初始化时直接拿到」，
+         两段串行等待变成并行。 -->
+    <script src="vendor/vditor/dist/js/lute/lute.min.js" id="vditorLuteScript"></script>
     <script src="js/exporter.js"></script>
     <script src="js/editor.js"></script>
     <script src="js/app.js"></script>

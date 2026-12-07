@@ -1252,12 +1252,33 @@
     // 启动
     // =====================================================================
     async function boot() {
+        // 启动耗时打点：写控制台，同时汇总进 #perfMarks 便于外部读取。
+        // t0 用 index.html 里记录的脚本起始时刻，量的是「页面开始解析 → ready」，
+        // 而不只是 boot() 内部花的时间。
+        var t0 = window.__JMARK_T_START__ || performance.now();
+        function mark(label) {
+            if (window.__JMARK_PERF__) {
+                var ms = Math.round(performance.now() - t0);
+                console.log('[perf] ' + label + ': ' + ms + 'ms');
+                var el = document.getElementById('perfMarks');
+                if (!el) {
+                    el = document.createElement('div');
+                    el.id = 'perfMarks';
+                    el.style.cssText = 'position:fixed;left:-9999px;top:0;';
+                    document.body.appendChild(el);
+                }
+                el.textContent += label + '=' + ms + 'ms;';
+            }
+        }
+        mark('boot 开始');
+
         elToast = $('#toast');
         elFileName = $('#fileName');
         elDirtyDot = $('#dirtyDot');
 
         var info = await Bridge.invoke('app_info', {});
         if (info && info.ok) state.appInfo = info;
+        mark('app_info 返回');
 
         // 项目方（无原生桥）时隐藏窗口控制按钮，避免误导
         document.body.classList.toggle('browser-mode', !Bridge.isNative);
@@ -1272,6 +1293,7 @@
         setupTitlebar();
         renderRecent();
         syncSettingsUi();
+        mark('UI 绑定完成');
 
         // 挂载编辑器
         var host = $('#editorHost');
@@ -1291,6 +1313,7 @@
             mode: state.settings.mode || 'ir',
             value: ''
         });
+        mark('editor.mount 调用完成（实例尚未 ready）');
         editor.fontSize = state.settings.fontSize;
         editor.contentWidth = state.settings.contentWidth;
         editor.typewriter = !!state.settings.typewriter;
@@ -1308,6 +1331,7 @@
 
         // 首次挂载才恢复上次会话；否则切换模式会再跑一遍恢复逻辑、退回欢迎页
         editor.onFirstReady = function () {
+            mark('editor 首次 ready');
             state.ready = true;
             restoreSession();
         };
