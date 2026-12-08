@@ -426,9 +426,80 @@ body.is-maximized #btnMax .i-restore { display: block; }
 #editorHost .vditor-toolbar::-webkit-scrollbar { height: 0; }
 #editorHost .vditor-toolbar__item { flex: 0 0 auto; }
 #editorHost .vditor-toolbar .vditor-counter { flex: 0 0 auto; }
-#editorHost .vditor-toolbar__item button { color: var(--text-muted); }
+/* 所有按钮统一成 28×28 的居中容器 + 16px 图标，避免各图标视觉重心高低不一。 */
+#editorHost .vditor-toolbar__item button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    color: var(--text-muted);
+}
+#editorHost .vditor-toolbar__item button svg {
+    width: 16px;
+    height: 16px;
+    display: block;
+    flex: 0 0 auto;
+}
+/* H/B/I/S 是字母字形，比列表那一组图形窄，按 28px 排会显得间距偏大；
+   这一组按钮收紧到 24px，视觉间距与其他组一致。 */
+#editorHost .vditor-toolbar__item button[data-type="headings"],
+#editorHost .vditor-toolbar__item button[data-type="bold"],
+#editorHost .vditor-toolbar__item button[data-type="italic"],
+#editorHost .vditor-toolbar__item button[data-type="strike"] { width: 24px; }
 #editorHost .vditor-toolbar__item button:hover { background: var(--hover); color: var(--text); }
 #editorHost .vditor-toolbar__divider { background: var(--line); }
+
+/* Vditor 的 symbol 虽然都按 32×32 排版，但图形本身高度从 15% 到 100% 不等，
+   只统一 svg 外框尺寸仍会显得高低大小不一。按各自实际图形边界缩放，
+   让可见字形的高度接近；斜体不位移，只把图标本身缩到 15px。 */
+#editorHost .vditor-toolbar__item button[data-type="italic"] svg {
+    transform: none;
+    width: 15px;
+    height: 15px;
+}
+#editorHost .vditor-toolbar__item button[data-type="strike"] svg { transform: scale(1.2); }
+#editorHost .vditor-toolbar__item button[data-type="list"] svg { transform: scale(1.18); }
+#editorHost .vditor-toolbar__item button[data-type="ordered-list"] svg { transform: scale(1.12); }
+#editorHost .vditor-toolbar__item button[data-type="check"] svg { transform: scale(1.1); }
+#editorHost .vditor-toolbar__item button[data-type="outdent"] svg,
+#editorHost .vditor-toolbar__item button[data-type="indent"] svg { transform: scale(1.12); }
+#editorHost .vditor-toolbar__item button[data-type="code"] svg { transform: scale(1.3); }
+#editorHost .vditor-toolbar__item button[data-type="inline-code"] svg { transform: scale(1.45); }
+#editorHost .vditor-toolbar__item button[data-type="table"] svg { transform: scale(1.25); }
+#editorHost .vditor-toolbar__item button[data-type="insert-image"] svg { transform: translateY(-0.5px) scale(1.38); }
+/* 撤销 / 重做是描边图标：Vditor 的 `svg { fill: currentColor; stroke-width:0 }`
+   会把它们填成实心块，这里要同时关掉填充、还原线宽，再放大到与其他图标同高。 */
+#editorHost .vditor-toolbar__item button[data-type="undo"] svg,
+#editorHost .vditor-toolbar__item button[data-type="redo"] svg {
+    fill: none;
+    stroke-width: 1.8;
+    transform: scale(1.35);
+}
+
+/* Vditor 自带的 CSS 伪元素提示会被工具栏的 overflow-y:hidden 裁掉，
+   改由 editor.js 在 body 上渲染 .jmark-tip，这里关掉旧提示避免重叠。 */
+#editorHost .vditor-toolbar button.vditor-tooltipped::before,
+#editorHost .vditor-toolbar button.vditor-tooltipped::after { display: none !important; }
+.jmark-tip {
+    position: fixed;
+    z-index: 300;
+    max-width: 70vw;
+    padding: 5px 9px;
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    line-height: 16px;
+    white-space: nowrap;
+    color: #fff;
+    background: rgba(34, 37, 45, .96);
+    border-radius: 5px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .22);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .1s ease;
+}
+.jmark-tip.show { opacity: 1; }
 
 /* --------------------------------------------------------------------------
    工具栏最左侧的大纲开关
@@ -489,45 +560,56 @@ body.is-maximized #btnMax .i-restore { display: block; }
     border-radius: 4px;
 }
 #editorHost .vditor-toolbar__item button[data-type="jmark-outline-toggle"] svg {
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
     display: block;
-    /* Vditor 的 `.vditor-toolbar__item svg` 里有 stroke-width: 0，
-       会把纯描边图标整个擦掉。这里的图标依赖描边，必须显式还回去。 */
-    stroke-width: 1.5;
+    /* Vditor 的 `.vditor-toolbar__item svg { fill: currentColor; stroke-width: 0 }`
+       会把描边图标填成块、擦掉线条，这里关掉填充并还原线宽。
+       三横线本身较矮，放大到 1.4 倍与其他图标视觉大小接近。 */
+    fill: none;
+    stroke-width: 1.6;
+    transform: scale(1.4);
 }
 
-/* 同理：工具栏里所有自定义的描边图标（如「插入图片」）都需要还原 stroke-width，
-   否则会被 Vditor 的 stroke-width: 0 抹掉。 */
+/* 插入图片用实心图标，不依赖描边；稍微放大一档，在工具栏里更好认。 */
 #editorHost .vditor-toolbar__item button[data-type="insert-image"] svg {
-    stroke-width: 1.5;
+    width: 16px;
+    height: 16px;
+    display: block;
 }
-#editorHost .vditor-toolbar__item button[data-type="jmark-outline-toggle"].jmark-on {
-    background: var(--brand-soft);
-    color: var(--brand);
-    box-shadow: inset 0 0 0 1px var(--brand);
-}
-#editorHost .vditor-toolbar__item button[data-type="jmark-outline-toggle"].jmark-on:hover {
-    background: var(--brand);
-    color: var(--brand-on);
-}
+/* 大纲开关展开时保持和其他工具栏按钮一样的普通状态：不加底色、不加描边。
+   展开与否由左侧大纲面板本身和 aria-pressed 表达，避免这颗按钮一直蓝底蓝框。 */
 
 #editorHost .vditor-content { background: transparent; }
 #editorHost .vditor-reset {
     font-size: var(--editor-font-size);
-    max-width: var(--editor-width);
     color: var(--paper-text);
 }
+/* 只有预览需要限宽。IR / WYSIWYG 的正文宽度由 Vditor 写在
+   pre.vditor-reset 的左右 padding 上；若给所有 .vditor-reset 都加
+   max-width，宽窗口下 pre 会先被压到 820px，再扣掉两侧 padding，
+   正文只剩很窄一条。 */
+#editorHost .vditor-preview { max-width: var(--editor-width); }
 #editorHost .vditor-reset > * { max-width: 100%; }
 
-/* 正文区左右留白随面板宽度自适应 */
-#editorHost .vditor-wysiwyg,
-#editorHost .vditor-ir,
-#editorHost .vditor-sv { padding: 0 6%; }
+/* 正文宽度已由 pre.vditor-reset 的 padding 控制，外层容器不要再叠 6% 留白，
+   否则会形成双重边距（窄窗口尤其明显）。 */
 #editorHost .vditor-preview {
     border-left: 1px solid var(--paper-line);
     background: var(--paper);
 }
+
+/* --------------------------------------------------------------------------
+   文末不留额外可滚动空白。
+
+   Vditor 的打字机模式会给 SV 源码框写 `style.padding-bottom: 半屏高度`，
+   给 IR / WYSIWYG 的正文追加一个 `--editor-bottom` 高度的 ::after。
+   两者都会让内容滚到底之后还能继续往下滚出一段白。这里用 !important
+   直接压掉，避免在开关切换 / 窗口 resize 时反复出现。光标居中仍有效。
+   -------------------------------------------------------------------------- */
+#editorHost .vditor-sv { padding-bottom: 10px !important; }
+#editorHost .vditor-ir pre.vditor-reset:after,
+#editorHost .vditor-wysiwyg pre.vditor-reset:after { height: 0 !important; }
 
 /* --------------------------------------------------------------------------
    正文纸张：无论外壳明暗，编辑区都用 --paper-* 这一组浅色值
@@ -602,6 +684,29 @@ body.is-maximized #btnMax .i-restore { display: block; }
 #editorHost .vditor-reset table th {
     /* 表头略作强调，但仍在纸张色系内 */
     background-color: var(--paper-code-bg);
+}
+
+/* --------------------------------------------------------------------------
+   图表：正文纸张恒为浅色，Mermaid / 流程图的文字必须保持深色。
+   Vditor 的 dark 主题会给生成的 SVG 写入内联 `fill:#ccc`，一旦命中就是
+   「白底浅字」。JS 侧已不允许 dark 主题进入编辑器，这里再做一层兜底。
+   -------------------------------------------------------------------------- */
+#editorHost .vditor-reset .language-mermaid,
+#editorHost .vditor-reset .language-flowchart {
+    background-color: var(--paper-code-bg);
+    color: var(--paper-text);
+}
+#editorHost .vditor-reset .language-mermaid svg,
+#editorHost .vditor-reset .language-mermaid svg .er {
+    background-color: transparent !important;
+}
+#editorHost .vditor-reset .language-mermaid svg text,
+#editorHost .vditor-reset .language-mermaid svg tspan,
+#editorHost .vditor-reset .language-mermaid svg .nodeLabel,
+#editorHost .vditor-reset .language-mermaid svg .edgeLabel,
+#editorHost .vditor-reset .language-mermaid svg .label {
+    fill: var(--paper-text) !important;
+    color: var(--paper-text) !important;
 }
 
 /* --------------------------------------------------------------------------

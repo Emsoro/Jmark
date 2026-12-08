@@ -30,13 +30,10 @@
                 tip: '大纲',
                 // 在最左边，用 nw 让提示框向左下展开，避免溢出到窗口外
                 tipPosition: 'nw',
-                // 用实心填充：Vditor 的 `.vditor-toolbar__item svg` 设了
-                // stroke-width: 0，纯描边图标会被整条擦掉；fill 不受影响。
-                icon: '<svg viewBox="0 0 20 20" fill="currentColor">'
-                    + '<rect x="2.5" y="4.2" width="8.6" height="1.6" rx="0.8"/>'
-                    + '<rect x="2.5" y="9.2" width="8.6" height="1.6" rx="0.8"/>'
-                    + '<rect x="2.5" y="14.2" width="5.6" height="1.6" rx="0.8"/>'
-                    + '<path fill-rule="evenodd" d="M13.4 3.4h3.4c.66 0 1.2.54 1.2 1.2v10.8c0 .66-.54 1.2-1.2 1.2h-3.4c-.66 0-1.2-.54-1.2-1.2V4.6c0-.66.54-1.2 1.2-1.2zm.4 1.7v9.8h2.6V5.1h-2.6z"/>'
+                // 普通三横线菜单图标；stroke-width 在 app.css 里显式还原，
+                // 否则会被 Vditor 的 `.vditor-toolbar__item svg { stroke-width:0 }` 擦掉。
+                icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">'
+                    + '<path d="M3 5h14M3 10h14M3 15h14"/>'
                     + '</svg>',
                 click: function () {
                     if (window.Jmark && window.Jmark.toggleOutline) {
@@ -57,10 +54,10 @@
                 name: 'insert-image',
                 tip: '插入图片（本地文件转内嵌）',
                 tipPosition: 'n',
-                icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">'
-                    + '<rect x="2.6" y="4" width="14.8" height="12" rx="2"/>'
-                    + '<circle cx="7" cy="8.2" r="1.3"/>'
-                    + '<path d="M3.4 14.2 8 10.2l3 2.6 2.4-1.9 2.9 2.6"/>'
+                // 实心「相框 + 山 + 太阳」，比细线图标在 15px 下更醒目；
+                // fill 也不受 Vditor 的 stroke-width:0 影响。
+                icon: '<svg viewBox="0 0 1024 1024" fill="currentColor">'
+                    + '<path d="M928 160H96c-17.7 0-32 14.3-32 32v640c0 17.7 14.3 32 32 32h832c17.7 0 32-14.3 32-32V192c0-17.7-14.3-32-32-32zm-40 632H136V232h752v560zM640 416c0-53-43-96-96-96s-96 43-96 96 43 96 96 96 96-43 96-96zM232 760h560L576 544 464 656l-78-78-154 182z"/>'
                     + '</svg>',
                 click: function () {
                     if (window.Jmark && window.Jmark.insertImage) window.Jmark.insertImage();
@@ -99,6 +96,7 @@
         this._initialValue = '';
         this._pendingValue = null;
         this._generation = 0;   // 每次重建自增，用于丢弃旧实例的迟到回调
+        this._tipEl = null;     // 工具栏悬浮提示（挂到 body，避免被工具栏裁掉）
     }
 
     JmarkEditor.prototype.mount = function (host, opts) {
@@ -113,6 +111,7 @@
         var self = this;
         this._generation++;
         var gen = this._generation;
+        this._hideTip();
 
         if (this.vditor) {
             try { this.vditor.destroy(); } catch (e) { /* ignore */ }
@@ -131,7 +130,10 @@
             placeholder: '开始写点什么…  支持 Markdown、数学公式、表格、任务列表',
             lang: 'zh_CN',
             icon: 'ant',
-            theme: this.themeDark ? 'dark' : 'classic',
+            // 外壳的「深色」只允许影响大纲与状态栏。这里必须固定 classic：
+            // 传 dark 会让 Vditor 给根节点挂 .vditor--dark，并把 dark 主题传给
+            // Mermaid / ECharts，导致浅色纸张上出现浅色图表文字（切模式时尤其明显）。
+            theme: 'classic',
             cache: { enable: false },
             // 计数器由应用状态栏统一展示，关闭 Vditor 自带的角标，避免重复
             counter: { enable: false },
@@ -236,11 +238,89 @@
         this.applyTypography();
         this.applyOutlineWidth();
         this.syncOutlineButton();
+        this._bindTooltips();
+        this._fixToolbarIcons();
         if (this.onReady) this.onReady();
         if (!this._hasBeenReady) {
             this._hasBeenReady = true;
             if (this.onFirstReady) this.onFirstReady();
         }
+    };
+
+    /** 撤销 / 重做换成半圆拐弯箭头，Vditor 自带的整圆箭头辨识度低 */
+    JmarkEditor.prototype._fixToolbarIcons = function () {
+        if (!this.host) return;
+        var icons = {
+            undo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
+                + 'stroke-linecap="round" stroke-linejoin="round">'
+                + '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>',
+            redo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
+                + 'stroke-linecap="round" stroke-linejoin="round">'
+                + '<path d="M15 14 20 9l-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>'
+        };
+        Object.keys(icons).forEach(function (name) {
+            var btn = this.host.querySelector('button[data-type="' + name + '"]');
+            if (btn && !btn.classList.contains('jmark-icon-fixed')) {
+                btn.innerHTML = icons[name];
+                btn.classList.add('jmark-icon-fixed');
+            }
+        }, this);
+    };
+
+    /* ------------------------------------------------------------------
+       工具栏悬浮提示
+
+       Vditor 用 CSS 伪元素 + aria-label 做提示，但工具栏为了单行横向滚动
+       设了 overflow-y:hidden，向上/向下的伪元素会被整条裁掉。这里改成
+       把提示挂到 body 上定位，既不受裁剪影响，也能统一配色。
+       ------------------------------------------------------------------ */
+    JmarkEditor.prototype._bindTooltips = function () {
+        var toolbar = this.host && this.host.querySelector('.vditor-toolbar');
+        if (!toolbar || toolbar._jmarkTipBound) return;
+        toolbar._jmarkTipBound = true;
+        var self = this;
+
+        toolbar.addEventListener('mouseover', function (e) {
+            var btn = e.target.closest && e.target.closest('button');
+            if (btn) self._showTip(btn);
+        });
+        toolbar.addEventListener('mouseout', function (e) {
+            var btn = e.target.closest && e.target.closest('button');
+            if (btn && !btn.contains(e.relatedTarget)) self._hideTip();
+        });
+        toolbar.addEventListener('focusin', function (e) {
+            var btn = e.target.closest && e.target.closest('button');
+            if (btn) self._showTip(btn);
+        });
+        toolbar.addEventListener('focusout', function () { self._hideTip(); });
+        toolbar.addEventListener('scroll', function () { self._hideTip(); });
+    };
+
+    JmarkEditor.prototype._showTip = function (btn) {
+        var label = btn.getAttribute('aria-label') || btn.getAttribute('title') || '';
+        if (!label) return;
+        var el = this._tipEl;
+        if (!el) {
+            el = document.createElement('div');
+            el.className = 'jmark-tip';
+            document.body.appendChild(el);
+            this._tipEl = el;
+        }
+        el.textContent = label;
+        el.classList.add('show');
+
+        var r = btn.getBoundingClientRect();
+        var w = el.offsetWidth;
+        var h = el.offsetHeight;
+        var left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+        var top = r.top - h - 6;
+        if (top < 8) top = r.bottom + 6;
+        el.style.left = left + 'px';
+        el.style.top = top + 'px';
+    };
+
+    JmarkEditor.prototype._hideTip = function () {
+        if (this._tipEl) this._tipEl.classList.remove('show');
     };
 
     /** 正文样式开关：字号与最大宽度改完立刻生效 */
@@ -254,15 +334,29 @@
         var host = this.host;
         if (!host) return;
 
-        // Vditor 把正文宽度做成“两侧均分留白”（padding = (容器宽 - maxWidth) / 2），
-        // 只在窗口尺寸变化时重算；这里按同样的规则手动同步，改设置即时生效。
-        var targets = host.querySelectorAll('.vditor-wysiwyg, .vditor-ir');
-        for (var i = 0; i < targets.length; i++) {
-            var parent = targets[i].parentElement;
-            if (!parent) continue;
-            var side = Math.max(10, (parent.clientWidth - width) / 2);
-            targets[i].style.padding = '10px ' + side + 'px';
+        if (this.vditor && this.vditor.vditor && this.vditor.vditor.options) {
+            try { this.vditor.vditor.options.preview.maxWidth = width; } catch (e) { /* ignore */ }
         }
+
+        // Vditor 把正文宽度做成“两侧均分留白”（padding = (容器宽 - maxWidth) / 2），
+        // 而且这个 padding 是写在 pre.vditor-reset 上的（不是外层 .vditor-ir 容器）。
+        // 以前改外层容器，会和 Vditor 的内层 padding 叠加，宽窗口下正文被挤成一条。
+        // after() 触发时布局可能还没稳定（clientWidth 为 0），放到下一帧量尺寸。
+        var applyPadding = function () {
+            var targets = host.querySelectorAll('.vditor-wysiwyg > .vditor-reset, .vditor-ir > .vditor-reset');
+            var minSide = window.innerWidth <= 520 ? 10 : 35;
+            for (var i = 0; i < targets.length; i++) {
+                var parent = targets[i].parentElement;
+                if (!parent || !parent.clientWidth) continue;
+                var side = Math.max(minSide, (parent.clientWidth - width) / 2);
+                targets[i].style.padding = '10px ' + side + 'px';
+                // Vditor 打字机模式会在正文尾部留半屏占位，滚到底还能继续滚。
+                // CSS 里已用 !important 把占位高度压成 0，这里顺手清掉内联变量。
+                targets[i].style.removeProperty('--editor-bottom');
+            }
+        };
+        if (window.requestAnimationFrame) window.requestAnimationFrame(applyPadding);
+        else applyPadding();
 
         var resets = host.querySelectorAll('.vditor-reset');
         for (var j = 0; j < resets.length; j++) {
@@ -270,10 +364,6 @@
             if (resets[j].classList.contains('vditor-preview')) {
                 resets[j].style.maxWidth = width + 'px';
             }
-        }
-
-        if (this.vditor && this.vditor.vditor && this.vditor.vditor.options) {
-            try { this.vditor.vditor.options.preview.maxWidth = width; } catch (e) { /* ignore */ }
         }
     };
 
@@ -440,10 +530,19 @@
 
     JmarkEditor.prototype.setTypewriter = function (enabled) {
         this.typewriter = !!enabled;
-        if (!this.vditor) return;
+        if (!this.vditor || !this.vditor.vditor) return;
+        var v = this.vditor.vditor;
         try {
-            this.vditor.vditor.options.typewriterMode = this.typewriter;
+            v.options.typewriterMode = this.typewriter;
         } catch (e) { /* ignore */ }
+
+        // 打字机模式只保留“光标居中”的滚动行为，不再写入尾部占位：
+        // SV 的 padding-bottom / IR 的 --editor-bottom 都会造成滚到底后还能
+        // 继续滚出一段白。app.css 已用 !important 压掉这些占位，这里清掉旧值。
+        if (v[v.currentMode] && v[v.currentMode].element) {
+            v[v.currentMode].element.style.removeProperty('--editor-bottom');
+        }
+        if (v.sv && v.sv.element) v.sv.element.style.paddingBottom = '';
     };
 
     // ---- 光标位置（行 / 列） ----

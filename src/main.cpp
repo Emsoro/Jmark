@@ -17,7 +17,7 @@
 #include <vector>
 
 #ifndef JMARK_VERSION
-#define JMARK_VERSION "1.0.2"
+#define JMARK_VERSION "1.0.3"
 #endif
 #ifndef JMARK_VDITOR_VERSION
 #define JMARK_VDITOR_VERSION "4.0.1"
