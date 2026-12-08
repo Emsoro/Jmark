@@ -171,7 +171,14 @@
                     current: this.contentTheme,
                     path: CONTENT_THEME_PATH
                 },
-                render: { media: { enable: true } }
+                render: { media: { enable: true } },
+                // 相对路径图片按当前文档目录解析成 data: URL 后再渲染。
+                // 只作用于预览 HTML，不改动 Markdown 源码。
+                transform: function (html) {
+                    return window.JmarkLocalImages
+                        ? window.JmarkLocalImages.transform(html)
+                        : html;
+                }
             },
             after: function () {
                 if (gen !== self._generation) return;
@@ -298,6 +305,12 @@
     JmarkEditor.prototype.getHTML = function () {
         if (!this.vditor) return '';
         try { return this.vditor.getHTML(); } catch (e) { return ''; }
+    };
+
+    /** 本地图片加载完成后重刷预览（源码不变，Vditor 会走 transform 再渲染） */
+    JmarkEditor.prototype.renderPreview = function () {
+        if (!this.vditor) return;
+        try { this.vditor.renderPreview(); } catch (e) { /* ignore */ }
     };
 
     JmarkEditor.prototype.focus = function () {

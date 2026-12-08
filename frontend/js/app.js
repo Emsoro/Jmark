@@ -22,7 +22,7 @@
             mtime: 0,
             dirty: false
         },
-        appInfo: { version: '1.0.1', vditor: '4.0.1' },
+        appInfo: { version: '1.0.2', vditor: '4.0.1' },
         ready: false,
         lastSavedContent: '',
         find: { marks: [], index: -1 },
@@ -129,6 +129,35 @@
     }
 
     // =====================================================================
+    // 相对路径图片：按文档所在目录读取并转成内嵌 data: URL
+    // =====================================================================
+    var localImageTimer = 0;
+    var localImageToken = 0;
+
+    function refreshLocalImages(markdown, path) {
+        if (!window.JmarkLocalImages) return;
+        var token = ++localImageToken;
+        if (!path) {
+            window.JmarkLocalImages.clear();
+            return;
+        }
+        window.JmarkLocalImages.prepare(markdown || '', path).then(function (loaded) {
+            if (token !== localImageToken || !loaded) return;
+            window.JmarkLocalImages.refreshStyle();
+            editor.renderPreview();
+        });
+    }
+
+    // 输入过程中延迟扫描，用户新写出的相对图片路径也能显示
+    function scheduleLocalImageScan() {
+        if (!state.doc.path) return;
+        clearTimeout(localImageTimer);
+        localImageTimer = setTimeout(function () {
+            refreshLocalImages(editor.getValue(), state.doc.path);
+        }, 700);
+    }
+
+    // =====================================================================
     // 草稿与自动保存
     // =====================================================================
     function scheduleDraft() {
@@ -191,6 +220,7 @@
 
         showWelcome(false);
         withApplying(function () { editor.setValue(payload.content || '', true); });
+        refreshLocalImages(payload.content || '', state.doc.path);
         state.doc.dirty = false;
         state.lastSavedContent = payload.content || '';
         refreshTitle();
@@ -213,6 +243,7 @@
         state.doc.mtime = 0;
         showWelcome(false);
         withApplying(function () { editor.setValue('', true); });
+        refreshLocalImages('', '');
         state.doc.dirty = false;
         state.lastSavedContent = '';
         refreshTitle();
@@ -347,7 +378,10 @@
     // =====================================================================
     function currentHtmlForExport() {
         var markdown = editor.getValue();
-        return window.Exporter.mdToHtml(editor.getVditorInstance(), markdown);
+        var html = window.Exporter.mdToHtml(editor.getVditorInstance(), markdown);
+        return window.JmarkLocalImages
+            ? window.JmarkLocalImages.transform(html)
+            : html;
     }
 
     async function exportHtml() {
@@ -1386,6 +1420,7 @@
             markDirty();
             updateCounts();
             scheduleDraft();
+            scheduleLocalImageScan();
         };
         editor.onSelect = function () { updateCursor(); };
         editor.onFocus = function () { updateCursor(); };
@@ -1484,6 +1519,7 @@
                 state.doc.mtime = draft.mtime || 0;
                 showWelcome(false);
                 withApplying(function () { editor.setValue(draft.content, true); });
+                refreshLocalImages(draft.content, state.doc.path);
                 state.doc.dirty = true;
                 refreshTitle();
                 updateCounts();
