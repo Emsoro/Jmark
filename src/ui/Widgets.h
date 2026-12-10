@@ -230,6 +230,7 @@ private:
     std::wstring composition_;
     float caretX_ = 0.0f;
     float caretY_ = 0.0f;
+    float caretH_ = 20.0f;
 };
 
 class SplitterWidget final : public wui::Widget {

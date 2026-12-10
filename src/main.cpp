@@ -185,6 +185,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
     }
     if (!settings.tabPaths.empty() || !startup.empty()) state->Restore(tabs[activeTab]);
+    // The view mode and split position are session-wide, but a tab snapshot
+    // carries its own defaults; re-apply the saved ones so the app reopens in
+    // the mode the user left it in.
+    state->mode = settings.mode;
+    state->splitRatio = settings.splitRatio;
 
     auto dialogs = std::unique_ptr<wui::IFileDialogService>(wui::CreateWin32FileDialogService());
     wui::SetFileDialogService(dialogs.get());

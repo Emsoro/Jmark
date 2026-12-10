@@ -569,7 +569,9 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
         bool cjk = text[i] > 0x2E80;
         while (j < text.size()) {
             const wchar_t c = text[j];
-            if (c == L' ') { ++j; break; }
+            // Any whitespace ends a word; keeping "word\n" together would hand the
+            // renderer a two-line run, which it centres half a line higher.
+            if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n') { ++j; break; }
             if (cjk != (c > 0x2E80)) break;
             ++j;
         }
@@ -595,9 +597,16 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
 float LayoutSegments(wui::PaintCtx& ctx, const std::string& text, const wui::Rect& area,
                      float& y, float lineH, float fontSize, Theme theme,
                      std::vector<std::pair<wui::Rect, std::wstring>>* links = nullptr) {
+    // A block span ends with the line break that terminates it. The renderer
+    // centres each run vertically inside its rect, so a trailing newline turns
+    // the last word into a two-line layout and lifts it half a line above the
+    // rest of the row (Latin words keep the newline, CJK ones do not).
+    size_t end = text.size();
+    while (end > 0 && (text[end - 1] == '\r' || text[end - 1] == '\n')) --end;
+    const std::string body = end == text.size() ? text : text.substr(0, end);
     float x = area.x;
     const float startY = y;
-    for (const auto& seg : ParseInline(text)) {
+    for (const auto& seg : ParseInline(body)) {
         DrawSegments(ctx, seg.text, seg.flags, area, x, y, lineH, fontSize, theme, links);
     }
     if (x > area.x) y += lineH;
@@ -1634,6 +1643,7 @@ void PreviewWidget::SyncCaretView() {
                 caretX_ = table_.colX[cellCol] + kTableCellPadX +
                           MeasureText(prefix, kTableCellSize, wui::WeightNormal, kUi);
                 caretY_ = table_.rowY[visual] + (kTableRowH - 20.0f) * 0.5f;
+                caretH_ = 20.0f;
                 return;
             }
         }
@@ -1641,23 +1651,35 @@ void PreviewWidget::SyncCaretView() {
     const EditRow* row = nullptr;
     for (const auto& candidate : editRows_) {
         if (candidate.line == line) { row = &candidate; break; }
+        // A caret sitting exactly on a line boundary can miss its row; fall back
+        // to the painted row that starts above it instead of guessing geometry.
+        if (candidate.line < line && (!row || candidate.line > row->line)) row = &candidate;
     }
     const size_t start = row ? std::min(row->contentStart, state_->caret)
                              : state_->buffer.LineStart(line);
     const size_t end = std::max(start, std::min(state_->caret, state_->buffer.LineEnd(line)));
     const std::wstring prefix = Widen(state_->buffer.Slice(start, end - start));
-    const Block* caretBlock = state_->doc.BlockForLine(line);
-    const bool heading = caretBlock && caretBlock->kind == BlockKind::Heading &&
-                         HeadingStyleValid(*state_, *caretBlock);
-    const float fontSize = heading
-        ? std::max<float>(20.0f, 30.0f - 2.0f * caretBlock->level)
-        : (row ? row->fontSize : kBodySize);
-    const int weight = heading ? wui::WeightBold : (row ? row->weight : wui::WeightNormal);
+    // Take the typography from the row that was actually painted: looking the
+    // block up again can return a block the paint already replaced (the parser
+    // reruns after every keystroke), and the caret would then be sized for a
+    // heading over a line still drawn as a paragraph.
+    const float fontSize = row ? row->fontSize : kBodySize;
+    const int weight = row ? row->weight : wui::WeightNormal;
     const float textLeft = row ? row->textLeft : TextLeft();
     caretX_ = textLeft + MeasureText(prefix, fontSize, weight, kUi);
-    caretY_ = row ? row->top + 2.0f
-                  : Bounds().y + kPreviewTopPad + state_->rows.Prefix(line) -
-                    state_->previewScroll + 2.0f;
+    if (row && row->fontSize > kBodySize + 0.5f) {
+        // Heading rows paint their glyphs centred inside a text box that is
+        // shorter than the row (the row also carries 12 px of bottom padding),
+        // so centre the caret on the text box, not on the whole row.
+        const float boxH = UiLineHeight(fontSize) + 4.0f;
+        caretH_ = std::clamp(boxH * 0.6f, 20.0f, 34.0f);
+        caretY_ = row->top + 2.0f + (boxH - caretH_) * 0.5f;
+    } else {
+        caretH_ = 20.0f;
+        caretY_ = row ? row->top + 2.0f
+                      : Bounds().y + kPreviewTopPad + state_->rows.Prefix(line) -
+                        state_->previewScroll + 2.0f;
+    }
 }
 
 float PreviewWidget::ContentHeight() const {
@@ -2214,7 +2236,14 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     };
 
     const auto visible = RenderedWindow(state_->rows, state_->previewScroll, b.h, 2);
+    // Continuation lines of a multi-line block are normally given height 0 by the
+    // parser, but InvalidateFrom resets every row height on each keystroke. Until
+    // the parser catches up those lines look standalone and would be drawn a
+    // second time as raw text on top of their block (a stray marker with a
+    // heading-sized caret next to it). Remember where the painted block ends.
+    size_t paintedThrough = 0;
     for (size_t row = visible.first; row < visible.last; ++row) {
+        if (row < paintedThrough) continue;
         const float h = state_->rows.Get(row);
         if (h <= 0.0f) continue;
         float y = b.y + kPreviewTopPad - state_->previewScroll + state_->rows.Prefix(row);
@@ -2228,6 +2257,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                          wui::TextAlign::Left, kUi);
             continue;
         }
+        paintedThrough = std::max(paintedThrough, block->lineEnd);
         // Leave a few pixels above the row so large glyph ascenders are not
         // shaved by the axis-aligned clip at the top of the viewport.
         const float clipY = std::max(y - 8.0f, b.y);
@@ -2251,15 +2281,15 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         if (!composition_.empty()) {
             const float compW = MeasureText(composition_, kBodySize,
                                             wui::WeightNormal, kUi);
-            ctx.DrawText(composition_, wui::Rect{cx, caretY_, compW, 22.0f},
+            ctx.DrawText(composition_, wui::Rect{cx, caretY_, compW, caretH_},
                          Token(wui::Token::TextPrimary), kBodySize, wui::WeightNormal,
                          wui::TextAlign::Left, kUi);
-            ctx.DrawLine(wui::Point{cx, caretY_ + 20.0f},
-                         wui::Point{cx + compW, caretY_ + 20.0f},
+            ctx.DrawLine(wui::Point{cx, caretY_ + caretH_},
+                         wui::Point{cx + compW, caretY_ + caretH_},
                          Token(wui::Token::Accent), 1.0f);
             cx += compW;
         }
-        ctx.FillRect(wui::Rect{cx, caretY_, 1.5f, 20.0f}, Token(wui::Token::Accent));
+        ctx.FillRect(wui::Rect{cx, caretY_, 1.5f, caretH_}, Token(wui::Token::Accent));
     }
     PaintScrollbar(ctx, b, state_->previewScroll, ContentHeight(), scrolling_);
 }
