@@ -1,0 +1,660 @@
+// SPDX-License-Identifier: MIT
+#include "JmarkHost.h"
+
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <unordered_map>
+
+#include <imm.h>
+#include <shellapi.h>
+#include <windowsx.h>
+
+#include "D2DRender.h"
+#include "Image.h"
+#include "Mvvm.h"
+#include "TextInput.h"
+#include "Widgets.h"
+
+namespace jrim {
+
+using Microsoft::WRL::ComPtr;
+
+JmarkHost* JmarkHost::instance_ = nullptr;
+
+struct JmarkHost::AppState {
+    struct Accel {
+        int vk = 0;
+        int modifiers = 0;
+        wui::RefPtr command;
+    };
+
+    ComPtr<ID2D1Factory> d2d;
+    ComPtr<IDWriteFactory> dwrite;
+    ComPtr<ID2D1HwndRenderTarget> target;
+    std::unordered_map<uint32_t, ComPtr<ID2D1SolidColorBrush>> brushes;
+    std::unordered_map<std::wstring, ComPtr<IDWriteTextFormat>> formats;
+    std::vector<Accel> accelerators;
+    std::unique_ptr<wui::DWriteTextService> textService;
+};
+
+JmarkHost::JmarkHost() = default;
+JmarkHost::~JmarkHost() = default;
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// PaintCtx implementation over a D2D HWND render target. Mirrors Werfs'
+// SampleHost HwndPaintContext; kept here so the host can own its own window.
+// ---------------------------------------------------------------------------
+class D2DPaintContext final : public wui::PaintCtx {
+public:
+    D2DPaintContext(JmarkHost::AppState& app, const wui::ThemePalette& palette)
+        : app_(app), palette_(palette) {}
+
+    void FillRect(const wui::Rect& r, const wui::Color& c) override {
+        if (auto* b = Brush(Tint(wui::ResolveColor(c, palette_)))) app_.target->FillRectangle(R(r), b);
+    }
+    void FillRoundRect(const wui::Rect& r, float radius, const wui::Color& c) override {
+        if (auto* b = Brush(Tint(wui::ResolveColor(c, palette_)))) {
+            app_.target->FillRoundedRectangle(D2D1::RoundedRect(R(r), radius, radius), b);
+        }
+    }
+    void StrokeRect(const wui::Rect& r, const wui::Color& c, float width, float radius) override {
+        if (auto* b = Brush(Tint(wui::ResolveColor(c, palette_)))) {
+            app_.target->DrawRoundedRectangle(D2D1::RoundedRect(R(r), radius, radius), b, width);
+        }
+    }
+    void FillEllipse(const wui::Rect& r, const wui::Color& c) override {
+        if (auto* b = Brush(Tint(wui::ResolveColor(c, palette_)))) {
+            app_.target->FillEllipse(D2D1::Ellipse(
+                D2D1::Point2F(r.x + r.w * 0.5f, r.y + r.h * 0.5f), r.w * 0.5f, r.h * 0.5f), b);
+        }
+    }
+    void DrawLine(const wui::Point& a, const wui::Point& b, const wui::Color& c,
+                  float width) override {
+        if (auto* brush = Brush(Tint(wui::ResolveColor(c, palette_)))) {
+            app_.target->DrawLine(D2D1::Point2F(a.x, a.y), D2D1::Point2F(b.x, b.y), brush, width);
+        }
+    }
+    void DrawBitmap(const wui::Bitmap* bitmap, const wui::Rect& dest,
+                    const wui::Rect* /*clip*/) override {
+        if (!bitmap || !bitmap->Valid()) return;
+        std::vector<uint32_t> premul(bitmap->pixels.size());
+        for (size_t i = 0; i < bitmap->pixels.size(); ++i) {
+            const uint32_t p = bitmap->pixels[i];
+            const uint32_t a = (p >> 24) & 0xFF;
+            const uint32_t r = ((p >> 16) & 0xFF) * a / 255;
+            const uint32_t g = ((p >> 8) & 0xFF) * a / 255;
+            const uint32_t b = (p & 0xFF) * a / 255;
+            premul[i] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+        ComPtr<ID2D1Bitmap> d2d;
+        D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(app_.target->CreateBitmap(
+                D2D1::SizeU(static_cast<UINT32>(bitmap->width), static_cast<UINT32>(bitmap->height)),
+                premul.data(), static_cast<UINT32>(bitmap->width) * 4, props, d2d.GetAddressOf()))) {
+            return;
+        }
+        app_.target->DrawBitmap(d2d.Get(), R(dest), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+    void DrawText(const std::wstring& text, const wui::Rect& r, const wui::Color& c,
+                  float fontSize, int weight, wui::TextAlign align,
+                  const std::wstring& family) override {
+        auto* b = Brush(Tint(wui::ResolveColor(c, palette_)));
+        auto* f = Format(fontSize, weight, family);
+        if (!b || !f || text.empty()) return;
+        f->SetTextAlignment(align == wui::TextAlign::Center ? DWRITE_TEXT_ALIGNMENT_CENTER
+                            : align == wui::TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING
+                                                             : DWRITE_TEXT_ALIGNMENT_LEADING);
+        app_.target->DrawText(text.c_str(), static_cast<UINT32>(text.size()), f, R(r), b,
+                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    void PushClip(const wui::Rect& r) override {
+        app_.target->PushAxisAlignedClip(R(r), D2D1_ANTIALIAS_MODE_ALIASED);
+    }
+    void PopClip() override { app_.target->PopAxisAlignedClip(); }
+    void PushOpacity(float multiplier) override { opacities_.push_back(multiplier); }
+    void PopOpacity() override { if (!opacities_.empty()) opacities_.pop_back(); }
+
+private:
+    static D2D1_RECT_F R(const wui::Rect& r) {
+        return D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h);
+    }
+    wui::Color Tint(wui::Color c) const {
+        if (c.token != wui::Token::None) return c;
+        for (float o : opacities_) c.a *= o;
+        return c;
+    }
+    ID2D1SolidColorBrush* Brush(const wui::Color& c) {
+        const uint32_t key = (static_cast<uint32_t>(c.a * 255 + 0.5f) << 24) |
+                             (static_cast<uint32_t>(c.r * 255 + 0.5f) << 16) |
+                             (static_cast<uint32_t>(c.g * 255 + 0.5f) << 8) |
+                              static_cast<uint32_t>(c.b * 255 + 0.5f);
+        auto it = app_.brushes.find(key);
+        if (it != app_.brushes.end()) return it->second.Get();
+        ComPtr<ID2D1SolidColorBrush> brush;
+        if (FAILED(app_.target->CreateSolidColorBrush(
+                D2D1::ColorF(c.r, c.g, c.b, c.a), brush.GetAddressOf()))) return nullptr;
+        return app_.brushes.emplace(key, brush).first->second.Get();
+    }
+    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family) {
+        const std::wstring key = std::to_wstring(static_cast<int>(fontSize * 4)) + L"/" +
+                                 std::to_wstring(weight) + L"/" + family;
+        auto it = app_.formats.find(key);
+        if (it != app_.formats.end()) return it->second.Get();
+        ComPtr<IDWriteTextFormat> format;
+        if (FAILED(app_.dwrite->CreateTextFormat(
+                family.empty() ? L"Segoe UI" : family.c_str(), nullptr,
+                static_cast<DWRITE_FONT_WEIGHT>(wui::FontWeightToDWrite(weight)),
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
+                format.GetAddressOf()))) return nullptr;
+        format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        return app_.formats.emplace(key, format).first->second.Get();
+    }
+
+    JmarkHost::AppState& app_;
+    const wui::ThemePalette& palette_;
+    std::vector<float> opacities_;
+};
+
+std::wstring ReadImeString(HWND hwnd, DWORD which) {
+    HIMC imc = ImmGetContext(hwnd);
+    if (!imc) return {};
+    const LONG bytes = ImmGetCompositionStringW(imc, which, nullptr, 0);
+    std::wstring result;
+    if (bytes > 0) {
+        result.resize(static_cast<size_t>(bytes) / sizeof(wchar_t));
+        ImmGetCompositionStringW(imc, which, result.data(), bytes);
+    }
+    ImmReleaseContext(hwnd, imc);
+    return result;
+}
+
+int Modifiers() {
+    int mods = 0;
+    if (GetKeyState(VK_CONTROL) & 0x8000) mods |= wui::ModCtrl;
+    if (GetKeyState(VK_SHIFT) & 0x8000) mods |= wui::ModShift;
+    if (GetKeyState(VK_MENU) & 0x8000) mods |= wui::ModAlt;
+    return mods;
+}
+
+std::weak_ptr<wui::Widget> Track(wui::Widget* w) {
+    if (!w) return {};
+    try { return w->shared_from_this(); } catch (const std::bad_weak_ptr&) { return {}; }
+}
+
+// The .rc resource is the file icon; taskbar / Alt-Tab need WM_SETICON with the
+// sizes the system actually uses (port of the first edition's ApplyWindowIcon).
+void ApplyWindowIcon(HWND hwnd, HINSTANCE instance) {
+    if (!hwnd || !instance) return;
+    auto load = [instance](int size) -> HICON {
+        return static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                             size, size, LR_DEFAULTCOLOR | LR_SHARED));
+    };
+    if (HICON icon = load(GetSystemMetrics(SM_CXICON))) {
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
+    }
+    if (HICON icon = load(GetSystemMetrics(SM_CXSMICON))) {
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
+    }
+}
+
+} // namespace
+
+// ===========================================================================
+int JmarkHost::Run(HINSTANCE instance, wui::WidgetPtr root, const Options& options) {
+    instance_ = this;
+    root_ = std::move(root);
+    options_ = options;
+    app_ = std::make_unique<AppState>();
+
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    auto images = std::unique_ptr<wui::IImageService>(wui::CreateWicImageService());
+    wui::SetImageService(images.get());
+
+    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, app_->d2d.GetAddressOf());
+    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                        reinterpret_cast<IUnknown**>(app_->dwrite.GetAddressOf()));
+    app_->textService = std::make_unique<wui::DWriteTextService>();
+    if (app_->textService->Valid()) wui::TextSystem::Set(app_->textService.get());
+    wui::ClipboardSystem::Set(wui::CreateWin32ClipboardService());
+
+    for (const auto& pair : options_.accelerators) {
+        AppState::Accel entry;
+        if (!wui::ParseAccelerator(wui::WideToUtf8(pair.first), entry.vk, entry.modifiers)) continue;
+        entry.command = pair.second;
+        app_->accelerators.push_back(entry);
+    }
+
+    const wchar_t* className = L"JmarkRimixWindow";
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = &JmarkHost::WndProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIcon(instance, MAKEINTRESOURCE(1));
+    wc.lpszClassName = className;
+    RegisterClassExW(&wc);
+
+    hwnd_ = CreateWindowExW(0, className, options_.title.c_str(),
+                            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+                                WS_SYSMENU | WS_CLIPCHILDREN,
+                            CW_USEDEFAULT, CW_USEDEFAULT, 1240, 820,
+                            nullptr, nullptr, instance, this);
+    if (!hwnd_) {
+        std::fwprintf(stderr, L"CreateWindowExW failed: %lu\n", GetLastError());
+        return 1;
+    }
+    ApplyWindowIcon(hwnd_, instance);
+    scale_ = static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f;
+    ShowWindow(hwnd_, SW_SHOW);
+    UpdateWindow(hwnd_);
+
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    wui::TextSystem::Set(nullptr);
+    wui::ClipboardSystem::Set(nullptr);
+    wui::TextInputSystem::Set(nullptr);
+    return static_cast<int>(msg.wParam);
+}
+
+void JmarkHost::EnsureTarget() {
+    if (app_->target) return;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    app_->d2d->CreateHwndRenderTarget(D2D1::RenderTargetProperties(),
+        D2D1::HwndRenderTargetProperties(hwnd_,
+            D2D1::SizeU(static_cast<UINT32>(rc.right - rc.left),
+                        static_cast<UINT32>(rc.bottom - rc.top))),
+        app_->target.GetAddressOf());
+    if (app_->target) {
+        app_->target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        app_->brushes.clear();
+    }
+}
+
+void JmarkHost::Paint() {
+    EnsureTarget();
+    if (!app_->target || !root_) return;
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    root_->ForceLayout(wui::Size{static_cast<float>(rc.right - rc.left) / scale_,
+                                 static_cast<float>(rc.bottom - rc.top) / scale_});
+    const Theme theme = options_.theme ? options_.theme() : kDefaultTheme;
+    const wui::ThemePalette palette = MakeThemePalette(theme);
+    const wui::Color bg = palette.colors[static_cast<int>(wui::Token::AppBackground)];
+    app_->target->BeginDraw();
+    app_->target->Clear(D2D1::ColorF(bg.r, bg.g, bg.b, 1.0f));
+    D2DPaintContext ctx(*app_, palette);
+    root_->PaintTree(ctx, palette);
+    const HRESULT hr = app_->target->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        app_->target.Reset();
+        app_->brushes.clear();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+void JmarkHost::OnFrame(float dt) {
+    if (options_.onFrame) {
+        if (options_.onFrame(dt)) root_->Invalidate(wui::AffectsRender);
+    }
+    if (root_->LayoutDirty() || root_->PaintDirty()) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+wui::OverlayLayer* JmarkHost::CurrentOverlay() {
+    if (!root_) return nullptr;
+    auto* layer = root_->Overlay();
+    if (layer && !layer->Active()) {
+        root_->SetOverlay(nullptr);
+        menu_.reset();
+        return nullptr;
+    }
+    return layer;
+}
+
+void JmarkHost::PrepareOverlay() {
+    if (!root_) return;
+    if (auto* layer = CurrentOverlay()) {
+        wui::PrepareMenuLayerSizing(layer,
+            wui::Size{root_->Bounds().w, root_->Bounds().h});
+    }
+}
+
+void JmarkHost::ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point anchor) {
+    PrepareOverlay();
+    menu_ = wui::MakeMenuLayer(std::move(items), anchor, [this]() {
+        if (root_) root_->SetOverlay(nullptr);
+        menu_.reset();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    });
+    wui::SetMenuHoverOnOpen(menu_.get(), true);
+    if (root_) root_->SetOverlay(menu_.get());
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void JmarkHost::CloseMenu() {
+    if (menu_) { menu_.reset(); if (root_) root_->SetOverlay(nullptr); }
+}
+
+wui::Widget* JmarkHost::Hit(int x, int y) const {
+    return root_ ? root_->HitTest(Local(x, y)) : nullptr;
+}
+
+void JmarkHost::SetFocus(wui::Widget* target) {
+    auto previous = focused_.lock();
+    if (previous.get() == target) return;
+    if (previous) previous->SetFocused(false);
+    focused_ = Track(target);
+    if (target) target->SetFocused(true);
+}
+
+void JmarkHost::UpdateHover(int x, int y) {
+    wui::Widget* target = Hit(x, y);
+    auto previous = hovered_.lock();
+    if (previous.get() == target) {
+        if (target && target->Hovered()) target->OnPointerMove(target->ToLocal(Local(x, y)));
+        return;
+    }
+    if (previous) previous->OnPointerLeave();
+    hovered_ = Track(target);
+    if (auto now = hovered_.lock()) now->OnPointerEnter();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void JmarkHost::DispatchPointer(UINT msg, int x, int y) {
+    if (msg == WM_LBUTTONDOWN) {
+        PrepareOverlay();
+        if (auto* layer = CurrentOverlay()) {
+            if (layer->OnPointerDown(Local(x, y))) { InvalidateRect(hwnd_, nullptr, FALSE); return; }
+        }
+        wui::Widget* target = Hit(x, y);
+        wui::Widget* focusTarget = nullptr;
+        for (auto* w = target; w; w = w->Parent()) {
+            if (w->Focusable()) { focusTarget = w; break; }
+        }
+        SetFocus(focusTarget);
+        pressed_ = Track(target);
+        if (target) target->OnPointerDown(target->ToLocal(Local(x, y)));
+        SetCapture(hwnd_);
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (msg == WM_LBUTTONUP) {
+        ReleaseCapture();
+        if (auto pressed = pressed_.lock()) {
+            pressed->OnPointerUp(pressed->ToLocal(Local(x, y)));
+            pressed_.reset();
+        }
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        if (!tracking_) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+            TrackMouseEvent(&tme);
+            tracking_ = true;
+        }
+        if (auto* layer = CurrentOverlay()) {
+            layer->OnPointerMove(Local(x, y));
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
+        if (auto pressed = pressed_.lock()) {
+            pressed->OnPointerMove(pressed->ToLocal(Local(x, y)));
+        }
+        UpdateHover(x, y);
+    }
+}
+
+bool JmarkHost::HandleAccelerator(int vk, int modifiers) {
+    for (const auto& entry : app_->accelerators) {
+        if (entry.vk != vk || entry.modifiers != modifiers) continue;
+        auto* command = dynamic_cast<wui::ICommand*>(entry.command.get());
+        if (!command || !command->CanExecute()) return true;
+        command->Execute();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return true;
+    }
+    return false;
+}
+
+bool JmarkHost::DispatchKey(int vk, int modifiers) {
+    PrepareOverlay();
+    if (auto* layer = CurrentOverlay()) {
+        if (layer->OnKeyDown(vk, modifiers)) { InvalidateRect(hwnd_, nullptr, FALSE); return true; }
+    }
+    auto focused = focused_.lock();
+    if (focused && focused->Composing()) return false; // IME owns the keyboard
+    if (focused && focused->OnKeyDown(vk, modifiers)) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return true;
+    }
+    return HandleAccelerator(vk, modifiers);
+}
+
+void JmarkHost::Minimize() { ShowWindow(hwnd_, SW_MINIMIZE); }
+void JmarkHost::ToggleMaximize() {
+    if (IsZoomed(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
+    else ShowWindow(hwnd_, SW_MAXIMIZE);
+}
+void JmarkHost::CloseWindow() { PostMessageW(hwnd_, WM_CLOSE, 0, 0); }
+void JmarkHost::FocusWidget(wui::Widget* target) { SetFocus(target); }
+
+LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    JmarkHost* self = instance_;
+    if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_CREATE:
+        SetTimer(hwnd, 1, 16, nullptr);
+        wui::TextInputSystem::Set(wui::CreateWin32TextInputService(hwnd));
+        return 0;
+
+    case WM_TIMER: {
+        static LARGE_INTEGER last{}, freq{};
+        if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        float dt = 1.0f / 60.0f;
+        if (last.QuadPart && freq.QuadPart) {
+            dt = static_cast<float>(static_cast<double>(now.QuadPart - last.QuadPart) /
+                                    static_cast<double>(freq.QuadPart));
+            dt = std::clamp(dt, 0.0f, 0.1f);
+        }
+        last = now;
+        self->OnFrame(dt);
+        return 0;
+    }
+
+    case WM_NCCALCSIZE:
+        // Client area covers the whole window; the title bar is drawn by Widgets.
+        return 0;
+
+    case WM_NCHITTEST: {
+        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        POINT pt{x, y};
+        ScreenToClient(hwnd, &pt);
+        if (auto* root = dynamic_cast<RootWidget*>(self->root_.get())) {
+            if (pt.y >= 0 && pt.y / self->scale_ <= kTitleHeight &&
+                root->IsCaptionPoint(pt.x / self->scale_, pt.y / self->scale_)) {
+                return HTCAPTION;
+            }
+        }
+        RECT rc{};
+        GetWindowRect(hwnd, &rc);
+        const int border = static_cast<int>(4 * self->scale_);
+        if (x <= rc.left + border) return y <= rc.top + border ? HTTOPLEFT :
+            (y >= rc.bottom - border ? HTBOTTOMLEFT : HTLEFT);
+        if (x >= rc.right - border) return y <= rc.top + border ? HTTOPRIGHT :
+            (y >= rc.bottom - border ? HTBOTTOMRIGHT : HTRIGHT);
+        if (y <= rc.top + border) return HTTOP;
+        if (y >= rc.bottom - border) return HTBOTTOM;
+        return HTCLIENT;
+    }
+
+    case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(monitor, &mi)) {
+            mmi->ptMaxPosition.x = mi.rcWork.left;
+            mmi->ptMaxPosition.y = mi.rcWork.top;
+            mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+            mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+            mmi->ptMaxTrackSize = mmi->ptMaxSize;
+        }
+        return 0;
+    }
+
+    case WM_DPICHANGED: {
+        self->scale_ = static_cast<float>(HIWORD(wp)) / 96.0f;
+        const RECT* suggested = reinterpret_cast<const RECT*>(lp);
+        if (suggested) {
+            SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                         suggested->right - suggested->left, suggested->bottom - suggested->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (self->app_->target) {
+            self->app_->target->SetDpi(static_cast<float>(HIWORD(wp)), static_cast<float>(HIWORD(wp)));
+            self->app_->brushes.clear();
+            self->app_->formats.clear();
+        }
+        if (self->root_) self->root_->Invalidate(wui::AffectsMeasure | wui::AffectsRender);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_SIZE:
+        if (self->app_->target) {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            self->app_->target->Resize(D2D1::SizeU(
+                static_cast<UINT32>(rc.right - rc.left), static_cast<UINT32>(rc.bottom - rc.top)));
+            self->app_->brushes.clear();
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        BeginPaint(hwnd, &ps);
+        self->Paint();
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+        self->DispatchPointer(msg, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        return 0;
+
+    case WM_LBUTTONDBLCLK: {
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd, &pt);
+        if (auto* root = dynamic_cast<RootWidget*>(self->root_.get())) {
+            if (pt.y >= 0 && pt.y / self->scale_ <= kTitleHeight &&
+                root->IsCaptionPoint(pt.x / self->scale_, pt.y / self->scale_)) {
+                self->ToggleMaximize();
+                return 0;
+            }
+        }
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        self->tracking_ = false;
+        self->UpdateHover(-10000, -10000);
+        return 0;
+
+    case WM_MOUSEWHEEL: {
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd, &pt);
+        wui::Widget* target = self->Hit(pt.x, pt.y);
+        if (!target) target = self->root_.get();
+        const int notches = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
+        if (target && target->OnPointerWheel(static_cast<float>(notches) * 3.0f)) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    case WM_KEYDOWN: {
+        const int mods = Modifiers();
+        self->PrepareOverlay();
+        if (auto* layer = self->CurrentOverlay()) {
+            if (layer->OnKeyDown(static_cast<int>(wp), mods)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+        }
+        auto focused = self->focused_.lock();
+        if (focused && focused->Composing()) return DefWindowProcW(hwnd, msg, wp, lp);
+        if (self->DispatchKey(static_cast<int>(wp), mods)) return 0;
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    case WM_CHAR: {
+        auto focused = self->focused_.lock();
+        if (focused && !focused->Composing() && focused->OnChar(static_cast<wchar_t>(wp))) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    case WM_IME_STARTCOMPOSITION:
+        if (self->composition_) return 0;
+        self->composition_ = true;
+        return 0;
+
+    case WM_IME_COMPOSITION: {
+        auto focused = self->focused_.lock();
+        if (lp & GCS_RESULTSTR) {
+            std::wstring text = ReadImeString(hwnd, GCS_RESULTSTR);
+            if (focused) focused->CommitComposition(text);
+            self->composition_ = false;
+        } else if (lp & GCS_COMPSTR) {
+            std::wstring text = ReadImeString(hwnd, GCS_COMPSTR);
+            if (focused) focused->SetComposition(text);
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_IME_ENDCOMPOSITION: {
+        auto focused = self->focused_.lock();
+        if (focused && focused->Composing()) focused->CancelComposition();
+        self->composition_ = false;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+
+    case WM_CLOSE:
+        if (self->options_.onClosing && !self->options_.onClosing()) return 0;
+        DestroyWindow(hwnd);
+        return 0;
+
+    case WM_DESTROY:
+        KillTimer(hwnd, 1);
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+} // namespace jrim

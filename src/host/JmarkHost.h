@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: MIT
+// A borderless Win32 host for Werfs: self-drawn title bar, native Aero Snap,
+// D2D/DirectWrite painting, DPI-aware input dispatch and a 16 ms frame pump.
+// Werfs itself is left untouched.
+#pragma once
+
+#include <windows.h>
+#undef DrawText
+#undef CreateWindow
+#undef GetMessage
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "Core.h"
+#include "Overlay.h"
+#include "Theme.h"
+#include "Widget.h"
+
+namespace jrim {
+
+class JmarkHost final {
+public:
+    struct AppState;
+
+    struct Options {
+        std::wstring title = L"JmarkRimix";
+        std::vector<std::pair<std::wstring, wui::RefPtr>> accelerators;
+        std::function<bool(float)> onFrame;
+        std::function<bool()> onClosing;
+        std::function<Theme()> theme;
+    };
+
+    static JmarkHost* Instance() { return instance_; }
+
+    JmarkHost();
+    ~JmarkHost();
+
+    int Run(HINSTANCE instance, wui::WidgetPtr root, const Options& options);
+
+    void ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point anchor);
+    void CloseMenu();
+
+    void Minimize();
+    void ToggleMaximize();
+    void CloseWindow();
+    void FocusWidget(wui::Widget* target);
+
+    HWND Window() const { return hwnd_; }
+    float Scale() const { return scale_; }
+
+private:
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+    void Paint();
+    void DispatchPointer(UINT msg, int x, int y);
+    bool DispatchKey(int vk, int modifiers);
+    bool HandleAccelerator(int vk, int modifiers);
+    void UpdateHover(int x, int y);
+    void SetFocus(wui::Widget* target);
+    void PrepareOverlay();
+    wui::OverlayLayer* CurrentOverlay();
+    wui::Widget* Hit(int x, int y) const;
+    wui::Point Local(int x, int y) const { return {x / scale_, y / scale_}; }
+    void EnsureTarget();
+    void OnFrame(float dt);
+
+    std::unique_ptr<AppState> app_;
+    wui::WidgetPtr root_;
+    Options options_;
+    HWND hwnd_ = nullptr;
+    float scale_ = 1.0f;
+    std::unique_ptr<wui::OverlayLayer> menu_;
+    std::weak_ptr<wui::Widget> hovered_;
+    std::weak_ptr<wui::Widget> pressed_;
+    std::weak_ptr<wui::Widget> focused_;
+    bool tracking_ = false;
+    bool composition_ = false;
+
+    static JmarkHost* instance_;
+};
+
+} // namespace jrim

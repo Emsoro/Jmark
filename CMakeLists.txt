@@ -1,0 +1,74 @@
+cmake_minimum_required(VERSION 3.25)
+project(JmarkRimix LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+    add_compile_options(/W4 /permissive- /Zc:__cplusplus /Zc:preprocessor /utf-8 /MP)
+    add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+endif()
+
+# Werfs framework is consumed as source; no Werfs file is modified.
+set(WERFS_ROOT "D:/Work/CPlusPlus/Werfs" CACHE PATH "Path to Werfs framework root")
+if(NOT EXISTS "${WERFS_ROOT}/framework/src/core/Core.h")
+    message(FATAL_ERROR "WERFS_ROOT does not look like Werfs: ${WERFS_ROOT}")
+endif()
+set(WERFS_SRC "${WERFS_ROOT}/framework/src")
+
+# lunasvg is needed by Werfs Controls.cpp (SvgImage). Build it from Werfs' bundled copy.
+set(LUNASVG_DISABLE_LOAD_SYSTEM_FONTS ON CACHE BOOL "" FORCE)
+set(PLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD ON CACHE BOOL "" FORCE)
+set(LUNASVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(PLUTOVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(PLUTOVG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${WERFS_ROOT}/third_party/lunasvg" "${CMAKE_BINARY_DIR}/lunasvg" EXCLUDE_FROM_ALL)
+
+file(GLOB WUI_FRAMEWORK_SRC CONFIGURE_DEPENDS
+    "${WERFS_SRC}/core/*.cpp"
+    "${WERFS_SRC}/mvvm/*.cpp"
+    "${WERFS_SRC}/waml/*.cpp"
+    "${WERFS_SRC}/render/*.cpp"
+    "${WERFS_SRC}/platform/*.cpp")
+
+add_library(wui_framework STATIC ${WUI_FRAMEWORK_SRC})
+target_include_directories(wui_framework PUBLIC
+    "${WERFS_SRC}"
+    "${WERFS_SRC}/core"
+    "${WERFS_SRC}/mvvm"
+    "${WERFS_SRC}/waml"
+    "${WERFS_SRC}/render"
+    "${WERFS_SRC}/platform")
+target_compile_definitions(wui_framework PUBLIC
+    UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN LUNASVG_BUILD_STATIC PLUTOVG_BUILD_STATIC)
+target_link_libraries(wui_framework PUBLIC
+    lunasvg d2d1 dwrite windowscodecs ole32 shell32 comctl32 version uuid)
+
+add_executable(JmarkRimix WIN32
+    src/main.cpp
+    src/app.rc
+    src/host/JmarkHost.cpp
+    src/md/Buffer.cpp
+    src/md/Parser.cpp
+    src/md/Highlight.cpp
+    src/md/MathRender.cpp
+    src/md/Table.cpp
+    src/md/Layout.cpp
+    src/ui/AppState.cpp
+    src/ui/Theme.cpp
+    src/ui/Widgets.cpp)
+
+# 标题栏沿用第一版前端图标；随 exe 一起放到输出目录，缺失时控件自动回退到字形图标。
+add_custom_command(TARGET JmarkRimix POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/jmark-title.png"
+            "$<TARGET_FILE_DIR:JmarkRimix>/jmark-title.png")
+
+target_include_directories(JmarkRimix PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
+target_link_libraries(JmarkRimix PRIVATE wui_framework)

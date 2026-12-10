@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+// Line scanner that produces block spans. Only the visible / budgeted prefix is
+// materialised; the rest of a 100 MB document stays as raw lines.
+#pragma once
+
+#include <cstddef>
+
+#include "Buffer.h"
+#include "Model.h"
+
+namespace jrim {
+
+class Parser {
+public:
+    Parser(const TextBuffer& buffer, Doc& doc) : buffer_(buffer), doc_(doc) {}
+
+    // Parses until maxLines lines or maxMs milliseconds are consumed.
+    // Returns the number of lines consumed.
+    size_t ParseMore(size_t maxLines, double maxMs);
+
+    bool Done() const { return doc_.scanLine >= buffer_.LineCount(); }
+
+    // Called after an edit that rewinds parsing: fence/table/math continuation
+    // has to be re-discovered from the rewound position.
+    void ResetContinuation() {
+        activeCode_ = -1;
+        activeTable_ = -1;
+        activeMath_ = -1;
+    }
+
+private:
+    bool ParseOne();
+    void Mark(const Block& b);
+
+    const TextBuffer& buffer_;
+    Doc& doc_;
+    int activeCode_ = -1;   // block index of an unterminated fence
+    char fenceChar_ = 0;
+    int fenceLen_ = 0;
+    int activeTable_ = -1;  // block index of a table with more rows
+    int activeMath_ = -1;   // block index of an unterminated $$ fence
+};
+
+} // namespace jrim

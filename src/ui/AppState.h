@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Buffer.h"
+#include "Layout.h"
+#include "Model.h"
+#include "Parser.h"
+#include "Theme.h"
+
+namespace jrim {
+
+enum class Mode : unsigned char { Source, Split, Preview };
+
+enum class Command : unsigned char {
+    New, Open, Save, SaveAs, Exit,
+    ModeSource, ModeSplit, ModePreview,
+    Theme, Help,
+    RowAbove, RowBelow, RowDelete,
+    ColLeft, ColRight, ColDelete,
+};
+
+struct EditOp {
+    size_t offset = 0;
+    std::string removed;
+    std::string inserted;
+    size_t caretBefore = 0;
+    size_t caretAfter = 0;
+    std::chrono::steady_clock::time_point time{};
+};
+
+struct AppState {
+    TextBuffer buffer;
+    Doc doc;
+    std::unique_ptr<Parser> parser;
+    RowFenwick rows;
+
+    std::wstring filePath;
+    std::wstring fileName = L"未命名.md";
+    bool dirty = false;
+    Theme theme = kDefaultTheme;
+    Mode mode = Mode::Split;
+    float splitRatio = 0.52f;
+    float sourceScroll = 0.0f;
+    float previewScroll = 0.0f;
+    bool scrollSync = true;
+
+    size_t caret = 0;
+    size_t selAnchor = static_cast<size_t>(-1);
+    int caretColumn = 0;
+
+    bool findOpen = false;
+    std::wstring findText;
+    size_t findHit = 0;
+    size_t findPos = 0;
+
+    // Context of the table cell last hit by the preview, shared by the floating
+    // helper buttons and the toolbar table menu.
+    size_t tableBlock = 0;
+    size_t tableRow = 0;
+    size_t tableCol = 0;
+
+    std::vector<EditOp> undo;
+    std::vector<EditOp> redo;
+
+    double openMs = 0.0;
+    double parseMs = 0.0;
+    double frameMs = 0.0;
+    double firstFrameMs = 0.0;
+    size_t parsedBlocks = 0;
+
+    std::function<void(Command)> OnCommand;
+
+    bool IsDark() const { return ThemeIsDark(theme); }
+
+    void SetText(std::string text, bool resetUndo = true);
+    void EditAt(size_t offset, size_t removeLen, const std::string& insert);
+    void Undo();
+    void Redo();
+
+    bool OpenFile(const std::wstring& path);
+    bool SaveFile(const std::wstring& path);
+
+    // Advances `findHit` and selects the match in the source editor.
+    bool FindNext(bool forward);
+
+    // Parses a bounded prefix (or continues a previous one) and refreshes the
+    // Fenwick row heights. Returns true when new blocks were materialised.
+    bool ParseBudget(size_t maxLines, double maxMs);
+
+    void MarkDirty();
+
+    static constexpr float kLineHeight = 21.0f;
+
+private:
+    void InvalidateFrom(size_t firstLine);
+
+    size_t appliedBlocks_ = 0;
+};
+
+} // namespace jrim

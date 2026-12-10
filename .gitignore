@@ -1,0 +1,50 @@
+# JmarkRimix —— 构建产物与本地参考项目不入库
+/build/
+/out/
+/.codebuddy/
+
+# 100 MB 回归样例由 tools/generate-regression-md.ps1 按需生成，不提交大文件
+/build/release/perf100mb.md
+
+# 编译中间产物
+*.obj
+*.pdb
+*.ilk
+*.lib
+*.exp
+*.d
+*.o
+*.lo
+*.slo
+*.gch
+*.pch
+t.obj
+
+# Visual Studio / CMake 本地配置
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+
+# 运行时 / 临时
+*.log
+*.tmp
+Thumbs.db
+desktop.ini
+
+# 参考项目与参考可执行文件（仅取技术，不提交）
+/rumark-0.2.11/
+/velora-0.5.1/
+/solomd-5.5.4/
+/rumark.exe
+/velora.exe
+/SoloMD.exe
+/Shazao-markdown.exe
+
+# 编辑器
+.vscode/
+.idea/
