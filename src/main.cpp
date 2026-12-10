@@ -762,17 +762,78 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         return name;
     };
-    auto pasteText = [&]() {
-        // A screenshot on the clipboard becomes an attachment rather than text.
-        if (ClipboardHasImage()) {
-            const auto assets = assetsDirForDoc();
-            if (!assets.empty()) {
-                const std::wstring name = uniqueName(assets, L"粘贴图片", L".png");
-                if (SaveClipboardImageAsPng((assets / name).wstring())) {
-                    insertImageMarkup(L"assets/" + name);
-                    return;
+    // Copies a picked or pasted image into the document's assets folder and
+    // inserts the markup. Both entry points share this so they behave the same.
+    // "assets/..." only resolves once the document has a folder of its own.
+    auto requireSavedDoc = [&]() -> bool {
+        if (!state->filePath.empty()) return true;
+        MessageBoxW(nullptr, L"请先保存文档，图片会复制到文档同级的 assets 目录。",
+                    L"插入图片", MB_ICONINFORMATION | MB_OK);
+        return false;
+    };
+    auto attachImageFile = [&](const std::filesystem::path& src) -> bool {
+        if (!requireSavedDoc()) return false;
+        const auto assets = assetsDirForDoc();
+        std::error_code ec;
+        const auto warn = [](const std::wstring& why) {
+            MessageBoxW(nullptr, why.c_str(), L"插入图片", MB_ICONWARNING | MB_OK);
+        };
+        if (!std::filesystem::is_regular_file(src, ec)) {
+            warn(L"找不到这个图片文件：\n" + src.wstring());
+            return false;
+        }
+        const std::wstring name =
+            uniqueName(assets, src.stem().wstring(), src.extension().wstring());
+        const auto target = assets / name;
+        std::filesystem::copy_file(src, target, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            // A failed copy used to be silent, which read as "nothing happened".
+            warn(L"无法复制到：" + target.wstring() + L"\n" +
+                 wui::Utf8ToWide(ec.message()));
+            return false;
+        }
+        insertImageMarkup(L"assets/" + name);
+        return true;
+    };
+    // Files copied in Explorer arrive as CF_HDROP; keep the image ones so a
+    // Ctrl+V attaches them the same way a picked file is attached.
+    auto clipboardImageFiles = []() {
+        std::vector<std::filesystem::path> files;
+        if (!IsClipboardFormatAvailable(CF_HDROP) || !OpenClipboard(nullptr)) return files;
+        if (HANDLE handle = GetClipboardData(CF_HDROP)) {
+            auto* drop = static_cast<HDROP>(handle);
+            const UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0);
+            for (UINT i = 0; i < count; ++i) {
+                const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+                if (len == 0) continue;
+                std::wstring path(static_cast<size_t>(len) + 1, L'\0');
+                if (DragQueryFileW(drop, i, path.data(), len + 1) != len) continue;
+                path.resize(len);
+                std::wstring ext = std::filesystem::path(path).extension().wstring();
+                std::transform(ext.begin(), ext.end(), ext.begin(),
+                               [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+                if (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".gif" ||
+                    ext == L".bmp" || ext == L".webp") {
+                    files.emplace_back(path);
                 }
             }
+        }
+        CloseClipboard();
+        return files;
+    };
+    auto pasteText = [&]() {
+        // A screenshot on the clipboard becomes an attachment rather than text.
+        if (ClipboardHasImage() && requireSavedDoc()) {
+            const auto assets = assetsDirForDoc();
+            const std::wstring name = uniqueName(assets, L"粘贴图片", L".png");
+            if (SaveClipboardImageAsPng((assets / name).wstring())) {
+                insertImageMarkup(L"assets/" + name);
+                return;
+            }
+        }
+        // An image file copied from Explorer is attached from source.
+        for (const auto& file : clipboardImageFiles()) {
+            if (attachImageFile(file)) return;
         }
         if (auto* cb = wui::ClipboardSystem::Get()) {
             const std::wstring text = cb->GetText();
@@ -791,17 +852,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                        {L"所有文件", L"*.*"}};
         const auto result = dialogs->ShowOpen(req);
         if (!result.accepted || result.paths.empty()) return;
-        const std::filesystem::path src(result.paths.front());
-        const auto assets = assetsDirForDoc();
-        if (assets.empty()) return;
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(src, ec)) return;
-        const std::wstring name =
-            uniqueName(assets, src.stem().wstring(), src.extension().wstring());
-        std::filesystem::copy_file(src, assets / name,
-                                   std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec) return;
-        insertImageMarkup(L"assets/" + name);
+        attachImageFile(std::filesystem::path(result.paths.front()));
     };
     // Right-click insert menu shared by the source and preview surfaces.
     auto showInsertMenu = [&](wui::Point anchor) {
@@ -827,6 +878,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     };
     source->OnContextMenuRequest = showInsertMenu;
     preview->OnContextMenuRequest = showInsertMenu;
+    source->OnPaste = [pasteText]() { pasteText(); };
     openFind = [&]() {
         state->findOpen = true;
         state->findTab = 0;
@@ -929,3 +981,4 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     };
     return host->Run(instance, root, options);
 }
+

@@ -1304,6 +1304,12 @@ bool SourceEditorWidget::OnKeyDown(int vk, int modifiers) {
             return true;
         }
         if (vk == 'V') {
+            // A clipboard image has to become an attachment, which only the
+            // host can do; text pasting stays here when no handler is installed.
+            if (OnPaste) {
+                OnPaste();
+                return true;
+            }
             if (auto* cb = wui::ClipboardSystem::Get()) {
                 const std::wstring text = cb->GetText();
                 if (!text.empty()) InsertText(wui::WideToUtf8(text));

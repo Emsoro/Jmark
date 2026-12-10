@@ -102,6 +102,10 @@ public:
     // Right-click insert menu (headings, links, images) anchored in window space.
     std::function<void(wui::Point)> OnContextMenuRequest;
 
+    // Paste is delegated to the host so a clipboard image can be saved into the
+    // document's assets folder instead of being ignored.
+    std::function<void()> OnPaste;
+
 private:
     struct WrapRow { size_t line = 0; size_t begin = 0; size_t end = 0; };
 
