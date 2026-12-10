@@ -206,8 +206,31 @@ wui::Color InlineCodeColor(Theme theme) {
     return Rgb(0xA24B32);
 }
 
+// DWrite reports a layout width with trailing whitespace trimmed, but the inline
+// layout advances x by that width, so "word " would run straight into the next
+// word. Measure a blank once per size/weight/family and add it back.
+float SpaceAdvance(wui::ITextService& ts, float size, int weight, const std::wstring& family) {
+    static std::unordered_map<std::wstring, float> cache;
+    std::wstring key = std::to_wstring(static_cast<int>(size * 4.0f)) + L"/" +
+                       std::to_wstring(weight) + L"/" + family;
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    const float width = ts.Measure(L"a a", size, weight, family).w -
+                        ts.Measure(L"aa", size, weight, family).w;
+    cache.emplace(std::move(key), width);
+    return width;
+}
+
 float MeasureText(const std::wstring& text, float size, int weight, const std::wstring& family) {
-    if (auto* ts = wui::TextSystem::Get()) return ts->Measure(text, size, weight, family).w;
+    if (auto* ts = wui::TextSystem::Get()) {
+        float width = ts->Measure(text, size, weight, family).w;
+        size_t end = text.size();
+        while (end > 0 && text[end - 1] == L' ') --end;
+        if (end < text.size()) {
+            width += static_cast<float>(text.size() - end) * SpaceAdvance(*ts, size, weight, family);
+        }
+        return width;
+    }
     return static_cast<float>(text.size()) * size * 0.56f;
 }
 
