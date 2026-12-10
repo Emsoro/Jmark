@@ -685,7 +685,10 @@ void TitleBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palett
             ctx.FillRect(r, danger ? Fixed(0.85f, 0.25f, 0.27f)
                                    : Token(wui::Token::ControlFillHover));
         }
-        const wui::Color glyph = Token(wui::Token::TextPrimary);
+        // The close button turns red on hover, so its glyph flips to white to
+        // stay readable over the danger fill.
+        const wui::Color glyph = (danger && hot) ? Fixed(1.0f, 1.0f, 1.0f)
+                                                 : Token(wui::Token::TextPrimary);
         const float cx = r.x + r.w * 0.5f;
         const float cy = r.y + r.h * 0.5f;
         if (id == 1) {
