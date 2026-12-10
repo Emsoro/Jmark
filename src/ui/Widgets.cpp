@@ -16,6 +16,7 @@
 #include "Highlight.h"
 #include "Image.h"
 #include "MathRender.h"
+#include "Mermaid.h"
 #include "Table.h"
 
 namespace jrim {
@@ -294,6 +295,63 @@ bool NextUtf8(const std::string& s, size_t& i, wchar_t& out) {
     out = L'?'; ++i; return true;
 }
 
+struct TableCellSpan {
+    size_t begin = 0;         // byte just after '|'
+    size_t end = 0;           // byte at the closing '|' (or line end)
+    size_t contentBegin = 0;  // first non-space byte
+    size_t contentEnd = 0;    // one past last non-space byte
+};
+
+std::vector<TableCellSpan> TableCellSpans(const std::string& line) {
+    std::vector<TableCellSpan> spans;
+    const size_t first = line.find('|');
+    if (first == std::string::npos) return spans;
+    size_t pos = first + 1;
+    while (pos <= line.size()) {
+        const size_t bar = line.find('|', pos);
+        const size_t end = bar == std::string::npos ? line.size() : bar;
+        TableCellSpan span;
+        span.begin = pos;
+        span.end = end;
+        size_t a = pos, b = end;
+        while (a < b && line[a] == ' ') ++a;
+        while (b > a && line[b - 1] == ' ') --b;
+        span.contentBegin = a;
+        span.contentEnd = b;
+        spans.push_back(span);
+        if (bar == std::string::npos || bar + 1 >= line.size()) break;
+        pos = bar + 1;
+    }
+    return spans;
+}
+
+size_t TableCaretInSpan(const std::string& line, const TableCellSpan& span, float targetX) {
+    if (targetX <= 0.0f) return span.contentBegin;
+    size_t i = span.contentBegin;
+    std::wstring prefix;
+    wchar_t ch = 0;
+    while (i < span.contentEnd && NextUtf8(line, i, ch)) {
+        const size_t before = i;
+        prefix.push_back(ch);
+        if (MeasureText(prefix, kTableCellSize, wui::WeightNormal, kUi) > targetX) {
+            return before;
+        }
+    }
+    return span.contentEnd;
+}
+
+size_t TableSpanForOffset(const std::vector<TableCellSpan>& spans, size_t offset) {
+    if (spans.empty()) return 0;
+    for (size_t i = 0; i < spans.size(); ++i) {
+        if (offset >= spans[i].begin && offset <= spans[i].end) return i;
+    }
+    size_t best = 0;
+    for (size_t i = 0; i < spans.size(); ++i) {
+        if (spans[i].begin <= offset) best = i;
+    }
+    return best;
+}
+
 struct Segment {
     std::wstring text;
     unsigned flags = 0;  // 1 bold, 2 italic, 4 strike, 8 code, 16 link, 32 highlight
@@ -565,13 +623,15 @@ void TitleBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palett
     auto modeButton = [&](int id, float x, const wchar_t* label, bool active, bool splitIcon) {
         const wui::Rect r{b.x + x, b.y + 7, kModeButtonW, b.h - 14};
         const bool hot = hover_ == id || pressed_ == id;
-        const wui::Color ink = active ? Token(wui::Token::Accent)
-                                      : Token(wui::Token::TextPrimary);
-        ctx.FillRoundRect(r, 6.0f,
-                          hot ? Token(wui::Token::ControlFillHover)
-                              : Token(wui::Token::ControlFill));
-        if (active) ctx.StrokeRect(r, Token(wui::Token::Accent), 1.4f, 6.0f);
-
+        // No bordered pill: only a quiet tinted background for the active mode.
+        if (active) {
+            ctx.FillRoundRect(r, 6.0f, Token(hot ? wui::Token::ControlFillHover
+                                                 : wui::Token::ControlFill));
+        } else if (hot) {
+            ctx.FillRoundRect(r, 6.0f, Token(wui::Token::ControlFill));
+        }
+        const wui::Color ink = active ? Token(wui::Token::TextPrimary)
+                                      : Token(wui::Token::TextSecondary);
         const float ix = r.x + 11.0f;
         const float iy = r.y + (r.h - 12.0f) * 0.5f;
         if (splitIcon) {
@@ -582,7 +642,8 @@ void TitleBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palett
             ctx.DrawLine(wui::Point{ix + 3, iy + 9}, wui::Point{ix + 11, iy + 1}, ink, 1.4f);
         }
         ctx.DrawText(label, wui::Rect{ix + 19, r.y, r.w - 24, r.h}, ink,
-                     12.5f, wui::WeightSemiBold, wui::TextAlign::Center, kUi);
+                     12.5f, active ? wui::WeightSemiBold : wui::WeightNormal,
+                     wui::TextAlign::Center, kUi);
     };
     modeButton(20, irX, L"即时", state_->mode == Mode::Preview, false);
     modeButton(21, splitX, L"分屏", state_->mode == Mode::Split, true);
@@ -902,6 +963,7 @@ void SourceEditorWidget::OnPointerDown(const wui::Point& p) {
     (void)x;
     MoveCaretTo(off, extend);
     selecting_ = true;
+    Invalidate(wui::AffectsRender);
 }
 
 void SourceEditorWidget::OnPointerMove(const wui::Point& p) {
@@ -916,7 +978,9 @@ void SourceEditorWidget::OnPointerMove(const wui::Point& p) {
     const size_t line = LineAt(p.y);
     const auto [off, x] = CharAt(line, p.x, wui::ThemePalette{});
     (void)x;
+    const size_t before = state_->caret;
     MoveCaretTo(off, true);
+    if (state_->caret != before) Invalidate(wui::AffectsRender);
 }
 
 void SourceEditorWidget::OnPointerUp(const wui::Point& p) {
@@ -1133,8 +1197,89 @@ size_t PreviewWidget::CaretFromPoint(const wui::Point& p) const {
     return end;
 }
 
+size_t PreviewWidget::TableSourceLine(const Hot& cell) const {
+    if (cell.block >= state_->doc.blocks.size()) return static_cast<size_t>(-1);
+    const Block& block = state_->doc.blocks[cell.block];
+    if (block.kind != BlockKind::Table) return static_cast<size_t>(-1);
+    const size_t line = cell.row == 0 ? block.lineBegin : block.lineBegin + 1 + cell.row;
+    if (line >= block.lineEnd || line >= state_->buffer.LineCount()) return block.lineBegin;
+    return line;
+}
+
+size_t PreviewWidget::TableCellCaret(const Hot& cell, const wui::Point& p) const {
+    const size_t line = TableSourceLine(cell);
+    if (line == static_cast<size_t>(-1)) return CaretFromPoint(p);
+    const size_t lineStart = state_->buffer.LineStart(line);
+    const std::string source = state_->buffer.Line(line);
+    const auto spans = TableCellSpans(source);
+    if (spans.empty()) return lineStart;
+    const size_t col = std::min(cell.col, spans.size() - 1);
+    const float left = table_.colX.size() < 2
+        ? TextLeft() + kTableCellPadX
+        : table_.colX[std::min(col, table_.colX.size() - 2)] + kTableCellPadX;
+    return lineStart + TableCaretInSpan(source, spans[col], p.x - left);
+}
+
+void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float fallbackHeight) {
+    const size_t blockIndex = static_cast<size_t>(&block - state_->doc.blocks.data());
+    if (table_.block != blockIndex || table_.rowY.empty()) {
+        EditRow e;
+        e.line = block.lineBegin;
+        e.top = fallbackY;
+        e.height = fallbackHeight;
+        e.fontSize = kBodySize;
+        e.weight = wui::WeightNormal;
+        e.textLeft = TextLeft();
+        e.contentStart = block.contentStart;
+        editRows_.push_back(e);
+        return;
+    }
+    for (size_t visual = 0; visual <= table_.rows; ++visual) {
+        const size_t line = visual == 0 ? block.lineBegin : block.lineBegin + 1 + visual;
+        if (line >= block.lineEnd || line >= state_->buffer.LineCount()) continue;
+        EditRow e;
+        e.line = line;
+        e.top = table_.rowY[visual];
+        e.height = kTableRowH;
+        e.fontSize = kTableCellSize;
+        e.weight = visual == 0 ? wui::WeightSemiBold : wui::WeightNormal;
+        e.textLeft = table_.colX.empty()
+            ? TextLeft() + kTableCellPadX
+            : table_.colX[0] + kTableCellPadX;
+        e.contentStart = state_->buffer.LineStart(line);
+        const auto spans = TableCellSpans(state_->buffer.Line(line));
+        if (!spans.empty()) e.contentStart += spans[0].contentBegin;
+        editRows_.push_back(e);
+    }
+}
+
 void PreviewWidget::SyncCaretView() {
     const size_t line = state_->buffer.LineOf(std::min(state_->caret, state_->buffer.Size()));
+    const Block* block = state_->doc.BlockForLine(line);
+    if (block && block->kind == BlockKind::Table) {
+        const size_t blockIndex = static_cast<size_t>(block - state_->doc.blocks.data());
+        if (table_.block == blockIndex && table_.rowY.size() > 1 && table_.colX.size() >= 2) {
+            const size_t visual = line == block->lineBegin
+                ? 0 : line - block->lineBegin - 1;
+            if (visual < table_.rowY.size()) {
+                const size_t lineStart = state_->buffer.LineStart(line);
+                const std::string source = state_->buffer.Line(line);
+                const auto spans = TableCellSpans(source);
+                const size_t col = TableSpanForOffset(
+                    spans, state_->caret >= lineStart ? state_->caret - lineStart : 0);
+                const size_t cellCol = std::min(col, table_.colX.size() - 2);
+                std::wstring prefix;
+                if (col < spans.size() && state_->caret >= lineStart + spans[col].contentBegin) {
+                    const size_t from = lineStart + spans[col].contentBegin;
+                    prefix = Widen(state_->buffer.Slice(from, std::min(state_->caret, state_->buffer.Size()) - from));
+                }
+                caretX_ = table_.colX[cellCol] + kTableCellPadX +
+                          MeasureText(prefix, kTableCellSize, wui::WeightNormal, kUi);
+                caretY_ = table_.rowY[visual] + (kTableRowH - 20.0f) * 0.5f;
+                return;
+            }
+        }
+    }
     const EditRow* row = nullptr;
     for (const auto& candidate : editRows_) {
         if (candidate.line == line) { row = &candidate; break; }
@@ -1147,8 +1292,9 @@ void PreviewWidget::SyncCaretView() {
     const int weight = row ? row->weight : wui::WeightNormal;
     const float textLeft = row ? row->textLeft : TextLeft();
     caretX_ = textLeft + MeasureText(prefix, fontSize, weight, kUi);
-    caretY_ = Bounds().y + kPreviewTopPad + state_->rows.Prefix(line) -
-              state_->previewScroll + 2.0f;
+    caretY_ = row ? row->top + 2.0f
+                  : Bounds().y + kPreviewTopPad + state_->rows.Prefix(line) -
+                    state_->previewScroll + 2.0f;
 }
 
 float PreviewWidget::ContentHeight() const {
@@ -1181,8 +1327,8 @@ PreviewWidget::Hot PreviewWidget::TableCellAt(float x, float y) const {
     }
     h.block = table_.block;
     const float row = (y - table_.rect.y) / kTableRowH;
-    h.row = row >= 1.0f && row <= static_cast<float>(table_.rows)
-                ? static_cast<size_t>(row) - 1 : 0;
+    h.row = row <= 0.0f ? 0
+                        : std::min(static_cast<size_t>(row), table_.rows);
     for (size_t c = 0; c + 1 < table_.colX.size(); ++c) {
         if (x >= table_.colX[c] && x < table_.colX[c + 1]) { h.col = c; break; }
     }
@@ -1203,26 +1349,42 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
         }
         return;
     }
+    const Hot button = HitHelper(p.x, p.y);
+    if (button.button != 0) {
+        if (button.block == static_cast<size_t>(-1)) return;
+        state_->tableBlock = button.block;
+        state_->tableRow = button.row == 0 ? 0 : button.row - 1;
+        state_->tableCol = button.col;
+        if (state_->OnCommand) {
+            switch (button.button) {
+                case 1: state_->OnCommand(Command::RowAbove); break;
+                case 2: state_->OnCommand(Command::RowDelete); break;
+                case 3: state_->OnCommand(Command::ColLeft); break;
+                case 4: state_->OnCommand(Command::ColDelete); break;
+            }
+        }
+        Invalidate(wui::AffectsRender);
+        return;
+    }
+    const Hot cell = TableCellAt(p.x, p.y);
+    if (cell.block != static_cast<size_t>(-1)) {
+        state_->tableBlock = cell.block;
+        state_->tableRow = cell.row == 0 ? 0 : cell.row - 1;
+        state_->tableCol = cell.col;
+        if (state_->mode == Mode::Preview) {
+            state_->caret = TableCellCaret(cell, p);
+            state_->selAnchor = static_cast<size_t>(-1);
+            SyncCaretView();
+        }
+        Invalidate(wui::AffectsRender);
+        return;
+    }
     if (state_->mode == Mode::Preview && p.x >= TextLeft() &&
         p.x <= TextLeft() + TextWidth()) {
         state_->caret = CaretFromPoint(p);
         state_->selAnchor = static_cast<size_t>(-1);
         SyncCaretView();
         Invalidate(wui::AffectsRender);
-        return;
-    }
-    const Hot button = HitHelper(p.x, p.y);
-    const Hot cell = button.button == 0 ? TableCellAt(p.x, p.y) : button;
-    if (cell.block == static_cast<size_t>(-1)) return;
-    state_->tableBlock = cell.block;
-    state_->tableRow = cell.row;
-    state_->tableCol = cell.col;
-    if (button.button == 0 || !state_->OnCommand) return;
-    switch (button.button) {
-        case 1: state_->OnCommand(Command::RowAbove); break;
-        case 2: state_->OnCommand(Command::RowDelete); break;
-        case 3: state_->OnCommand(Command::ColLeft); break;
-        case 4: state_->OnCommand(Command::ColDelete); break;
     }
 }
 
@@ -1341,7 +1503,6 @@ bool PreviewWidget::OnChar(wchar_t ch) {
     if (ch < 0x20 || !composition_.empty()) return false;
     const std::string utf8 = wui::WideToUtf8(std::wstring(1, ch));
     state_->EditAt(state_->caret, 0, utf8);
-    state_->caret += utf8.size();
     state_->selAnchor = static_cast<size_t>(-1);
     SyncCaretView();
     Invalidate(wui::AffectsRender);
@@ -1362,7 +1523,6 @@ void PreviewWidget::CommitComposition(const std::wstring& text) {
     if (state_->mode != Mode::Preview || text.empty()) return;
     const std::string utf8 = wui::WideToUtf8(text);
     state_->EditAt(state_->caret, 0, utf8);
-    state_->caret += utf8.size();
     state_->selAnchor = static_cast<size_t>(-1);
     SyncCaretView();
     Invalidate(wui::AffectsRender);
@@ -1417,6 +1577,25 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 (void)t;
             }
             const size_t lines = last > first ? last - first : 0;
+            if (block.language == "mermaid") {
+                std::string code;
+                for (size_t i = first; i < last; ++i) {
+                    code += state_->buffer.Line(i);
+                    code += '\n';
+                }
+                MermaidGraph graph = ParseMermaid(code);
+                if (graph.valid) {
+                    const auto measure = [](const std::wstring& text, float fontSize) {
+                        return MeasureText(text, fontSize, wui::WeightNormal, kUi);
+                    };
+                    LayoutMermaid(graph, avail - 16.0f, measure);
+                    // Previewing Diagram Design's own light skin; theme mapping
+                    // can be restored by switching this to theme Tokens later.
+                    const MermaidStyle style = DiagramDesignLightStyle();
+                    const wui::Rect box{left - 8.0f, y, avail + 16.0f, graph.height + 20.0f};
+                    return PaintMermaid(ctx, graph, box, style) + 8.0f;
+                }
+            }
             const float h = 18.0f * static_cast<float>(std::max<size_t>(1, lines)) + 30.0f;
             ctx.FillRoundRect(wui::Rect{left - 8.0f, y, avail + 16.0f, h}, 6.0f,
                               CodeBlockBackground(theme));
@@ -1521,7 +1700,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             }
             for (size_t r = 0; r < table.rows.size(); ++r) {
                 const wui::Rect rr = rowRect(r + 1);
-                if (hover_.block == table_.block && hover_.row == r) {
+                if (hover_.block == table_.block && hover_.row == r + 1) {
                     ctx.FillRect(rr, Token(wui::Token::ControlFillHover));
                 }
                 ctx.DrawLine(wui::Point{left, rr.Bottom()}, wui::Point{colX[cols], rr.Bottom()},
@@ -1541,8 +1720,9 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             }
             // Helper buttons, only on the hovered row / column.
             hots_.clear();
-            if (hover_.block == table_.block && hover_.row < table.rows.size()) {
-                const wui::Rect rr = rowRect(hover_.row + 1);
+            if (hover_.block == table_.block && hover_.row >= 1 &&
+                hover_.row <= table.rows.size()) {
+                const wui::Rect rr = rowRect(hover_.row);
                 auto button = [&](float bx, const wchar_t* glyph, int id) {
                     const wui::Rect r{bx, rr.y + (kTableRowH - 19.0f) * 0.5f, 19, 19};
                     ctx.FillRoundRect(r, 3.0f, Token(wui::Token::Accent));
@@ -1556,8 +1736,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             if (hover_.block == table_.block && hover_.col < cols) {
                 const wui::Rect r{colX[hover_.col], y + table_.rect.h - 2,
                                   colX[hover_.col + 1] - colX[hover_.col], 18};
-                ctx.FillRoundRect(r, 3.0f, Token(wui::Token::Selection));
-                ctx.DrawText(L"+   −", r, Token(wui::Token::TextPrimary), 11.0f,
+                ctx.FillRoundRect(r, 3.0f, Token(wui::Token::Accent));
+                ctx.DrawText(L"+   −", r, Token(wui::Token::TextOnAccent), 11.0f,
                              wui::WeightNormal, wui::TextAlign::Center, kUi);
                 hots_.push_back({table_.block, 0, hover_.col, 3,
                                  wui::Rect{r.x, r.y, r.w * 0.5f, r.h}});
@@ -1680,12 +1860,18 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                                std::max(0.0f, b.Bottom() - clipY)});
         const float measured = PaintBlock(ctx, palette, *block, y, b.w - kScrollbarW);
         ctx.PopClip();
-        editRows_.push_back(editRowFor(row, block, y, measured > 0.0f ? measured : h));
+        const float rowHeight = measured > 0.0f ? measured : h;
+        if (block->kind == BlockKind::Table) {
+            AddTableEditRows(*block, y, rowHeight);
+        } else {
+            editRows_.push_back(editRowFor(row, block, y, rowHeight));
+        }
         if (measured > 0 && std::abs(measured - h) > 1.0f && row < state_->rows.Count()) {
             state_->rows.Update(row, measured);
         }
     }
     if (state_->mode == Mode::Preview && Focused()) {
+        SyncCaretView();
         ctx.FillRect(wui::Rect{caretX_, caretY_, 1.5f, 20.0f}, Token(wui::Token::Accent));
         if (!composition_.empty()) {
             ctx.DrawText(composition_, wui::Rect{caretX_, caretY_, 240.0f, 22.0f},
@@ -1756,91 +1942,193 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
 // ===========================================================================
 FindBarWidget::FindBarWidget(std::shared_ptr<AppState> state) : state_(std::move(state)) {}
 
-void FindBarWidget::SearchNext(bool forward) {
-    state_->findPos = static_cast<size_t>(-1);
+void FindBarWidget::CommitSearch() {
+    state_->RefreshFindMatches();
     state_->findHit = 0;
+    state_->FindNext(true);
+    Invalidate(wui::AffectsRender);
+}
+
+void FindBarWidget::SearchNext(bool forward) {
     state_->FindNext(forward);
     Invalidate(wui::AffectsRender);
 }
 
+std::wstring& FindBarWidget::ActiveText() {
+    return activeField_ == Field::Replace ? state_->replaceText : state_->findText;
+}
+
+wui::Rect FindBarWidget::FieldRect(Field field) const {
+    const wui::Rect b = Bounds();
+    if (field == Field::Replace) return wui::Rect{b.x + 12, b.y + 80, b.w - 24, 28};
+    return wui::Rect{b.x + 12, b.y + 42, b.w - 24, 28};
+}
+
+FindBarWidget::Button FindBarWidget::Hit(const wui::Point& p) const {
+    const wui::Rect b = Bounds();
+    float x = b.x + 8.0f;
+    for (int i = 0; i < 3; ++i) {
+        if (wui::Rect{x, b.y + 5, 56.0f, 24.0f}.Contains(p))
+            return static_cast<Button>(static_cast<int>(Button::TabFind) + i);
+        x += 62.0f;
+    }
+    if (wui::Rect{b.Right() - 34, b.y + 5, 26.0f, 24.0f}.Contains(p)) return Button::Close;
+    if (wui::Rect{b.Right() - 152, b.y + 5, 112.0f, 24.0f}.Contains(p)) return Button::Regex;
+    if (wui::Rect{b.Right() - 100, b.y + 42, 40.0f, 28.0f}.Contains(p)) return Button::Prev;
+    if (wui::Rect{b.Right() - 54, b.y + 42, 40.0f, 28.0f}.Contains(p)) return Button::Next;
+    if (state_->findTab >= 1) {
+        if (wui::Rect{b.x + 222, b.y + 76, 80.0f, 28.0f}.Contains(p))
+            return state_->findTab == 1 ? Button::ReplaceOne : Button::AddMark;
+        if (wui::Rect{b.x + 310, b.y + 76, 96.0f, 28.0f}.Contains(p))
+            return state_->findTab == 1 ? Button::ReplaceAll : Button::RemoveMark;
+    }
+    return Button::None;
+}
+
 void FindBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
+    (void)palette;
     const wui::Rect b = Bounds();
     ctx.FillRect(b, Token(wui::Token::CardBackground));
     ctx.DrawLine(wui::Point{b.x, b.y}, wui::Point{b.Right(), b.y},
                  Token(wui::Token::CardBorder), 1.0f);
-    ctx.DrawText(L"查找", wui::Rect{b.x + 12, b.y, 40, b.h},
-                 Token(wui::Token::TextSecondary), 12.0f, wui::WeightNormal,
-                 wui::TextAlign::Left, kUi);
-    const std::wstring query = state_->findText + composition_;
-    const float textX = b.x + 58;
-    const float textW = std::max(20.0f, b.w - 270.0f);
-    ctx.DrawText(query.empty() ? L"输入关键字…" : query,
-                 wui::Rect{textX, b.y, textW, b.h},
-                 query.empty() ? Token(wui::Token::TextDisabled) : Token(wui::Token::TextPrimary),
-                 13.0f, wui::WeightNormal, wui::TextAlign::Left, kUi);
-    const float caretX = textX + MeasureText(query, 13.0f, wui::WeightNormal, kUi);
-    ctx.FillRect(wui::Rect{caretX, b.y + 6, 1.5f, b.h - 12}, Token(wui::Token::Accent));
 
-    std::wstring hint = L"Enter 下一个   Shift+Enter 上一个   Esc 关闭";
-    if (state_->findHit > 0) {
-        hint = L"第 " + std::to_wstring(state_->findHit) + L" 个    " + hint;
+    const wchar_t* tabs[] = {L"查找", L"替换", L"标记"};
+    float x = b.x + 8.0f;
+    for (int i = 0; i < 3; ++i) {
+        const wui::Rect r{x, b.y + 5, 56.0f, 24.0f};
+        if (state_->findTab == i) {
+            ctx.FillRoundRect(r, 5.0f, Token(wui::Token::Accent));
+            ctx.DrawText(tabs[i], r, Token(wui::Token::TextOnAccent), 11.5f,
+                         wui::WeightSemiBold, wui::TextAlign::Center, kUi);
+        } else {
+            ctx.DrawText(tabs[i], r, Token(wui::Token::TextSecondary), 11.5f,
+                         wui::WeightNormal, wui::TextAlign::Center, kUi);
+        }
+        x += 62.0f;
     }
-    ctx.DrawText(hint, wui::Rect{b.Right() - 268, b.y, 232, b.h},
-                 Token(wui::Token::TextSecondary), 11.0f, wui::WeightNormal,
-                 wui::TextAlign::Right, kUi);
-    ctx.DrawText(L"✕", wui::Rect{b.Right() - 30, b.y, 26, b.h},
-                 Token(wui::Token::TextSecondary), 13.0f, wui::WeightNormal,
+
+    const wui::Rect regexRect{b.Right() - 152, b.y + 5, 112.0f, 24.0f};
+    ctx.FillRoundRect(regexRect, 5.0f, Token(state_->findRegex
+        ? wui::Token::Accent : wui::Token::ControlFill));
+    ctx.DrawText(state_->findRegex ? L".* 正则" : L"普通文本", regexRect,
+                 Token(state_->findRegex ? wui::Token::TextOnAccent : wui::Token::TextSecondary),
+                 11.0f, wui::WeightNormal, wui::TextAlign::Center, kUi);
+    ctx.DrawText(L"✕", wui::Rect{b.Right() - 30, b.y + 5, 24, 24},
+                 Token(wui::Token::TextSecondary), 12.0f, wui::WeightNormal,
                  wui::TextAlign::Center, kUi);
-    (void)palette;
+
+    const wui::Rect findRect = FieldRect(Field::Find);
+    ctx.FillRoundRect(findRect, 5.0f, Token(wui::Token::ControlFill));
+    const std::wstring findDisplay = state_->findText +
+        (activeField_ == Field::Find ? composition_ : L"");
+    ctx.DrawText(findDisplay, wui::Rect{findRect.x + 8, findRect.y, findRect.w - 16, findRect.h},
+                 Token(wui::Token::TextPrimary), 12.5f, wui::WeightNormal,
+                 wui::TextAlign::Left, kUi);
+
+    if (state_->findTab >= 1) {
+        const wui::Rect field = FieldRect(Field::Replace);
+        ctx.FillRoundRect(field, 5.0f, Token(wui::Token::ControlFill));
+        const std::wstring label = state_->findTab == 1 ? L"替换为： " : L"标记备注： ";
+        ctx.DrawText(label + state_->replaceText +
+                     (activeField_ == Field::Replace ? composition_ : L""),
+                     wui::Rect{field.x + 8, field.y, field.w - 16, field.h},
+                     Token(wui::Token::TextPrimary), 12.5f, wui::WeightNormal,
+                     wui::TextAlign::Left, kUi);
+    }
+
+    const std::wstring counter = state_->findMatchCount == 0
+        ? (state_->findText.empty() ? L"输入关键字开始搜索" : L"无匹配")
+        : std::to_wstring(state_->findHit) + L" / " + std::to_wstring(state_->findMatchCount) +
+          (state_->findMarks.empty() ? L"" : L"  标记 " + std::to_wstring(state_->findMarks.size()));
+    ctx.DrawText(counter, wui::Rect{b.x + 12, b.y + 76, 210, 28},
+                 Token(wui::Token::TextSecondary), 11.5f, wui::WeightNormal,
+                 wui::TextAlign::Left, kUi);
+
+    const wchar_t* nav[] = {L"上一个", L"下一个"};
+    for (int i = 0; i < 2; ++i) {
+        const wui::Rect r{b.Right() - 100 + i * 46, b.y + 42, 40, 28};
+        ctx.FillRoundRect(r, 5.0f, Token(wui::Token::CardBackground));
+        ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 5.0f);
+        ctx.DrawText(nav[i], r, Token(wui::Token::TextPrimary), 11.0f,
+                     wui::WeightNormal, wui::TextAlign::Center, kUi);
+    }
+
+    if (state_->findTab >= 1) {
+        static const wchar_t* kReplaceLabels[] = {L"替换", L"全部替换"};
+        static const wchar_t* kMarkLabels[] = {L"标记", L"取消标记"};
+        const wchar_t** labels = state_->findTab == 1 ? kReplaceLabels : kMarkLabels;
+        for (int i = 0; i < 2; ++i) {
+            const wui::Rect r{b.x + 222 + i * 88, b.y + 76, 80, 28};
+            ctx.FillRoundRect(r, 5.0f, Token(wui::Token::CardBackground));
+            ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 5.0f);
+            ctx.DrawText(labels[i], r, Token(wui::Token::TextPrimary), 11.0f,
+                         wui::WeightNormal, wui::TextAlign::Center, kUi);
+        }
+    }
 }
 
 void FindBarWidget::OnPointerDown(const wui::Point& p) {
-    if (p.x > Bounds().w - 34) {
-        state_->findOpen = false;
-        state_->findText.clear();
+    const Button button = Hit(p);
+    switch (button) {
+        case Button::TabFind: state_->findTab = 0; break;
+        case Button::TabReplace: state_->findTab = 1; activeField_ = Field::Find; break;
+        case Button::TabMark: state_->findTab = 2; activeField_ = Field::Find; break;
+        case Button::Regex:
+            state_->findRegex = !state_->findRegex;
+            CommitSearch();
+            break;
+        case Button::Prev: SearchNext(false); break;
+        case Button::Next: SearchNext(true); break;
+        case Button::ReplaceOne: state_->ReplaceCurrent(state_->replaceText); break;
+        case Button::ReplaceAll: state_->ReplaceAll(state_->replaceText); break;
+        case Button::AddMark: case Button::RemoveMark: state_->ToggleMark(); break;
+        case Button::Close:
+            state_->findOpen = false;
+            break;
+        default:
+            if (FieldRect(Field::Find).Contains(p)) activeField_ = Field::Find;
+            else if (state_->findTab >= 1 && FieldRect(Field::Replace).Contains(p))
+                activeField_ = Field::Replace;
+            break;
     }
     Invalidate(wui::AffectsRender);
 }
 
 bool FindBarWidget::OnKeyDown(int vk, int modifiers) {
-    if (vk == wui::KeyBack) {
-        if (!composition_.empty()) return true;
-        if (!state_->findText.empty()) state_->findText.pop_back();
-        SearchNext(true);
-        return true;
-    }
+    (void)modifiers;
+    if (vk == wui::KeyEscape) { state_->findOpen = false; return true; }
     if (vk == wui::KeyReturn) {
-        state_->findPos = state_->findHit == 0 ? static_cast<size_t>(-1)
-                                               : state_->findPos;
-        if (!state_->FindNext((modifiers & wui::ModShift) == 0) && state_->findHit == 0) {
-            state_->findPos = static_cast<size_t>(-1);
-        }
-        Invalidate(wui::AffectsRender);
+        if (activeField_ == Field::Find) SearchNext(true);
         return true;
     }
-    if (vk == wui::KeyUp || vk == wui::KeyDown) {
-        state_->FindNext(vk == wui::KeyUp ? false : true);
-        Invalidate(wui::AffectsRender);
+    if (vk == VK_TAB) {
+        activeField_ = activeField_ == Field::Find ? Field::Replace : Field::Find;
         return true;
     }
-    if (vk == wui::KeyEscape) {
-        state_->findOpen = false;
+    if (vk == wui::KeyBack && !ActiveText().empty()) {
+        ActiveText().pop_back();
+        if (activeField_ == Field::Find) CommitSearch();
         return true;
     }
+    if (vk == wui::KeyUp) { SearchNext(false); return true; }
+    if (vk == wui::KeyDown) { SearchNext(true); return true; }
     return false;
 }
 
 bool FindBarWidget::OnChar(wchar_t ch) {
     if (ch < 0x20 || !composition_.empty()) return false;
-    state_->findText.push_back(ch);
-    SearchNext(true);
+    ActiveText().push_back(ch);
+    if (activeField_ == Field::Find) CommitSearch();
     return true;
 }
 
 wui::CompositionCaret FindBarWidget::ImeCaret() const {
-    const float x = 58 + MeasureText(state_->findText + composition_, 13.0f,
-                                    wui::WeightNormal, kUi);
-    return {x, 2.0f, std::max(18.0f, Bounds().h - 4)};
+    const wui::Rect r = FieldRect(activeField_);
+    const std::wstring text = activeField_ == Field::Replace
+        ? state_->replaceText : state_->findText;
+    const float cx = r.x + 8.0f + MeasureText(text + composition_, 12.5f,
+                                              wui::WeightNormal, kUi);
+    return {cx, r.y + 4.0f, r.h - 8.0f};
 }
 
 void FindBarWidget::SetComposition(const std::wstring& text) { composition_ = text; }
@@ -1848,22 +2136,241 @@ void FindBarWidget::SetComposition(const std::wstring& text) { composition_ = te
 void FindBarWidget::CommitComposition(const std::wstring& text) {
     composition_.clear();
     if (!text.empty()) {
-        state_->findText += text;
-        SearchNext(true);
+        ActiveText() += text;
+        if (activeField_ == Field::Find) CommitSearch();
     }
 }
 
 void FindBarWidget::CancelComposition() { composition_.clear(); }
 
+ConfirmDialog::ConfirmDialog(const std::wstring& title, const std::wstring& message,
+                             const std::vector<std::wstring>& buttons, Result onResult)
+    : title_(title), message_(message), buttons_(buttons), onResult_(std::move(onResult)) {}
+
+wui::Rect ConfirmDialog::ButtonAt(size_t index) const {
+    const float panelW = 460.0f;
+    const float panelH = 176.0f;
+    const float panelX = bounds_.x + (bounds_.w - panelW) * 0.5f;
+    const float panelY = bounds_.y + (bounds_.h - panelH) * 0.5f;
+    const float w = 82.0f;
+    const float gap = 10.0f;
+    const float total = static_cast<float>(buttons_.size()) * w +
+                        (static_cast<float>(buttons_.size()) - 1.0f) * gap;
+    const float x = panelX + panelW - 24.0f - total;
+    const float y = panelY + panelH - 50.0f;
+    return wui::Rect{x + static_cast<float>(index) * (w + gap), y, w, 32.0f};
+}
+
+int ConfirmDialog::Hit(const wui::Point& p) const {
+    for (size_t i = 0; i < buttons_.size(); ++i) {
+        if (ButtonAt(i).Contains(p)) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void ConfirmDialog::Dismiss(int result) {
+    if (!active_) return;
+    active_ = false;
+    if (onResult_) onResult_(result);
+}
+
+bool ConfirmDialog::OnPointerDown(const wui::Point& p) {
+    pressed_ = Hit(p);
+    return true; // modal: swallow every press
+}
+
+void ConfirmDialog::OnPointerUp(const wui::Point& p) {
+    const int down = pressed_;
+    pressed_ = -1;
+    const int up = Hit(p);
+    if (down >= 0 && down == up) Dismiss(up);
+}
+
+void ConfirmDialog::OnPointerMove(const wui::Point& p) {
+    const int next = Hit(p);
+    if (next != hovered_) { hovered_ = next; }
+}
+
+bool ConfirmDialog::OnKeyDown(int vk, int modifiers) {
+    (void)modifiers;
+    if (vk == VK_ESCAPE) { Dismiss(static_cast<int>(buttons_.size()) - 1); return true; }
+    if (vk == VK_RETURN) { Dismiss(0); return true; }
+    return true; // modal: swallow all keys
+}
+
+void ConfirmDialog::Paint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
+    (void)palette;
+    ctx.FillRect(bounds_, Token(wui::Token::ControlFill));
+    const wui::Rect panel{bounds_.x + (bounds_.w - 460.0f) * 0.5f,
+                          bounds_.y + (bounds_.h - 176.0f) * 0.5f, 460.0f, 176.0f};
+    ctx.FillRoundRect(panel, 10.0f, Token(wui::Token::CardBackground));
+    ctx.StrokeRect(panel, Token(wui::Token::CardBorder), 1.0f, 10.0f);
+    ctx.DrawText(title_, wui::Rect{panel.x + 24, panel.y + 18, panel.w - 48, 26},
+                 Token(wui::Token::TextPrimary), 15.0f, wui::WeightSemiBold,
+                 wui::TextAlign::Left, kUi);
+    ctx.DrawText(message_, wui::Rect{panel.x + 24, panel.y + 52, panel.w - 48, 52},
+                 Token(wui::Token::TextSecondary), 12.5f, wui::WeightNormal,
+                 wui::TextAlign::Left, kUi);
+    for (size_t i = 0; i < buttons_.size(); ++i) {
+        const wui::Rect r = ButtonAt(i);
+        const bool hover = hovered_ == static_cast<int>(i) || pressed_ == static_cast<int>(i);
+        if (i == 0) {
+            ctx.FillRoundRect(r, 6.0f, Token(hover ? wui::Token::TextSecondary
+                                                   : wui::Token::Accent));
+            ctx.DrawText(buttons_[i], r, Token(wui::Token::TextOnAccent), 12.5f,
+                         wui::WeightSemiBold, wui::TextAlign::Center, kUi);
+        } else {
+            ctx.FillRoundRect(r, 6.0f, Token(hover ? wui::Token::ControlFill
+                                                   : wui::Token::CardBackground));
+            ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 6.0f);
+            ctx.DrawText(buttons_[i], r, Token(wui::Token::TextPrimary), 12.5f,
+                         wui::WeightNormal, wui::TextAlign::Center, kUi);
+        }
+    }
+}
+
+WelcomeWidget::WelcomeWidget(std::shared_ptr<AppState> state) : state_(std::move(state)) {}
+
+void WelcomeWidget::SetRecent(std::vector<WelcomeRecent> recent) {
+    recent_ = std::move(recent);
+    Invalidate(wui::AffectsRender);
+}
+
+WelcomeWidget::Hit WelcomeWidget::HitAt(const wui::Point& p) const {
+    for (size_t i = 0; i < buttonRects_.size(); ++i) {
+        if (buttonRects_[i].Contains(p)) return {1, i};
+    }
+    for (size_t i = 0; i < recentRects_.size(); ++i) {
+        if (recentRects_[i].Contains(p)) return {2, i};
+    }
+    return {};
+}
+
+void WelcomeWidget::OnPointerDown(const wui::Point& p) {
+    pressed_ = -1;
+    const Hit hit = HitAt(p);
+    if (hit.kind == 0) return;
+    pressed_ = hit.kind == 1 ? static_cast<int>(hit.index) : static_cast<int>(hit.index) + 100;
+}
+
+void WelcomeWidget::OnPointerUp(const wui::Point& p) {
+    const int was = pressed_;
+    pressed_ = -1;
+    const Hit hit = HitAt(p);
+    const int now = hit.kind == 0 ? -1
+        : hit.kind == 1 ? static_cast<int>(hit.index)
+                        : static_cast<int>(hit.index) + 100;
+    if (was != now || now < 0) return;
+    if (now < 100) {
+        if (now == 0 && OnNew) OnNew();
+        else if (now == 1 && OnOpen) OnOpen();
+        else if (now == 2 && OnDemo) OnDemo();
+    } else if (OnRecent) {
+        const size_t index = static_cast<size_t>(now - 100);
+        if (index < recent_.size()) OnRecent(recent_[index].path);
+    }
+}
+
+void WelcomeWidget::OnPointerMove(const wui::Point& p) {
+    const Hit hit = HitAt(p);
+    const int next = hit.kind == 0 ? -1
+        : hit.kind == 1 ? static_cast<int>(hit.index)
+                        : static_cast<int>(hit.index) + 100;
+    if (next != hover_) { hover_ = next; Invalidate(wui::AffectsRender); }
+}
+
+void WelcomeWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
+    (void)palette;
+    const wui::Rect b = Bounds();
+    ctx.FillRect(b, Token(wui::Token::AppBackground));
+
+    const float cx = b.x + b.w * 0.5f;
+    const float columnW = std::min(520.0f, b.w - 48.0f);
+    const float left = cx - columnW * 0.5f;
+    float y = b.y + std::max(56.0f, (b.h - 360.0f) * 0.38f);
+
+    ctx.DrawText(L"Jmark", wui::Rect{left, y, columnW, 42},
+                 Token(wui::Token::TextPrimary), 30.0f, wui::WeightBold,
+                 wui::TextAlign::Center, kUi);
+    y += 48.0f;
+    ctx.DrawText(L"纯本地、单文件的 Markdown 编辑器", wui::Rect{left, y, columnW, 24},
+                 Token(wui::Token::TextSecondary), 13.0f, wui::WeightNormal,
+                 wui::TextAlign::Center, kUi);
+    y += 40.0f;
+
+    const wchar_t* labels[] = {L"新建文档  Ctrl+N", L"打开文件  Ctrl+O", L"查看示例"};
+    const float widths[] = {176.0f, 176.0f, 120.0f};
+    float total = 0.0f;
+    for (float w : widths) total += w;
+    total += 20.0f;
+    float bx = cx - total * 0.5f;
+    buttonRects_.clear();
+    for (int i = 0; i < 3; ++i) {
+        const wui::Rect r{bx, y, widths[i], 36.0f};
+        buttonRects_.push_back(r);
+        const bool active = hover_ == i || pressed_ == i;
+        if (i == 0) {
+            ctx.FillRoundRect(r, 7.0f, Token(active ? wui::Token::TextSecondary
+                                                    : wui::Token::Accent));
+            ctx.DrawText(labels[i], r, Token(wui::Token::TextOnAccent), 12.5f,
+                         wui::WeightSemiBold, wui::TextAlign::Center, kUi);
+        } else {
+            ctx.FillRoundRect(r, 7.0f, Token(active ? wui::Token::ControlFill
+                                                    : wui::Token::CardBackground));
+            ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 7.0f);
+            ctx.DrawText(labels[i], r, Token(wui::Token::TextPrimary), 12.5f,
+                         wui::WeightNormal, wui::TextAlign::Center, kUi);
+        }
+        bx += widths[i] + 10.0f;
+    }
+    y += 56.0f;
+
+    if (!recent_.empty()) {
+        const float listW = std::min(420.0f, columnW);
+        const float listX = cx - listW * 0.5f;
+        ctx.DrawText(L"最近打开", wui::Rect{listX, y, listW, 18},
+                     Token(wui::Token::TextDisabled), 11.5f, wui::WeightNormal,
+                     wui::TextAlign::Left, kUi);
+        y += 24.0f;
+        recentRects_.clear();
+        const size_t count = std::min<size_t>(6, recent_.size());
+        for (size_t i = 0; i < count; ++i) {
+            const wui::Rect r{listX, y, listW, 28.0f};
+            recentRects_.push_back(r);
+            const int idx = static_cast<int>(i) + 100;
+            if (hover_ == idx || pressed_ == idx) {
+                ctx.FillRoundRect(r, 6.0f, Token(wui::Token::ControlFill));
+            }
+            ctx.DrawText(recent_[i].name, wui::Rect{r.x + 8, r.y, r.w * 0.34f, r.h},
+                         Token(wui::Token::TextPrimary), 12.5f, wui::WeightNormal,
+                         wui::TextAlign::Left, kUi);
+            ctx.DrawText(recent_[i].path, wui::Rect{r.x + 8 + r.w * 0.34f, r.y,
+                                                    r.w * 0.66f - 8, r.h},
+                         Token(wui::Token::TextDisabled), 11.5f, wui::WeightNormal,
+                         wui::TextAlign::Right, kUi);
+            y += 28.0f;
+        }
+    } else {
+        recentRects_.clear();
+    }
+
+    ctx.DrawText(L"提示：把 .md 文件拖进窗口即可直接打开",
+                 wui::Rect{left, b.Bottom() - 64.0f, columnW, 22},
+                 Token(wui::Token::TextDisabled), 11.5f, wui::WeightNormal,
+                 wui::TextAlign::Center, kUi);
+}
+
 RootWidget::RootWidget(std::shared_ptr<AppState> state, std::shared_ptr<TitleBarWidget> title,
     std::shared_ptr<ToolBarWidget> tools, std::shared_ptr<SourceEditorWidget> source,
     std::shared_ptr<PreviewWidget> preview, std::shared_ptr<SplitterWidget> splitter,
-    std::shared_ptr<StatusBarWidget> status, std::shared_ptr<FindBarWidget> find)
+    std::shared_ptr<StatusBarWidget> status, std::shared_ptr<FindBarWidget> find,
+    std::shared_ptr<WelcomeWidget> welcome)
     : state_(std::move(state)), title_(std::move(title)), tools_(std::move(tools)),
       source_(std::move(source)), preview_(std::move(preview)),
-      splitter_(std::move(splitter)), status_(std::move(status)), find_(std::move(find)) {
+      splitter_(std::move(splitter)), status_(std::move(status)), find_(std::move(find)),
+      welcome_(std::move(welcome)) {
     AddChild(title_); AddChild(tools_); AddChild(source_); AddChild(splitter_);
-    AddChild(preview_); AddChild(status_); AddChild(find_);
+    AddChild(preview_); AddChild(status_); AddChild(find_); AddChild(welcome_);
 }
 
 wui::Size RootWidget::Measure(const wui::Size& available) {
@@ -1878,7 +2385,7 @@ void RootWidget::Arrange(const wui::Rect& rect) {
     const wui::Rect emptyRect{0, 0, 0, 0};
     title_->Arrange(wui::Rect{rect.x, y0, rect.w, kTitleH});
     tools_->Arrange(emptyRect); // toolbar retired; commands live in the title-bar menus
-    const float findH = state_->findOpen ? 32.0f : 0.0f;
+    const float findH = state_->findOpen ? 148.0f : 0.0f;
     const float contentY = y0 + kTitleH + kToolH;
     const float contentH = std::max(0.0f, rect.h - kTitleH - kToolH - kStatusH - findH);
     find_->Arrange(state_->findOpen
@@ -1889,6 +2396,14 @@ void RootWidget::Arrange(const wui::Rect& rect) {
     const float splitW = 8.0f;
     const float sourceW = std::max(1.0f, rect.w * state_->splitRatio - splitW * 0.5f);
     const wui::Rect empty{0, 0, 0, 0};
+    if (state_->showWelcome) {
+        welcome_->Arrange(wui::Rect{rect.x, contentY, rect.w, contentH});
+        source_->Arrange(empty);
+        splitter_->Arrange(empty);
+        preview_->Arrange(empty);
+        return;
+    }
+    welcome_->Arrange(empty);
     if (state_->mode == Mode::Source) {
         source_->Arrange(wui::Rect{rect.x, contentY, rect.w, contentH});
         splitter_->Arrange(empty);

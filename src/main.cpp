@@ -8,13 +8,16 @@
 #include <chrono>
 #include <cwctype>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "Core.h"
 #include "Demo.h"
+#include "Persist.h"
 #include "FileDialog.h"
 #include "JmarkHost.h"
 #include "Mvvm.h"
@@ -46,6 +49,12 @@ std::wstring FindSample() {
     const fs::path candidate = fs::path(module).parent_path() / "JmarkSample.md";
     if (fs::exists(candidate, ec)) return candidate.wstring();
     return {};
+}
+
+std::string ReadSample(const std::wstring& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return {};
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
 size_t TableCellOffset(const std::string& text, size_t line, size_t col) {
@@ -113,13 +122,26 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     const auto started = std::chrono::steady_clock::now();
     auto state = std::make_shared<AppState>();
 
+    const PersistSettings settings = LoadSettings();
+    state->theme = settings.theme;
+    state->mode = settings.mode;
+    state->splitRatio = settings.splitRatio;
+    std::vector<RecentEntry> recent = LoadRecent();
+
     const std::wstring startup = StartupPath();
+    DraftState draft;
+    const bool hasDraft = LoadDraft(draft);
     if (!startup.empty()) {
         state->OpenFile(startup);
+        PushRecent(recent, startup, state->fileName);
+    } else if (hasDraft && !draft.content.empty() && draft.path.empty()) {
+        state->filePath = draft.path;
+        state->fileName = draft.name.empty() ? L"未命名.md" : draft.name;
+        state->SetText(draft.content);
+        state->dirty = draft.dirty;
+        state->showWelcome = false;
     } else {
-        const std::wstring sample = FindSample();
-        if (!sample.empty()) state->OpenFile(sample);
-        else state->SetText(DemoMarkdown());
+        state->showWelcome = true;
     }
 
     auto dialogs = std::unique_ptr<wui::IFileDialogService>(wui::CreateWin32FileDialogService());
@@ -140,8 +162,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         req.filters = {{L"Markdown 文件", L"*.md;*.markdown;*.txt"}, {L"所有文件", L"*.*"}};
         const auto result = dialogs->ShowOpen(req);
         if (result.accepted && !result.paths.empty()) {
-            state->OpenFile(result.paths.front());
-            state->OnCommand(Command::ModeSplit);
+            if (state->OpenFile(result.paths.front())) {
+                PushRecent(recent, state->filePath, state->fileName);
+                state->OnCommand(Command::ModeSplit);
+            }
         }
     };
     auto saveFile = [&](bool as) {
@@ -153,16 +177,27 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             req.filters = {{L"Markdown 文件", L"*.md"}, {L"所有文件", L"*.*"}};
             const auto result = dialogs->ShowSave(req);
             if (!result.accepted || result.paths.empty()) return;
-            state->SaveFile(result.paths.front());
+            if (!state->SaveFile(result.paths.front())) return;
+            PushRecent(recent, state->filePath, state->fileName);
+            SaveRecent(recent);
+            ClearDraft();
         } else {
-            state->SaveFile(state->filePath);
+            if (!state->SaveFile(state->filePath)) return;
+            SaveRecent(recent);
+            ClearDraft();
         }
     };
 
     auto run = [&](Command cmd) {
         switch (cmd) {
             case Command::New:
-                state->SetText(wui::WideToUtf8(L"# 新文档\n\n开始输入 Markdown…\n"));
+                state->filePath.clear();
+                state->fileName = L"未命名.md";
+                state->SetText("");
+                state->showWelcome = false;
+                state->dirty = false;
+                ClearDraft();
+                state->OnCommand(Command::ModeSplit);
                 break;
             case Command::Open: openFile(); break;
             case Command::Save: saveFile(false); break;
@@ -173,8 +208,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             case Command::ModePreview:
                 state->mode = static_cast<Mode>(static_cast<int>(cmd) -
                     static_cast<int>(Command::ModeSource));
+                state->showWelcome = false;
+                SaveSettings({state->theme, state->mode, state->splitRatio});
                 break;
-            case Command::Theme: state->theme = CycleTheme(state->theme); break;
+            case Command::Theme:
+                state->theme = CycleTheme(state->theme);
+                SaveSettings({state->theme, state->mode, state->splitRatio});
+                break;
             case Command::Help:
                 MessageBoxW(host->Window(),
                     L"Ctrl+N 新建  Ctrl+O 打开  Ctrl+S 保存  Ctrl+Shift+S 另存为\n"
@@ -205,8 +245,34 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     auto splitter = std::make_shared<SplitterWidget>(state);
     auto status = std::make_shared<StatusBarWidget>(state);
     auto findBar = std::make_shared<FindBarWidget>(state);
+    auto welcome = std::make_shared<WelcomeWidget>(state);
     auto root = std::make_shared<RootWidget>(state, title, tools, source, preview, splitter,
-                                             status, findBar);
+                                             status, findBar, welcome);
+
+    auto openDemo = [&]() {
+        const std::wstring sample = FindSample();
+        state->filePath.clear();
+        state->fileName = L"Jmark 使用示例.md";
+        state->SetText(sample.empty() ? DemoMarkdown() : ReadSample(sample));
+        state->showWelcome = false;
+        state->OnCommand(Command::ModeSplit);
+    };
+    auto toWelcomeRecent = [](const std::vector<RecentEntry>& entries) {
+        std::vector<WelcomeRecent> out;
+        for (const auto& entry : entries) out.push_back({entry.name, entry.path});
+        return out;
+    };
+    welcome->SetRecent(toWelcomeRecent(recent));
+    welcome->OnNew = [run]() { run(Command::New); };
+    welcome->OnOpen = [run]() { run(Command::Open); };
+    welcome->OnDemo = [&]() { openDemo(); };
+    welcome->OnRecent = [&](const std::wstring& path) {
+        if (state->OpenFile(path)) {
+            PushRecent(recent, state->filePath, state->fileName);
+            welcome->SetRecent(toWelcomeRecent(recent));
+            state->OnCommand(Command::ModeSplit);
+        }
+    };
 
     title->SetWindowButtonHandler([&](int which) {
         if (which < 0) host->Minimize();
@@ -255,7 +321,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 redoItem.text = L"重做"; redoItem.hint = L"Ctrl+Y";
                 redoItem.command = command([state]() { state->Redo(); });
                 wui::PopupMenuItem findItem;
-                findItem.text = L"查找"; findItem.hint = L"Ctrl+F";
+                findItem.text = L"查找 / 替换 / 标记"; findItem.hint = L"Ctrl+F";
                 findItem.command = command(openFind);
                 items = {undoItem, redoItem, separator(), findItem, separator(),
                          menuItem(L"在上方插入行", nullptr, Command::RowAbove),
@@ -315,6 +381,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     };
     openFind = [&]() {
         state->findOpen = true;
+        state->findTab = 0;
         state->findPos = static_cast<size_t>(-1);
         state->findHit = 0;
         host->FocusWidget(findBar.get());
@@ -348,6 +415,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         {L"Shift+F3", command([state]() { state->FindNext(false); })},
     };
     bool firstFrame = true;
+    unsigned long long savedRevision = state->doc.revision;
+    unsigned long long seenRevision = state->doc.revision;
+    auto lastEdit = std::chrono::steady_clock::now();
+    auto saveDraftNow = [&]() {
+        if (state->showWelcome || state->buffer.Size() == 0) return;
+        DraftState snapshot;
+        snapshot.path = state->filePath;
+        snapshot.name = state->fileName;
+        snapshot.content = state->buffer.Slice(0, state->buffer.Size());
+        snapshot.dirty = state->dirty;
+        SaveDraft(snapshot);
+        savedRevision = state->doc.revision;
+    };
     options.onFrame = [&](float dt) -> bool {
         state->frameMs = static_cast<double>(dt) * 1000.0;
         if (firstFrame) {
@@ -355,19 +435,71 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             state->firstFrameMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started).count();
         }
+        if (state->doc.revision != seenRevision) {
+            lastEdit = std::chrono::steady_clock::now();
+            seenRevision = state->doc.revision;
+        }
+        if (state->dirty && !state->showWelcome &&
+            state->doc.revision != savedRevision &&
+            std::chrono::steady_clock::now() - lastEdit > std::chrono::milliseconds(900)) {
+            saveDraftNow();
+        }
         // First screen: a bounded prefix. The tail is streamed on later frames,
         // so a 100 MB file never blocks the UI thread.
         return state->ParseBudget(2000, 2.0);
     };
+    bool closingConfirmed = false;
     options.onClosing = [&]() -> bool {
+        if (closingConfirmed) return true;
+        if (state->dirty && !state->showWelcome) saveDraftNow();
+        SaveSettings({state->theme, state->mode, state->splitRatio});
+        SaveRecent(recent);
         if (!state->dirty) return true;
-        const int answer = MessageBoxW(host->Window(), L"文档已修改，是否保存？", L"JmarkRimix",
-                                       MB_YESNOCANCEL | MB_ICONQUESTION);
-        if (answer == IDCANCEL) return false;
-        if (answer == IDYES) saveFile(false);
-        return true;
+        host->ShowConfirm(L"文档未保存", L"当前文档有未保存的修改。\n\n是否保存后退出？",
+                          {L"保存并退出", L"直接退出", L"取消"},
+                          [&](int result) {
+                              if (result == 2) return;
+                              if (result == 0) saveFile(false);
+                              closingConfirmed = true;
+                              host->CloseWindow();
+                          });
+        return false;
     };
 
+    const bool pendingRestore = hasDraft && !draft.content.empty() &&
+                                !draft.path.empty() && startup.empty();
     state->ParseBudget(2000, 4.0); // first-screen budget before the first paint
+    options.onFrame = [base = std::move(options.onFrame), &host, &state, &draft, &recent,
+                       &welcome, toWelcomeRecent, pendingRestore, first = true](float dt) mutable {
+        const bool keep = base(dt);
+        if (first && pendingRestore) {
+            first = false;
+            const auto onRestoreChoice = [&](int result) {
+                if (result == 0) {
+                    state->filePath = draft.path;
+                    state->fileName = draft.name.empty() ? L"未命名.md" : draft.name;
+                    state->SetText(draft.content);
+                    state->dirty = draft.dirty;
+                    state->showWelcome = false;
+                } else {
+                    ClearDraft();
+                    if (state->OpenFile(draft.path)) {
+                        PushRecent(recent, state->filePath, state->fileName);
+                        welcome->SetRecent(toWelcomeRecent(recent));
+                        state->showWelcome = false;
+                        state->OnCommand(Command::ModeSplit);
+                    } else {
+                        state->showWelcome = true;
+                    }
+                }
+            };
+            const std::wstring message = L"上次退出时有未保存的编辑内容（" + draft.name +
+                L"）。\n\n是否恢复？\n选择“从磁盘重载”将打开该文件在磁盘上的版本。";
+            host->ShowConfirm(L"恢复未保存的内容", message, {L"恢复", L"从磁盘重载"}, onRestoreChoice);
+        } else {
+            first = false;
+        }
+        return keep;
+    };
     return host->Run(instance, root, options);
 }

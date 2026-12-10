@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: MIT
+// Native counterpart of the old Jmark localStorage store. State lives under
+// %USERPROFILE%\.jmark in three small JSON files: settings / recent / draft.
+#pragma once
+
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "AppState.h"
+#include "Theme.h"
+
+namespace jrim {
+
+std::wstring JmarkDir();
+
+// Minimal JSON value, enough for the flat objects and one array written here.
+struct JsonValue {
+    enum class Kind { Null, Bool, Number, String, Array, Object } kind = Kind::Null;
+    bool boolean = false;
+    double number = 0.0;
+    std::string text;
+    std::vector<JsonValue> array;
+    std::vector<std::pair<std::string, JsonValue>> object;
+
+    const JsonValue* Find(const std::string& key) const;
+    std::string StringOr(const std::string& key, const std::string& fallback = "") const;
+    double NumberOr(const std::string& key, double fallback = 0.0) const;
+    bool BoolOr(const std::string& key, bool fallback = false) const;
+};
+
+JsonValue ParseJson(const std::string& text);
+std::string QuoteJson(const std::string& value);
+
+struct PersistSettings {
+    Theme theme = kDefaultTheme;
+    Mode mode = Mode::Split;
+    float splitRatio = 0.52f;
+};
+
+struct RecentEntry {
+    std::wstring path;
+    std::wstring name;
+    long long at = 0;
+};
+
+struct DraftState {
+    std::wstring path;
+    std::wstring name;
+    std::string content;
+    bool dirty = false;
+    long long mtime = 0;
+    long long at = 0;
+};
+
+PersistSettings LoadSettings();
+void SaveSettings(const PersistSettings& settings);
+
+std::vector<RecentEntry> LoadRecent();
+void SaveRecent(const std::vector<RecentEntry>& recent);
+void PushRecent(std::vector<RecentEntry>& recent, const std::wstring& path,
+                const std::wstring& name, size_t limit = 12);
+
+bool LoadDraft(DraftState& draft);
+void SaveDraft(const DraftState& draft);
+void ClearDraft();
+
+} // namespace jrim

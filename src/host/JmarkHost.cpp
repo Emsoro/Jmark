@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "JmarkHost.h"
+#include "Widgets.h"
 
 #include <d2d1.h>
 #include <dwrite.h>
+#include <dwmapi.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -254,6 +256,8 @@ int JmarkHost::Run(HINSTANCE instance, wui::WidgetPtr root, const Options& optio
         std::fwprintf(stderr, L"CreateWindowExW failed: %lu\n", GetLastError());
         return 1;
     }
+    const DWORD corner = DWMWCP_ROUND;
+    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     ApplyWindowIcon(hwnd_, instance);
     DragAcceptFiles(hwnd_, TRUE);
     scale_ = static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f;
@@ -301,6 +305,13 @@ void JmarkHost::Paint() {
     app_->target->Clear(D2D1::ColorF(bg.r, bg.g, bg.b, 1.0f));
     D2DPaintContext ctx(*app_, palette);
     root_->PaintTree(ctx, palette);
+
+    // Self-drawn window frame: a slightly contrasting rounded stroke keeps the
+    // popup window distinct from the desktop; DWM clips the pixel corners round.
+    const float frameW = static_cast<float>(rc.right - rc.left) / scale_;
+    const float frameH = static_cast<float>(rc.bottom - rc.top) / scale_;
+    ctx.StrokeRect(wui::Rect{0.5f, 0.5f, frameW - 1.0f, frameH - 1.0f},
+                   palette.colors[static_cast<int>(wui::Token::TextDisabled)], 1.0f, 9.0f);
     const HRESULT hr = app_->target->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
         app_->target.Reset();
@@ -322,6 +333,7 @@ wui::OverlayLayer* JmarkHost::CurrentOverlay() {
     if (layer && !layer->Active()) {
         root_->SetOverlay(nullptr);
         menu_.reset();
+        confirm_.reset();
         return nullptr;
     }
     return layer;
@@ -330,8 +342,12 @@ wui::OverlayLayer* JmarkHost::CurrentOverlay() {
 void JmarkHost::PrepareOverlay() {
     if (!root_) return;
     if (auto* layer = CurrentOverlay()) {
-        wui::PrepareMenuLayerSizing(layer,
-            wui::Size{root_->Bounds().w, root_->Bounds().h});
+        if (confirm_.get() == layer) {
+            confirm_->SetBounds(root_->Bounds());
+        } else {
+            wui::PrepareMenuLayerSizing(layer,
+                wui::Size{root_->Bounds().w, root_->Bounds().h});
+        }
     }
 }
 
@@ -349,6 +365,18 @@ void JmarkHost::ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point ancho
 
 void JmarkHost::CloseMenu() {
     if (menu_) { menu_.reset(); if (root_) root_->SetOverlay(nullptr); }
+}
+
+void JmarkHost::ShowConfirm(const std::wstring& title, const std::wstring& message,
+                            const std::vector<std::wstring>& buttons,
+                            std::function<void(int)> onResult) {
+    if (!root_) return;
+    menu_.reset();
+    confirm_ = std::make_unique<ConfirmDialog>(title, message, buttons, std::move(onResult));
+    const auto b = root_->Bounds();
+    confirm_->SetBounds(b);
+    root_->SetOverlay(confirm_.get());
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 wui::Widget* JmarkHost::Hit(int x, int y) const {
@@ -396,6 +424,11 @@ void JmarkHost::DispatchPointer(UINT msg, int x, int y) {
     }
     if (msg == WM_LBUTTONUP) {
         ReleaseCapture();
+        if (auto* layer = CurrentOverlay()) {
+            layer->OnPointerUp(Local(x, y));
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
+        }
         if (auto pressed = pressed_.lock()) {
             pressed->OnPointerUp(pressed->ToLocal(Local(x, y)));
             pressed_.reset();

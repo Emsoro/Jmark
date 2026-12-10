@@ -50,6 +50,7 @@ struct AppState {
     float sourceScroll = 0.0f;
     float previewScroll = 0.0f;
     bool scrollSync = true;
+    bool showWelcome = false;
 
     size_t caret = 0;
     size_t selAnchor = static_cast<size_t>(-1);
@@ -57,8 +58,14 @@ struct AppState {
 
     bool findOpen = false;
     std::wstring findText;
-    size_t findHit = 0;
-    size_t findPos = 0;
+    std::wstring replaceText;
+    bool findRegex = false;
+    int findTab = 0; // 0 = 查找, 1 = 替换, 2 = 标记
+    size_t findHit = 0;       // 1-based index of current match
+    size_t findPos = 0;       // byte offset of current match
+    size_t findMatchCount = 0;
+    std::vector<std::pair<size_t, size_t>> findMatches; // (start, length) in bytes
+    std::vector<std::pair<size_t, size_t>> findMarks;   // bookmarked matches
 
     // Context of the table cell last hit by the preview, shared by the floating
     // helper buttons and the toolbar table menu.
@@ -87,8 +94,15 @@ struct AppState {
     bool OpenFile(const std::wstring& path);
     bool SaveFile(const std::wstring& path);
 
+    // Rebuilds the match list for findText (plain or regex).
+    void RefreshFindMatches();
     // Advances `findHit` and selects the match in the source editor.
     bool FindNext(bool forward);
+    // Replaces the current match, or every match. Returns the number replaced.
+    size_t ReplaceCurrent(const std::wstring& with);
+    size_t ReplaceAll(const std::wstring& with);
+    // Adds/removes the current match as a bookmark.
+    void ToggleMark();
 
     // Parses a bounded prefix (or continues a previous one) and refreshes the
     // Fenwick row heights. Returns true when new blocks were materialised.

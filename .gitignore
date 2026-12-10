@@ -37,6 +37,7 @@ Thumbs.db
 desktop.ini
 
 # 参考项目与参考可执行文件（仅取技术，不提交）
+/diagram-design-main/
 /rumark-0.2.11/
 /velora-0.5.1/
 /solomd-5.5.4/

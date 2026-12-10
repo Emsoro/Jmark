@@ -22,6 +22,8 @@
 
 namespace jrim {
 
+class ConfirmDialog;
+
 class JmarkHost final {
 public:
     struct AppState;
@@ -44,6 +46,9 @@ public:
 
     void ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point anchor);
     void CloseMenu();
+    void ShowConfirm(const std::wstring& title, const std::wstring& message,
+                     const std::vector<std::wstring>& buttons,
+                     std::function<void(int)> onResult);
 
     void Minimize();
     void ToggleMaximize();
@@ -75,6 +80,7 @@ private:
     HWND hwnd_ = nullptr;
     float scale_ = 1.0f;
     std::unique_ptr<wui::OverlayLayer> menu_;
+    std::unique_ptr<ConfirmDialog> confirm_;
     std::weak_ptr<wui::Widget> hovered_;
     std::weak_ptr<wui::Widget> pressed_;
     std::weak_ptr<wui::Widget> focused_;

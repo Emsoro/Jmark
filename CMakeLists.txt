@@ -44,16 +44,18 @@ target_include_directories(wui_framework PUBLIC
 target_compile_definitions(wui_framework PUBLIC
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN LUNASVG_BUILD_STATIC PLUTOVG_BUILD_STATIC)
 target_link_libraries(wui_framework PUBLIC
-    lunasvg d2d1 dwrite windowscodecs ole32 shell32 comctl32 version uuid)
+    lunasvg d2d1 dwrite dwmapi windowscodecs ole32 shell32 comctl32 version uuid)
 
 add_executable(JmarkRimix WIN32
     src/main.cpp
     src/app.rc
+    src/app/Persist.cpp
     src/host/JmarkHost.cpp
     src/md/Buffer.cpp
     src/md/Parser.cpp
     src/md/Highlight.cpp
     src/md/MathRender.cpp
+    src/md/Mermaid.cpp
     src/md/Table.cpp
     src/md/Layout.cpp
     src/ui/AppState.cpp
@@ -64,10 +66,14 @@ add_executable(JmarkRimix WIN32
 add_custom_command(TARGET JmarkRimix POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/jmark-title.png"
-            "$<TARGET_FILE_DIR:JmarkRimix>/jmark-title.png")
+            "$<TARGET_FILE_DIR:JmarkRimix>/jmark-title.png"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/JmarkSample.md"
+            "$<TARGET_FILE_DIR:JmarkRimix>/JmarkSample.md")
 
 target_include_directories(JmarkRimix PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/app"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")

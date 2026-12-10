@@ -5,6 +5,7 @@
 #include <chrono>
 #include <fstream>
 #include <iterator>
+#include <regex>
 
 #include "Core.h"
 
@@ -183,49 +184,94 @@ bool AppState::ParseBudget(size_t maxLines, double maxMs) {
     return changed;
 }
 
+void AppState::RefreshFindMatches() {
+    findMatches.clear();
+    findMatchCount = 0;
+    findHit = 0;
+    findPos = static_cast<size_t>(-1);
+    if (findText.empty()) return;
+
+    const std::string text = buffer.Slice(0, buffer.Size());
+    if (findRegex) {
+        try {
+            std::regex re(wui::WideToUtf8(findText), std::regex::ECMAScript | std::regex::icase);
+            for (std::sregex_iterator it(text.begin(), text.end(), re), end; it != end; ++it) {
+                const auto m = *it;
+                findMatches.emplace_back(static_cast<size_t>(m.position()),
+                                         static_cast<size_t>(m.length()));
+            }
+        } catch (const std::regex_error&) {
+            return;
+        }
+    } else {
+        const std::string needle = wui::WideToUtf8(findText);
+        size_t pos = 0;
+        while ((pos = text.find(needle, pos)) != std::string::npos) {
+            findMatches.emplace_back(pos, needle.size());
+            pos += needle.empty() ? 1 : needle.size();
+        }
+    }
+    findMatchCount = findMatches.size();
+}
+
 bool AppState::FindNext(bool forward) {
-    const std::string needle = wui::WideToUtf8(findText);
-    if (needle.empty()) return false;
+    if (findText.empty()) return false;
+    if (findMatches.empty()) RefreshFindMatches();
+    if (findMatches.empty()) return false;
 
     if (forward) {
-        const size_t from = findPos == static_cast<size_t>(-1) ? 0 :
-            std::min(buffer.Size(), findPos + needle.size());
-        size_t hit = buffer.Find(from, needle);
-        if (hit == std::string::npos && from != 0) {
-            hit = buffer.Find(0, needle);
-            findHit = 0;
-        }
-        if (hit == std::string::npos) return false;
-        findPos = hit;
-        ++findHit;
+        const size_t current = findHit == 0 ? static_cast<size_t>(-1) : findHit - 1;
+        const size_t next = current == static_cast<size_t>(-1)
+            ? 0 : (current + 1) % findMatches.size();
+        findHit = next + 1;
     } else {
-        size_t previous = static_cast<size_t>(-1);
-        size_t pos = 0;
-        size_t index = 0;
-        while ((pos = buffer.Find(pos, needle)) != std::string::npos) {
-            if (findPos != static_cast<size_t>(-1) && pos >= findPos) break;
-            previous = pos;
-            ++index;
-            pos += needle.size();
-        }
-        if (previous == static_cast<size_t>(-1)) {
-            pos = 0;
-            while ((pos = buffer.Find(pos, needle)) != std::string::npos) {
-                previous = pos;
-                ++index;
-                pos += needle.size();
-            }
-        }
-        if (previous == static_cast<size_t>(-1)) return false;
-        findPos = previous;
-        findHit = index;
+        const size_t current = findHit == 0 ? 0 : findHit - 1;
+        const size_t prev = current == 0 ? findMatches.size() - 1 : current - 1;
+        findHit = prev + 1;
     }
-
+    const auto& match = findMatches[findHit - 1];
+    findPos = match.first;
     caret = findPos;
-    selAnchor = findPos + needle.size();
+    selAnchor = findPos + match.second;
     const size_t line = buffer.LineOf(findPos);
     sourceScroll = std::max(0.0f, static_cast<float>(line) * kLineHeight - kLineHeight * 2.0f);
     return true;
+}
+
+size_t AppState::ReplaceCurrent(const std::wstring& with) {
+    if (findMatches.empty() || findHit == 0 || findHit > findMatches.size()) return 0;
+    const auto match = findMatches[findHit - 1];
+    EditAt(match.first, match.second, wui::WideToUtf8(with));
+    RefreshFindMatches();
+    if (!findMatches.empty()) {
+        findHit = std::min(findHit, findMatches.size());
+        findPos = findMatches[findHit - 1].first;
+        caret = findPos;
+        selAnchor = findPos + findMatches[findHit - 1].second;
+    }
+    return 1;
+}
+
+size_t AppState::ReplaceAll(const std::wstring& with) {
+    if (findMatches.empty()) return 0;
+    const std::string replacement = wui::WideToUtf8(with);
+    const size_t count = findMatches.size();
+    size_t shift = 0;
+    for (const auto& match : findMatches) {
+        EditAt(match.first + shift, match.second, replacement);
+        shift += replacement.size() - match.second;
+    }
+    RefreshFindMatches();
+    return count;
+}
+
+void AppState::ToggleMark() {
+    if (findHit == 0 || findHit > findMatches.size()) return;
+    const auto match = findMatches[findHit - 1];
+    auto it = std::find_if(findMarks.begin(), findMarks.end(),
+        [&](const auto& m) { return m.first == match.first; });
+    if (it != findMarks.end()) findMarks.erase(it);
+    else findMarks.push_back(match);
 }
 
 void AppState::MarkDirty() { dirty = true; }

@@ -179,6 +179,9 @@ private:
     float TextLeft() const;
     float TextWidth() const;
     size_t CaretFromPoint(const wui::Point& p) const;
+    size_t TableSourceLine(const Hot& cell) const;
+    size_t TableCellCaret(const Hot& cell, const wui::Point& p) const;
+    void AddTableEditRows(const Block& block, float fallbackY, float fallbackHeight);
     void SyncCaretView();
 
     std::shared_ptr<AppState> state_;
@@ -233,10 +236,90 @@ public:
     bool Composing() const override { return !composition_.empty(); }
 
 private:
+    enum class Field { None, Find, Replace };
+    enum class Button { None, TabFind, TabReplace, TabMark, Regex, Prev, Next,
+                        ReplaceOne, ReplaceAll, AddMark, RemoveMark, Close };
+
     void SearchNext(bool forward);
+    void CommitSearch();
+    Button Hit(const wui::Point& p) const;
+    wui::Rect FieldRect(Field field) const;
+    std::wstring& ActiveText();
 
     std::shared_ptr<AppState> state_;
     std::wstring composition_;
+    Field activeField_ = Field::Find;
+};
+
+// ---------------------------------------------------------------------------
+// Modal confirm dialog, hosted on the Werfs overlay layer. Used instead of a
+// native MessageBox so the two prompts match the editor's own visual language.
+// ---------------------------------------------------------------------------
+class ConfirmDialog final : public wui::OverlayLayer {
+public:
+    using Result = std::function<void(int)>; // 0 = yes / 1 = no / 2 = cancel
+
+    ConfirmDialog(const std::wstring& title, const std::wstring& message,
+                  const std::vector<std::wstring>& buttons, Result onResult);
+
+    wui::Rect Bounds() const override { return bounds_; }
+    void SetBounds(const wui::Rect& bounds) { bounds_ = bounds; }
+    void Paint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) override;
+    bool OnPointerDown(const wui::Point& p) override;
+    void OnPointerUp(const wui::Point& p) override;
+    void OnPointerMove(const wui::Point& p) override;
+    bool OnKeyDown(int vk, int modifiers) override;
+    bool Active() const override { return active_; }
+    bool LightDismiss() const override { return false; }
+
+    void Dismiss(int result);
+
+private:
+    wui::Rect ButtonAt(size_t index) const;
+    int Hit(const wui::Point& p) const;
+
+    std::wstring title_;
+    std::wstring message_;
+    std::vector<std::wstring> buttons_;
+    Result onResult_;
+    wui::Rect bounds_{};
+    bool active_ = true;
+    int pressed_ = -1;
+    int hovered_ = -1;
+};
+
+// ---------------------------------------------------------------------------
+// Welcome page: centred Jmark landing view shown when no document is open.
+// ---------------------------------------------------------------------------
+struct WelcomeRecent {
+    std::wstring name;
+    std::wstring path;
+};
+
+class WelcomeWidget final : public wui::Widget {
+public:
+    explicit WelcomeWidget(std::shared_ptr<AppState> state);
+
+    void OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) override;
+    void OnPointerDown(const wui::Point& p) override;
+    void OnPointerMove(const wui::Point& p) override;
+    void OnPointerUp(const wui::Point& p) override;
+
+    void SetRecent(std::vector<WelcomeRecent> recent);
+    std::function<void()> OnNew;
+    std::function<void()> OnOpen;
+    std::function<void()> OnDemo;
+    std::function<void(const std::wstring&)> OnRecent;
+
+private:
+    struct Hit { int kind = 0; size_t index = 0; };
+    Hit HitAt(const wui::Point& p) const;
+    std::shared_ptr<AppState> state_;
+    std::vector<WelcomeRecent> recent_;
+    std::vector<wui::Rect> buttonRects_;
+    std::vector<wui::Rect> recentRects_;
+    int hover_ = -1;
+    int pressed_ = -1;
 };
 
 // ---------------------------------------------------------------------------
@@ -247,7 +330,8 @@ public:
     RootWidget(std::shared_ptr<AppState> state, std::shared_ptr<TitleBarWidget> title,
                std::shared_ptr<ToolBarWidget> tools, std::shared_ptr<SourceEditorWidget> source,
                std::shared_ptr<PreviewWidget> preview, std::shared_ptr<SplitterWidget> splitter,
-               std::shared_ptr<StatusBarWidget> status, std::shared_ptr<FindBarWidget> find);
+               std::shared_ptr<StatusBarWidget> status, std::shared_ptr<FindBarWidget> find,
+               std::shared_ptr<WelcomeWidget> welcome);
 
     void OnPaint(wui::PaintCtx&, const wui::ThemePalette&) override {}
     wui::Size Measure(const wui::Size& available) override;
@@ -263,6 +347,7 @@ private:
     std::shared_ptr<SplitterWidget> splitter_;
     std::shared_ptr<StatusBarWidget> status_;
     std::shared_ptr<FindBarWidget> find_;
+    std::shared_ptr<WelcomeWidget> welcome_;
     wui::Size available_{};
 };
 

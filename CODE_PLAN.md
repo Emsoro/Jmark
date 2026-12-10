@@ -23,7 +23,7 @@
 |---|---|---|---|
 | N1 | 基于 Werfs 框架 | `wui::Widget` 树 + `PaintCtx` + D2D/DWrite + `Texture`/Overlay，复用 `framework/src` 全部内核 | ✅ 设计 |
 | N2 | 第一步自绘标题栏（同第一版） | 自研 `JmarkHost`：无边框 `WS_POPUP` + `WM_NCCALCSIZE`/`WM_NCHITTEST` + 原生 Aero Snap；`TitleBarWidget` 自绘品牌/文件菜单/窗口按钮 | ✅ 设计 |
-| N3 | 不做 ECharts | 完全不引入；Mermaid/图表不在首版范围 | ✅ 确认 |
+| N3 | 不做 ECharts | 完全不引入；Mermaid 流程图以原生 `PaintCtx` 轻量子集渲染（graph LR/TB），样式按 diagram-design-main 语义色 + 主题 Token，不引入 JS 栈 | ✅ 实现 |
 | N4 | 公式 | `MathRenderer`：LaTeX 子集 → Unicode/DirectWrite 排版（行内 `$…$` / 块 `$$…$$`） | ✅ 设计 |
 | N5 | 表格 + 增删行/列辅助组件 | `TableModel` + 表格悬浮工具条（行上/下插、列左/右插、删行、删列、对齐） | ✅ 设计 |
 | N6 | 嵌套标题 / 无序列表 / 标题 | 块解析器 `BlockKind::{Heading,Bullet,Ordered,Task,Quote,Callout}` + `depth` 缩进 | ✅ 设计 |
@@ -162,7 +162,7 @@
 
 | 项 | 原因 |
 |---|---|
-| ECharts / Mermaid 图表 | 需求明确不需要 |
+| ECharts / 完整 Mermaid 语法 | 不引入 JS 栈；流程图仅覆盖常用 `graph/flowchart` + 节点/边子集 |
 | 完整 CommonMark / GFM 合规 | 首版覆盖常用语法；不做 HTML 清洗/脚注定义等长尾 |
 | 多标签 / 工作区 / Git | 后续迭代 |
 | 完整 LaTeX/KaTeX、tree-sitter 全语法 | 依赖过重，违背首屏目标 |
