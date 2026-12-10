@@ -141,7 +141,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                     L"Ctrl+Z/Y 撤销/重做  Ctrl+A/C/V/X 全选/复制/粘贴/剪切\n"
                     L"Ctrl+F 查找  F3/Shift+F3 下一个/上一个\n"
                     L"主题循环：护眼 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 暗色\n"
-                    L"工具栏可切换模式与主题；表格悬浮工具条可增删行列。",
+                    L"标题栏「即时渲染 / 分栏」可切换模式；文件/编辑/视图菜单包含全部命令。",
                     L"JmarkRimix 快捷键", MB_OK | MB_ICONINFORMATION);
                 break;
             case Command::RowAbove: case Command::RowBelow: case Command::RowDelete:
@@ -168,6 +168,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         else if (which == 0) host->ToggleMaximize();
         else host->CloseWindow();
     });
+    title->SetModeButtonHandler([&](int which) {
+        const Command cmd = which == 0
+            ? (state->mode == Mode::Preview ? Command::ModeSource : Command::ModePreview)
+            : (state->mode == Mode::Split ? Command::ModeSource : Command::ModeSplit);
+        run(cmd);
+    });
 
     auto menuItem = [&](const wchar_t* text, const wchar_t* hint, Command cmd) {
         wui::PopupMenuItem item;
@@ -183,6 +189,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return item;
     };
 
+    std::function<void()> openFind;
     auto showMenu = [&](int id, wui::Point anchor) {
         std::vector<wui::PopupMenuItem> items;
         switch (id) {
@@ -202,8 +209,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 wui::PopupMenuItem redoItem;
                 redoItem.text = L"重做"; redoItem.hint = L"Ctrl+Y";
                 redoItem.command = command([state]() { state->Redo(); });
-                items = {undoItem, redoItem, separator(),
-                         menuItem(L"源码模式", nullptr, Command::ModeSource)};
+                wui::PopupMenuItem findItem;
+                findItem.text = L"查找"; findItem.hint = L"Ctrl+F";
+                findItem.command = command(openFind);
+                items = {undoItem, redoItem, separator(), findItem, separator(),
+                         menuItem(L"在上方插入行", nullptr, Command::RowAbove),
+                         menuItem(L"在下方插入行", nullptr, Command::RowBelow),
+                         menuItem(L"删除当前行", nullptr, Command::RowDelete),
+                         separator(),
+                         menuItem(L"在左侧插入列", nullptr, Command::ColLeft),
+                         menuItem(L"在右侧插入列", nullptr, Command::ColRight),
+                         menuItem(L"删除当前列", nullptr, Command::ColDelete)};
                 break;
             }
             case 2: { // 视图
@@ -211,7 +227,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                     ThemeName(state->theme) + L"  (点击切换)";
                 items = {menuItem(L"源码模式", nullptr, Command::ModeSource),
                          menuItem(L"分栏模式", nullptr, Command::ModeSplit),
-                         menuItem(L"预览模式", nullptr, Command::ModePreview),
+                         menuItem(L"即时渲染", nullptr, Command::ModePreview),
                          separator(),
                          menuItem(themeLabel.c_str(), nullptr, Command::Theme)};
                 break;
@@ -252,7 +268,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (!text.empty()) state->EditAt(state->caret, 0, wui::WideToUtf8(text));
         }
     };
-    auto openFind = [&]() {
+    openFind = [&]() {
         state->findOpen = true;
         state->findPos = static_cast<size_t>(-1);
         state->findHit = 0;

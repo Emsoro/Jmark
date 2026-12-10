@@ -33,6 +33,8 @@ public:
     std::string Slice(size_t off, size_t len) const;
     std::string Line(size_t line) const;      // excludes the trailing '\n'
     char At(size_t off) const;
+    size_t PrevCodePoint(size_t off) const;
+    size_t NextCodePoint(size_t off) const;
 
     // Case-insensitive (ASCII) search across chunk boundaries. Returns npos when
     // no match exists at or after `from`; never materialises the whole buffer.

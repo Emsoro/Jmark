@@ -71,6 +71,22 @@ char TextBuffer::At(size_t off) const {
     return rel < chunks_[ci].bytes.size() ? chunks_[ci].bytes[rel] : '\n';
 }
 
+size_t TextBuffer::PrevCodePoint(size_t off) const {
+    off = std::min(off, size_);
+    if (off == 0) return 0;
+    --off;
+    while (off > 0 && (static_cast<unsigned char>(At(off)) & 0xC0) == 0x80) --off;
+    return off;
+}
+
+size_t TextBuffer::NextCodePoint(size_t off) const {
+    off = std::min(off, size_);
+    if (off >= size_) return size_;
+    ++off;
+    while (off < size_ && (static_cast<unsigned char>(At(off)) & 0xC0) == 0x80) ++off;
+    return off;
+}
+
 std::string TextBuffer::Slice(size_t off, size_t len) const {
     if (off >= size_ || len == 0 || chunks_.empty()) return {};
     len = std::min(len, size_ - off);

@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Core.h"
@@ -35,6 +36,7 @@ public:
     std::function<void()> OnWindowButton;          // -1 min, 0 max, 1 close (via tag)
 
     void SetWindowButtonHandler(std::function<void(int)> h) { onWindowButton_ = std::move(h); }
+    void SetModeButtonHandler(std::function<void(int)> h) { onModeButton_ = std::move(h); }
 
 private:
     int Hit(float x, float y) const;
@@ -42,6 +44,7 @@ private:
     int hover_ = 0;
     int pressed_ = 0;
     std::function<void(int)> onWindowButton_;
+    std::function<void(int)> onModeButton_;
     std::shared_ptr<const wui::Bitmap> icon_;
     mutable bool iconTried_ = false;
 };
@@ -97,12 +100,17 @@ private:
     float LineY(size_t line) const;
     std::pair<size_t, float> CharAt(size_t line, float x, const wui::ThemePalette& palette) const;
     float CaretX(size_t offset, const wui::ThemePalette& palette) const;
+    float ContentHeight() const;
+    void ApplyScroll(float value);
     void MoveCaretTo(size_t offset, bool extend);
     void SelectAll();
     void InsertText(const std::string& utf8);
 
     std::shared_ptr<AppState> state_;
     bool selecting_ = false;
+    bool scrolling_ = false;
+    float dragStartY_ = 0.0f;
+    float dragStartScroll_ = 0.0f;
     std::wstring composition_;
 };
 
@@ -120,7 +128,13 @@ public:
     void OnPointerMove(const wui::Point& p) override;
     bool OnPointerWheel(float deltaLines) override;
     bool OnKeyDown(int vk, int modifiers) override;
+    bool OnChar(wchar_t ch) override;
     bool Focusable() const override { return true; }
+    wui::CompositionCaret ImeCaret() const override;
+    void SetComposition(const std::wstring& text) override;
+    void CommitComposition(const std::wstring& text) override;
+    void CancelComposition() override;
+    bool Composing() const override { return !composition_.empty(); }
 
 private:
     struct LayoutCache {
@@ -142,17 +156,40 @@ private:
         size_t cols = 0;
         size_t rows = 0;
     };
+    struct EditRow {
+        size_t block = static_cast<size_t>(-1);
+        size_t line = 0;
+        float top = 0.0f;
+        float height = 0.0f;
+    };
 
     float PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
                      const Block& block, float y, float width);
     Hot HitHelper(float x, float y) const;
     Hot TableCellAt(float x, float y) const;
+    float ContentHeight() const;
+    void ApplyScroll(float value);
+    std::shared_ptr<const wui::Bitmap> LoadPreviewImage(const std::string& src);
+    float PaintImage(wui::PaintCtx& ctx, const std::string& markup,
+                     float y, float width);
+    float TextLeft() const;
+    float TextWidth() const;
+    size_t CaretFromPoint(const wui::Point& p) const;
+    void SyncCaretView();
 
     std::shared_ptr<AppState> state_;
+    std::unordered_map<std::string, std::shared_ptr<const wui::Bitmap>> imageCache_;
     std::vector<LayoutCache> cache_;
     std::vector<Hot> hots_;
     Hot hover_{};
     TableGeom table_{};
+    bool scrolling_ = false;
+    float dragStartY_ = 0.0f;
+    float dragStartScroll_ = 0.0f;
+    std::vector<EditRow> editRows_;
+    std::wstring composition_;
+    float caretX_ = 0.0f;
+    float caretY_ = 0.0f;
 };
 
 class SplitterWidget final : public wui::Widget {

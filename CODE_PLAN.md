@@ -126,7 +126,7 @@
 | 7.4 | 块/内联模型 + 行扫描解析器（标题/列表/引用/代码/表格/公式/hr） | `src/md/Model.h` / `src/md/Parser.h/.cpp` | ✅ |
 | 7.5 | 词法高亮 + 公式子集绘制 + 表格模型 | `src/md/Highlight.h/.cpp` / `src/md/Math.h/.cpp` / `src/md/Table.h/.cpp` | ✅ |
 | 7.6 | 行高 Fenwick + 视窗纯函数 + 块布局/绘制 | `src/md/Layout.h/.cpp` | ✅ |
-| 7.7 | 自绘控件：标题栏 / 工具栏 / 源码编辑 / 预览 / 分栏条 / 状态栏 | `src/ui/Widgets.h/.cpp` | ✅ |
+| 7.7 | 自绘控件：标题栏（菜单/即时渲染/分栏切换/窗口按钮）/ 源码编辑 / 预览（即时渲染可直接编辑、内容栏约 A4 居中）/ 分栏条 / 状态栏 | `src/ui/Widgets.h/.cpp` | ✅ |
 | 7.8 | 应用装配：文件打开/保存、模式切换、主题、菜单命令、表格工具条、示例文档 | `src/main.cpp` | ✅ |
 | 7.9 | 内置示例文档 + 性能计时（首屏耗时写状态栏） | `src/md/Demo.h` | ✅ |
 | 7.10 | 文档与构建脚本 | `README.md` / `CODE_PLAN.md` | ✅ |
