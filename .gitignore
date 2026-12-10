@@ -54,6 +54,7 @@ desktop.ini
 
 # 文章草稿与配图（仅留本地，不入库）
 /docs/
+/assets/
 
 # 编辑器
 .vscode/

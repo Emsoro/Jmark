@@ -1039,9 +1039,21 @@ void SourceEditorWidget::ApplyScroll(float value) {
     const float max = std::max(0.0f, ContentHeight() - Bounds().h);
     state_->sourceScroll = std::clamp(value, 0.0f, max);
     if (state_->mode == Mode::Split && state_->scrollSync) {
-        const float previewMax = std::max(0.0f, state_->rows.Total() + kPreviewTopPad - Bounds().h);
-        if (max > 0.0f && previewMax > 0.0f) {
-            state_->previewScroll = state_->sourceScroll / max * previewMax;
+        // Anchor the preview by line, not by ratio: a 100 MB document keeps its
+        // preview height growing while it streams in, so a ratio mapping slides
+        // forever instead of landing on the matching spot.
+        EnsureWrapLayout();
+        if (!wrapRows_.empty()) {
+            const size_t row = std::min<size_t>(
+                static_cast<size_t>(state_->sourceScroll / AppState::kLineHeight),
+                wrapRows_.size() - 1);
+            const float within =
+                state_->sourceScroll - static_cast<float>(row) * AppState::kLineHeight;
+            const float target =
+                state_->rows.Prefix(wrapRows_[row].line) + kPreviewTopPad - within;
+            const float previewMax = std::max(0.0f,
+                state_->rows.Total() + kPreviewTopPad - Bounds().h);
+            state_->previewScroll = std::clamp(target, 0.0f, previewMax);
         }
     }
 }

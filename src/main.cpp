@@ -171,7 +171,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     if (tabs.empty()) tabs.push_back(state->Capture());
     activeTab = std::min(settings.activeTab, tabs.size() - 1);
-    if (!settings.tabPaths.empty()) state->Restore(tabs[activeTab]);
+    if (!startup.empty()) {
+        // A path passed on the command line (or dragged onto the exe) must win
+        // over the restored session, otherwise the file silently never opens.
+        const auto same = std::find_if(tabs.begin(), tabs.end(), [&](const DocSnapshot& tab) {
+            return tab.filePath == state->filePath;
+        });
+        if (same != tabs.end()) {
+            activeTab = static_cast<size_t>(same - tabs.begin());
+        } else {
+            tabs.push_back(state->Capture());
+            activeTab = tabs.size() - 1;
+        }
+    }
+    if (!settings.tabPaths.empty() || !startup.empty()) state->Restore(tabs[activeTab]);
 
     auto dialogs = std::unique_ptr<wui::IFileDialogService>(wui::CreateWin32FileDialogService());
     wui::SetFileDialogService(dialogs.get());
