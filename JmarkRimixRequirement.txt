@@ -1,6 +1,0 @@
-这个是第一版 D:\Work\CPlusPlus\Jmark
-这个是C++参考 Shazao-markdown.exe 没有源码
-这个是rust参考velora-0.5.1  rumark-0.2.11   solomd-5.5.4
-现在需要基于"D:\Work\CPlusPlus\Werfs"框架做一个C++原生markdown编辑器新版
-做出codeplan，第一步要跟第一版一样自绘标题栏，不需要echart渲染 其他功能都要例如公式 表格 嵌套标题 无序列表 标题 代码高亮等 还有即时渲染 分栏模式
-要求打开100兆MD首屏渲染500ms以内 编辑流畅表格添加有辅助组件添加删除行列等 具体看参考项目规划。

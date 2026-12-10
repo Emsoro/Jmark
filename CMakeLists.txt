@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark LANGUAGES C CXX)
+project(Jmark VERSION 2.0.0 LANGUAGES C CXX)
+
+# The project version also feeds the executable's VERSIONINFO, so the file
+# properties of Jmark.exe report the same number as the docs.
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/app_version.rc.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/app_version.rc" @ONLY)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +56,7 @@ target_link_libraries(wui_framework PUBLIC
 add_executable(Jmark WIN32
     src/main.cpp
     src/app.rc
+    "${CMAKE_CURRENT_BINARY_DIR}/app_version.rc"
     src/app/Persist.cpp
     src/host/JmarkHost.cpp
     src/md/Buffer.cpp

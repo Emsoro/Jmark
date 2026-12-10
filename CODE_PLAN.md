@@ -1,6 +1,6 @@
 # Jmark 实施计划与技术验证报告
 
-> 版本：0.1.0.0
+> 版本：2.0.0
 > 日期：2026-12-10
 > 仓库：本地工程 `D:\Work\CPlusPlus\Jmark`（参考项目均**不提交**）
 > 技术基线：Windows 10/11 x64 · C++20 · MSVC 19.4x · Werfs 0.14.4.0（WAML + MVVM + Direct2D/DirectWrite）· MIT

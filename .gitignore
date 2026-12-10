@@ -46,6 +46,15 @@ desktop.ini
 /SoloMD.exe
 /Shazao-markdown.exe
 
+# 本地截图与示例文档（仅留本地，不入库）
+/ScreenShot_*.png
+/table.png
+/JmarkSample.md
+/JmarkRimixRequirement.txt
+
+# 文章草稿与配图（仅留本地，不入库）
+/docs/
+
 # 编辑器
 .vscode/
 .idea/
