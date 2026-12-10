@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// JmarkRimix — native Markdown editor on the Werfs framework.
+// Jmark — native Markdown editor on the Werfs framework.
 #include <windows.h>
 #include <shellapi.h>
 #undef DrawText
@@ -122,6 +122,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     const auto started = std::chrono::steady_clock::now();
     auto state = std::make_shared<AppState>();
 
+    std::vector<DocSnapshot> tabs;
+    size_t activeTab = 0;
+    std::shared_ptr<TabBarWidget> tabBar;
+    std::shared_ptr<SidebarWidget> sidebar;
+    std::function<void(size_t)> switchTab;
+    std::function<void()> newTab;
+    std::function<void(const std::wstring&)> openPathInTab;
+    std::function<void(const std::wstring&)> createNewDoc;
+    std::function<void()> saveWorkspaceSettings;
+    std::function<void()> syncTabs;
+
     const PersistSettings settings = LoadSettings();
     state->theme = settings.theme;
     state->mode = settings.mode;
@@ -144,10 +155,47 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         state->showWelcome = true;
     }
 
+    state->sidebarOpen = settings.sidebarOpen;
+    state->sidebarPage = settings.sidebarPage;
+    state->menuExpanded = settings.menuExpanded;
+    auto snapshotFromFile = [](const std::wstring& path) {
+        AppState temp;
+        if (!temp.OpenFile(path)) return DocSnapshot{};
+        return temp.Capture();
+    };
+    if (!settings.tabPaths.empty()) {
+        for (const auto& path : settings.tabPaths) {
+            DocSnapshot snapshot = snapshotFromFile(path);
+            if (!snapshot.filePath.empty()) tabs.push_back(std::move(snapshot));
+        }
+    }
+    if (tabs.empty()) tabs.push_back(state->Capture());
+    activeTab = std::min(settings.activeTab, tabs.size() - 1);
+    if (!settings.tabPaths.empty()) state->Restore(tabs[activeTab]);
+
     auto dialogs = std::unique_ptr<wui::IFileDialogService>(wui::CreateWin32FileDialogService());
     wui::SetFileDialogService(dialogs.get());
 
     auto host = std::make_unique<JmarkHost>();
+    host->SetInitialPlacement(settings.winX, settings.winY, settings.winW, settings.winH,
+                              settings.maximized);
+    saveWorkspaceSettings = [&]() {
+        PersistSettings out;
+        out.theme = state->theme;
+        out.mode = state->mode;
+        out.splitRatio = state->splitRatio;
+        out.activeTab = activeTab;
+        out.sidebarOpen = state->sidebarOpen;
+        out.sidebarPage = state->sidebarPage;
+        out.menuExpanded = state->menuExpanded;
+        for (const auto& tab : tabs) {
+            if (!tab.filePath.empty()) out.tabPaths.push_back(tab.filePath);
+        }
+        if (host->Window()) {
+            host->GetWindowFrame(out.winX, out.winY, out.winW, out.winH, out.maximized);
+        }
+        SaveSettings(out);
+    };
     std::shared_ptr<SourceEditorWidget> source;
     std::vector<wui::RefPtr> commands;
     auto command = [&](std::function<void()> fn) -> wui::RefPtr {
@@ -162,10 +210,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         req.filters = {{L"Markdown 文件", L"*.md;*.markdown;*.txt"}, {L"所有文件", L"*.*"}};
         const auto result = dialogs->ShowOpen(req);
         if (result.accepted && !result.paths.empty()) {
-            if (state->OpenFile(result.paths.front())) {
-                PushRecent(recent, state->filePath, state->fileName);
-                state->OnCommand(Command::ModeSplit);
-            }
+            if (openPathInTab) openPathInTab(result.paths.front());
         }
     };
     auto saveFile = [&](bool as) {
@@ -186,18 +231,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             SaveRecent(recent);
             ClearDraft();
         }
+        if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+        if (syncTabs) syncTabs();
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
     };
 
     auto run = [&](Command cmd) {
         switch (cmd) {
             case Command::New:
-                state->filePath.clear();
-                state->fileName = L"未命名.md";
-                state->SetText("");
-                state->showWelcome = false;
-                state->dirty = false;
-                ClearDraft();
-                state->OnCommand(Command::ModeSplit);
+                if (newTab) newTab();
+                else {
+                    state->filePath.clear();
+                    state->fileName = L"未命名.md";
+                    state->SetText("");
+                    state->showWelcome = false;
+                    state->dirty = false;
+                    ClearDraft();
+                    state->OnCommand(Command::ModeSplit);
+                }
                 break;
             case Command::Open: openFile(); break;
             case Command::Save: saveFile(false); break;
@@ -209,21 +260,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 state->mode = static_cast<Mode>(static_cast<int>(cmd) -
                     static_cast<int>(Command::ModeSource));
                 state->showWelcome = false;
-                SaveSettings({state->theme, state->mode, state->splitRatio});
+                if (saveWorkspaceSettings) saveWorkspaceSettings();
                 break;
             case Command::Theme:
                 state->theme = CycleTheme(state->theme);
-                SaveSettings({state->theme, state->mode, state->splitRatio});
+                if (saveWorkspaceSettings) saveWorkspaceSettings();
                 break;
             case Command::Help:
                 MessageBoxW(host->Window(),
                     L"Ctrl+N 新建  Ctrl+O 打开  Ctrl+S 保存  Ctrl+Shift+S 另存为\n"
                     L"Ctrl+Z/Y 撤销/重做  Ctrl+A/C/V/X 全选/复制/粘贴/剪切\n"
                     L"Ctrl+F 查找  F3/Shift+F3 下一个/上一个\n"
-                    L"主题循环：宣纸 / 护眼 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 暗色\n"
-                    L"标题栏「即时 / 分屏」可切换模式；文件/编辑/视图菜单包含全部命令；"
+                    L"主题循环：宣纸 / 薄荷 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 曜石\n"
+                    L"编辑内容会自动保存到原文件；未命名文档保存在本地草稿中。\n"
+                    L"标题栏分屏图标可切换到分屏模式；文件/编辑/视图菜单包含全部命令；"
                     L"支持拖拽 md 文件到窗口打开。",
-                    L"JmarkRimix 快捷键", MB_OK | MB_ICONINFORMATION);
+                    L"Jmark 快捷键", MB_OK | MB_ICONINFORMATION);
                 break;
             case Command::RowAbove: case Command::RowBelow: case Command::RowDelete:
             case Command::ColLeft: case Command::ColRight: case Command::ColDelete:
@@ -244,10 +296,184 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     auto preview = std::make_shared<PreviewWidget>(state);
     auto splitter = std::make_shared<SplitterWidget>(state);
     auto status = std::make_shared<StatusBarWidget>(state);
+    status->OnMenuToggle = [&]() {
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+    };
     auto findBar = std::make_shared<FindBarWidget>(state);
     auto welcome = std::make_shared<WelcomeWidget>(state);
+    tabBar = std::make_shared<TabBarWidget>(state);
+    sidebar = std::make_shared<SidebarWidget>(state);
     auto root = std::make_shared<RootWidget>(state, title, tools, source, preview, splitter,
-                                             status, findBar, welcome);
+                                             status, findBar, welcome, tabBar, sidebar);
+
+    auto setSidebarRootFromState = [&]() {
+        std::wstring dir;
+        if (!state->filePath.empty()) {
+            dir = std::filesystem::path(state->filePath).parent_path().wstring();
+        } else {
+            std::error_code ec;
+            dir = std::filesystem::current_path(ec).wstring();
+            if (ec) dir.clear();
+        }
+        sidebar->SetRoot(dir);
+    };
+
+    syncTabs = [&]() {
+        std::vector<TabBarWidget::Tab> list;
+        for (const auto& tab : tabs) {
+            list.push_back({tab.fileName.empty() ? L"未命名.md" : tab.fileName, tab.dirty});
+        }
+        tabBar->SetTabs(std::move(list), activeTab);
+    };
+
+    unsigned long long savedRevision = state->doc.revision;
+    unsigned long long seenRevision = state->doc.revision;
+    auto lastEdit = std::chrono::steady_clock::now();
+
+    auto writeSnapshot = [](const DocSnapshot& tab) -> bool {
+        if (tab.filePath.empty()) return false;
+        std::ofstream out(tab.filePath, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(tab.text.data(), static_cast<std::streamsize>(tab.text.size()));
+        out.close();
+        return static_cast<bool>(out);
+    };
+
+    auto saveDraftNow = [&]() {
+        if (state->showWelcome || state->buffer.Size() == 0) return;
+        DraftState snapshot;
+        snapshot.path = state->filePath;
+        snapshot.name = state->fileName;
+        snapshot.content = state->buffer.Slice(0, state->buffer.Size());
+        snapshot.dirty = state->dirty;
+        SaveDraft(snapshot);
+        savedRevision = state->doc.revision;
+    };
+
+    // Auto mode: file-backed tabs are written to disk after a short idle delay.
+    // Untitled tabs keep only the local draft; no dialog interrupts editing or exit.
+    auto autoSaveNow = [&]() {
+        if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+        bool changed = false;
+        for (auto& tab : tabs) {
+            if (!tab.dirty || tab.filePath.empty()) continue;
+            if (!writeSnapshot(tab)) continue;
+            tab.dirty = false;
+            changed = true;
+        }
+        if (activeTab < tabs.size()) state->dirty = tabs[activeTab].dirty;
+        if (changed) syncTabs();
+        if (state->dirty && !state->showWelcome && state->buffer.Size() != 0) {
+            saveDraftNow();
+        } else if (!state->dirty && !state->showWelcome) {
+            ClearDraft();
+        }
+        savedRevision = state->doc.revision;
+    };
+
+    switchTab = [&](size_t index) {
+        if (tabs.empty()) return;
+        index = std::min(index, tabs.size() - 1);
+        if (index == activeTab) return;
+        if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+        activeTab = index;
+        state->Restore(tabs[activeTab]);
+        state->ParseBudget(2000, 4.0);
+        setSidebarRootFromState();
+        syncTabs();
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+
+    newTab = [&]() {
+        if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+        // A new document is a real file in the current document's directory, so
+        // it shows up in the directory panel immediately.
+        std::wstring dir;
+        if (!state->filePath.empty()) {
+            dir = std::filesystem::path(state->filePath).parent_path().wstring();
+        } else {
+            std::error_code ec;
+            dir = std::filesystem::current_path(ec).wstring();
+            if (ec) dir.clear();
+        }
+        createNewDoc(dir);
+    };
+
+    auto closeTab = [&](size_t index) {
+        if (tabs.empty()) return;
+        index = std::min(index, tabs.size() - 1);
+        if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+        tabs.erase(tabs.begin() + static_cast<std::ptrdiff_t>(index));
+        if (tabs.empty()) {
+            DocSnapshot fresh;
+            fresh.fileName = L"未命名.md";
+            fresh.mode = Mode::Split;
+            tabs.push_back(fresh);
+        }
+        activeTab = std::min(index, tabs.size() - 1);
+        state->Restore(tabs[activeTab]);
+        state->ParseBudget(2000, 4.0);
+        setSidebarRootFromState();
+        syncTabs();
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+
+    auto finishTabChange = [&]() {
+        state->ParseBudget(2000, 4.0);
+        setSidebarRootFromState();
+        syncTabs();
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+    auto closeOthers = [&](size_t keep) {
+        if (keep >= tabs.size() || tabs.size() <= 1) return;
+        if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+        const DocSnapshot kept = tabs[keep];
+        tabs.assign(1, kept);
+        activeTab = 0;
+        state->Restore(kept);
+        finishTabChange();
+    };
+    auto closeRight = [&](size_t index) {
+        if (index + 1 >= tabs.size()) return;
+        if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+        tabs.resize(index + 1);
+        if (activeTab > index) {
+            activeTab = index;
+            state->Restore(tabs[index]);
+        }
+        finishTabChange();
+    };
+
+    openPathInTab = [&](const std::wstring& path) {
+        if (path.empty()) return;
+        for (size_t i = 0; i < tabs.size(); ++i) {
+            if (tabs[i].filePath == path) { switchTab(i); return; }
+        }
+        AppState temp;
+        if (!temp.OpenFile(path)) return;
+        DocSnapshot snapshot = temp.Capture();
+        if (tabs.size() == 1 && tabs[0].filePath.empty() && tabs[0].text.empty() &&
+            !tabs[0].dirty) {
+            tabs[0] = snapshot;
+            activeTab = 0;
+        } else {
+            if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+            tabs.push_back(snapshot);
+            activeTab = tabs.size() - 1;
+        }
+        state->Restore(snapshot);
+        state->ParseBudget(2000, 4.0);
+        PushRecent(recent, state->filePath, state->fileName);
+        SaveRecent(recent);
+        state->mode = Mode::Split;
+        setSidebarRootFromState();
+        syncTabs();
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
 
     auto openDemo = [&]() {
         const std::wstring sample = FindSample();
@@ -255,7 +481,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         state->fileName = L"Jmark 使用示例.md";
         state->SetText(sample.empty() ? DemoMarkdown() : ReadSample(sample));
         state->showWelcome = false;
-        state->OnCommand(Command::ModeSplit);
+        state->mode = Mode::Split;
+        if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+        setSidebarRootFromState();
+        syncTabs();
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
     };
     auto toWelcomeRecent = [](const std::vector<RecentEntry>& entries) {
         std::vector<WelcomeRecent> out;
@@ -267,11 +497,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     welcome->OnOpen = [run]() { run(Command::Open); };
     welcome->OnDemo = [&]() { openDemo(); };
     welcome->OnRecent = [&](const std::wstring& path) {
-        if (state->OpenFile(path)) {
-            PushRecent(recent, state->filePath, state->fileName);
-            welcome->SetRecent(toWelcomeRecent(recent));
-            state->OnCommand(Command::ModeSplit);
-        }
+        openPathInTab(path);
+        welcome->SetRecent(toWelcomeRecent(recent));
     };
 
     title->SetWindowButtonHandler([&](int which) {
@@ -279,11 +506,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         else if (which == 0) host->ToggleMaximize();
         else host->CloseWindow();
     });
-    title->SetModeButtonHandler([&](int which) {
-        const Command cmd = which == 0
-            ? (state->mode == Mode::Preview ? Command::ModeSource : Command::ModePreview)
-            : (state->mode == Mode::Split ? Command::ModeSource : Command::ModeSplit);
-        run(cmd);
+    title->SetModeButtonHandler([&]() {
+        // Cycle 分屏 → 源码 → 即时 so the button always has a visible effect.
+        switch (state->mode) {
+            case Mode::Split: state->mode = Mode::Source; break;
+            case Mode::Source: state->mode = Mode::Preview; break;
+            default: state->mode = Mode::Split; break;
+        }
+        state->showWelcome = false;
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
     });
 
     auto menuItem = [&](const wchar_t* text, const wchar_t* hint, Command cmd) {
@@ -361,6 +593,133 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     };
     title->OnMenu = showMenu;
     tools->OnMenu = showMenu;
+    status->OnMenu = showMenu;
+
+    auto toggleSidebar = [&]() {
+        state->sidebarOpen = !state->sidebarOpen;
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+    tabBar->OnSidebarToggle = toggleSidebar;
+    sidebar->OnSidebarToggle = toggleSidebar;
+    tabBar->OnTabSelected = switchTab;
+    tabBar->OnTabClosed = closeTab;
+    tabBar->OnNewTab = [&]() { if (newTab) newTab(); };
+    tabBar->OnTabContextMenu = [&](int index, wui::Point anchor) {
+        std::vector<wui::PopupMenuItem> items;
+        auto add = [&](const wchar_t* text, std::function<void()> fn) {
+            wui::PopupMenuItem item;
+            item.text = text;
+            item.command = command(std::move(fn));
+            items.push_back(item);
+        };
+        add(L"关闭其他", [&, index]() { closeOthers(static_cast<size_t>(index)); });
+        add(L"关闭右侧", [&, index]() { closeRight(static_cast<size_t>(index)); });
+        host->ShowMenu(std::move(items), anchor);
+    };
+
+    createNewDoc = [&](const std::wstring& dir) {
+        if (dir.empty()) return;
+        namespace fs = std::filesystem;
+        std::wstring name = L"新文档.md";
+        int suffix = 2;
+        while (fs::exists(fs::path(dir) / name)) {
+            name = L"新文档 " + std::to_wstring(suffix++) + L".md";
+        }
+        const fs::path path = fs::path(dir) / name;
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out.close();
+        // The tree caches its listing; refresh so the new file shows up at once.
+        sidebar->Refresh();
+        openPathInTab(path.wstring());
+    };
+    sidebar->SetRoot(std::filesystem::current_path().wstring());
+    setSidebarRootFromState();
+    syncTabs();
+    sidebar->OnOpenFile = openPathInTab;
+    sidebar->OnNewDoc = createNewDoc;
+    sidebar->OnOutlineJump = [&](size_t line) {
+        state->caret = std::min(line, state->buffer.Size());
+        state->selAnchor = static_cast<size_t>(-1);
+        source->RevealCaret();
+        host->FocusWidget(source.get());
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+    sidebar->OnContextMenuRequest = [&](const std::wstring& path, wui::Point anchor) {
+        namespace fs = std::filesystem;
+        std::vector<wui::PopupMenuItem> items;
+        std::error_code ec;
+        const bool isDir = fs::is_directory(path, ec);
+        wui::PopupMenuItem openItem;
+        openItem.text = L"打开";
+        openItem.command = command([&, path]() { openPathInTab(path); });
+        items.push_back(openItem);
+        if (isDir) {
+            wui::PopupMenuItem newItem;
+            newItem.text = L"在此新建文档";
+            newItem.command = command([&, path]() { createNewDoc(path); });
+            items.push_back(newItem);
+        } else {
+            wui::PopupMenuItem renameItem;
+            renameItem.text = L"重命名…";
+            renameItem.command = command([&, path]() {
+                wui::FileDialogRequest req;
+                req.title = L"重命名文档";
+                req.defaultExtension = L"md";
+                req.suggestedName = fs::path(path).filename().wstring();
+                req.filters = {{L"Markdown 文件", L"*.md"}, {L"所有文件", L"*.*"}};
+                const auto result = dialogs->ShowSave(req);
+                if (!result.accepted || result.paths.empty()) return;
+                const std::wstring to = result.paths.front();
+                if (to == path) return;
+                std::error_code renameEc;
+                fs::rename(path, to, renameEc);
+                if (renameEc) return;
+                for (auto& tab : tabs) {
+                    if (tab.filePath != path) continue;
+                    tab.filePath = to;
+                    tab.fileName = fs::path(to).filename().wstring();
+                }
+                if (state->filePath == path) {
+                    state->filePath = to;
+                    state->fileName = fs::path(to).filename().wstring();
+                }
+                setSidebarRootFromState();
+                syncTabs();
+                if (saveWorkspaceSettings) saveWorkspaceSettings();
+            });
+            items.push_back(renameItem);
+            wui::PopupMenuItem deleteItem;
+            deleteItem.text = L"删除";
+            deleteItem.command = command([&, path]() {
+                host->ShowConfirm(L"删除文档", L"确定删除这个文件吗？", {L"删除", L"取消"},
+                    [&, path](int result) {
+                        if (result != 0) return;
+                        std::error_code removeEc;
+                        fs::remove(path, removeEc);
+                        if (removeEc) return;
+                        std::vector<DocSnapshot> kept;
+                        for (auto& tab : tabs) if (tab.filePath != path) kept.push_back(tab);
+                        if (kept.empty()) {
+                            DocSnapshot fresh;
+                            fresh.fileName = L"未命名.md";
+                            fresh.mode = Mode::Split;
+                            kept.push_back(fresh);
+                        }
+                        tabs = std::move(kept);
+                        activeTab = std::min(activeTab, tabs.size() - 1);
+                        state->Restore(tabs[activeTab]);
+                        setSidebarRootFromState();
+                        syncTabs();
+                        if (saveWorkspaceSettings) saveWorkspaceSettings();
+                        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+                    });
+            });
+            items.push_back(deleteItem);
+        }
+        host->ShowMenu(std::move(items), anchor);
+    };
 
     auto copySelection = [&](bool cut) {
         const size_t anchor = state->selAnchor == static_cast<size_t>(-1)
@@ -373,12 +732,101 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         if (cut) state->EditAt(a, b - a, "");
     };
+    // Attachments live in an "assets" folder next to the Markdown file, so
+    // documents in the same directory share one attachment folder.
+    auto assetsDirForDoc = [&]() -> std::filesystem::path {
+        std::filesystem::path dir;
+        if (!state->filePath.empty()) {
+            dir = std::filesystem::path(state->filePath).parent_path();
+        } else {
+            std::error_code ec;
+            dir = std::filesystem::current_path(ec);
+            if (ec) return {};
+        }
+        std::error_code ec;
+        const auto assets = dir / L"assets";
+        std::filesystem::create_directories(assets, ec);
+        return assets;
+    };
+    auto insertImageMarkup = [&](const std::wstring& relative) {
+        state->EditAt(state->caret, 0, wui::WideToUtf8(L"![](" + relative + L")"));
+    };
+    auto uniqueName = [](const std::filesystem::path& dir, const std::wstring& stem,
+                         const std::wstring& ext) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::wstring name = stem + ext;
+        int suffix = 2;
+        while (fs::exists(dir / name, ec)) {
+            name = stem + L" " + std::to_wstring(suffix++) + ext;
+        }
+        return name;
+    };
     auto pasteText = [&]() {
+        // A screenshot on the clipboard becomes an attachment rather than text.
+        if (ClipboardHasImage()) {
+            const auto assets = assetsDirForDoc();
+            if (!assets.empty()) {
+                const std::wstring name = uniqueName(assets, L"粘贴图片", L".png");
+                if (SaveClipboardImageAsPng((assets / name).wstring())) {
+                    insertImageMarkup(L"assets/" + name);
+                    return;
+                }
+            }
+        }
         if (auto* cb = wui::ClipboardSystem::Get()) {
             const std::wstring text = cb->GetText();
             if (!text.empty()) state->EditAt(state->caret, 0, wui::WideToUtf8(text));
         }
     };
+    auto insertHeading = [&](int level) {
+        const std::wstring prefix(static_cast<size_t>(level), L'#');
+        const size_t lineStart = state->buffer.LineStart(state->buffer.LineOf(state->caret));
+        state->EditAt(lineStart, 0, wui::WideToUtf8(prefix + L" "));
+    };
+    auto insertImageFromFile = [&]() {
+        wui::FileDialogRequest req;
+        req.title = L"插入图片";
+        req.filters = {{L"图片文件", L"*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp"},
+                       {L"所有文件", L"*.*"}};
+        const auto result = dialogs->ShowOpen(req);
+        if (!result.accepted || result.paths.empty()) return;
+        const std::filesystem::path src(result.paths.front());
+        const auto assets = assetsDirForDoc();
+        if (assets.empty()) return;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(src, ec)) return;
+        const std::wstring name =
+            uniqueName(assets, src.stem().wstring(), src.extension().wstring());
+        std::filesystem::copy_file(src, assets / name,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) return;
+        insertImageMarkup(L"assets/" + name);
+    };
+    // Right-click insert menu shared by the source and preview surfaces.
+    auto showInsertMenu = [&](wui::Point anchor) {
+        std::vector<wui::PopupMenuItem> items;
+        auto add = [&](const wchar_t* text, std::function<void()> fn) {
+            wui::PopupMenuItem item;
+            item.text = text;
+            item.command = command(std::move(fn));
+            items.push_back(item);
+        };
+        add(L"插入一级标题", [&]() { insertHeading(1); });
+        add(L"插入二级标题", [&]() { insertHeading(2); });
+        add(L"插入三级标题", [&]() { insertHeading(3); });
+        items.push_back(separator());
+        auto linkItem = wui::PopupMenuItem{};
+        linkItem.text = L"插入链接";
+        linkItem.command = command([&]() {
+            state->EditAt(state->caret, 0, wui::WideToUtf8(L"[](https://)"));
+        });
+        items.push_back(linkItem);
+        add(L"插入图片…", insertImageFromFile);
+        host->ShowMenu(std::move(items), anchor);
+    };
+    source->OnContextMenuRequest = showInsertMenu;
+    preview->OnContextMenuRequest = showInsertMenu;
     openFind = [&]() {
         state->findOpen = true;
         state->findTab = 0;
@@ -389,7 +837,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     };
 
     JmarkHost::Options options;
-    options.title = L"JmarkRimix — 原生 Markdown 编辑器";
+    options.title = L"Jmark — 原生 Markdown 编辑器";
     options.theme = [state]() { return state->theme; };
     options.onDropFile = [&](const std::wstring& path) {
         std::wstring ext = std::filesystem::path(path).extension().wstring();
@@ -397,7 +845,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             return static_cast<wchar_t>(std::towlower(c));
         });
         if (ext != L".md" && ext != L".markdown" && ext != L".txt") return;
-        if (state->OpenFile(path)) state->OnCommand(Command::ModeSplit);
+        if (openPathInTab) openPathInTab(path);
     };
     options.accelerators = {
         {L"Ctrl+N", command([run]() { run(Command::New); })},
@@ -415,19 +863,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         {L"Shift+F3", command([state]() { state->FindNext(false); })},
     };
     bool firstFrame = true;
-    unsigned long long savedRevision = state->doc.revision;
-    unsigned long long seenRevision = state->doc.revision;
-    auto lastEdit = std::chrono::steady_clock::now();
-    auto saveDraftNow = [&]() {
-        if (state->showWelcome || state->buffer.Size() == 0) return;
-        DraftState snapshot;
-        snapshot.path = state->filePath;
-        snapshot.name = state->fileName;
-        snapshot.content = state->buffer.Slice(0, state->buffer.Size());
-        snapshot.dirty = state->dirty;
-        SaveDraft(snapshot);
-        savedRevision = state->doc.revision;
-    };
     options.onFrame = [&](float dt) -> bool {
         state->frameMs = static_cast<double>(dt) * 1000.0;
         if (firstFrame) {
@@ -439,38 +874,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             lastEdit = std::chrono::steady_clock::now();
             seenRevision = state->doc.revision;
         }
-        if (state->dirty && !state->showWelcome &&
-            state->doc.revision != savedRevision &&
+        if (!state->showWelcome && state->doc.revision != savedRevision &&
             std::chrono::steady_clock::now() - lastEdit > std::chrono::milliseconds(900)) {
-            saveDraftNow();
+            autoSaveNow();
         }
         // First screen: a bounded prefix. The tail is streamed on later frames,
         // so a 100 MB file never blocks the UI thread.
         return state->ParseBudget(2000, 2.0);
     };
-    bool closingConfirmed = false;
     options.onClosing = [&]() -> bool {
-        if (closingConfirmed) return true;
-        if (state->dirty && !state->showWelcome) saveDraftNow();
-        SaveSettings({state->theme, state->mode, state->splitRatio});
+        autoSaveNow();
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
         SaveRecent(recent);
-        if (!state->dirty) return true;
-        host->ShowConfirm(L"文档未保存", L"当前文档有未保存的修改。\n\n是否保存后退出？",
-                          {L"保存并退出", L"直接退出", L"取消"},
-                          [&](int result) {
-                              if (result == 2) return;
-                              if (result == 0) saveFile(false);
-                              closingConfirmed = true;
-                              host->CloseWindow();
-                          });
-        return false;
+        return true;
     };
 
     const bool pendingRestore = hasDraft && !draft.content.empty() &&
                                 !draft.path.empty() && startup.empty();
     state->ParseBudget(2000, 4.0); // first-screen budget before the first paint
     options.onFrame = [base = std::move(options.onFrame), &host, &state, &draft, &recent,
-                       &welcome, toWelcomeRecent, pendingRestore, first = true](float dt) mutable {
+                       &welcome, &openPathInTab, &activeTab, &tabs,
+                       &setSidebarRootFromState, &syncTabs, &saveWorkspaceSettings,
+                       toWelcomeRecent, pendingRestore, first = true](float dt) mutable {
         const bool keep = base(dt);
         if (first && pendingRestore) {
             first = false;
@@ -483,15 +908,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                     state->showWelcome = false;
                 } else {
                     ClearDraft();
-                    if (state->OpenFile(draft.path)) {
-                        PushRecent(recent, state->filePath, state->fileName);
-                        welcome->SetRecent(toWelcomeRecent(recent));
-                        state->showWelcome = false;
-                        state->OnCommand(Command::ModeSplit);
+                    if (openPathInTab && !draft.path.empty()) {
+                        openPathInTab(draft.path);
                     } else {
                         state->showWelcome = true;
                     }
                 }
+                if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+                setSidebarRootFromState();
+                syncTabs();
+                if (saveWorkspaceSettings) saveWorkspaceSettings();
             };
             const std::wstring message = L"上次退出时有未保存的编辑内容（" + draft.name +
                 L"）。\n\n是否恢复？\n选择“从磁盘重载”将打开该文件在磁盘上的版本。";

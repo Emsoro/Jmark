@@ -137,11 +137,14 @@ size_t TextBuffer::LineEnd(size_t line) const {
 size_t TextBuffer::LineOf(size_t off) const {
     if (chunks_.empty()) return 0;
     off = std::min(off, size_);
-    const size_t ci = ChunkOf(off == size_ && size_ > 0 ? size_ - 1 : off);
+    if (off == size_) return lineCount_ - 1;
+    const size_t ci = ChunkOf(off);
     const size_t rel = off - static_cast<size_t>(starts_[ci]);
     const auto& nl = chunks_[ci].nl;
+    // The newline byte belongs to the line it terminates. lower_bound keeps
+    // LineOf(LineEnd(line)) == line instead of jumping to the next line.
     const size_t within = static_cast<size_t>(
-        std::upper_bound(nl.begin(), nl.end(), static_cast<uint32_t>(rel)) - nl.begin());
+        std::lower_bound(nl.begin(), nl.end(), static_cast<uint32_t>(rel)) - nl.begin());
     return static_cast<size_t>(chunks_[ci].nlBefore) + within;
 }
 

@@ -1,8 +1,8 @@
-# JmarkRimix 实施计划与技术验证报告
+# Jmark 实施计划与技术验证报告
 
 > 版本：0.1.0.0
 > 日期：2026-12-10
-> 仓库：本地工程 `D:\Work\CPlusPlus\JmarkRimix`（参考项目均**不提交**）
+> 仓库：本地工程 `D:\Work\CPlusPlus\Jmark`（参考项目均**不提交**）
 > 技术基线：Windows 10/11 x64 · C++20 · MSVC 19.4x · Werfs 0.14.4.0（WAML + MVVM + Direct2D/DirectWrite）· MIT
 > 需求来源：`JmarkRimixRequirement.txt`
 > 参考项目：第一版 `Jmark`（Vditor/Lute/WebView2）、`Shazao-markdown.exe`（C++ 参考，无源码）、`velora-0.5.1`、`rumark-0.2.11`、`solomd-5.5.4`（Rust 参考）
@@ -11,7 +11,7 @@
 
 ## 0. 一句话说明
 
-**JmarkRimix = 基于 Werfs 控件/渲染内核的 C++ 原生 Markdown 编辑器**：无 WebView、无 JS、无 ECharts；自绘标题栏 + 源码/即时渲染/分栏三模式 + 公式/表格/嵌套标题/列表/代码高亮，目标为 100 MB Markdown 首屏 ≤ 500 ms、编辑逐键流畅。
+**Jmark = 基于 Werfs 控件/渲染内核的 C++ 原生 Markdown 编辑器**：无 WebView、无 JS、无 ECharts；自绘标题栏 + 源码/即时渲染/分栏三模式 + 公式/表格/嵌套标题/列表/代码高亮，目标为 100 MB Markdown 首屏 ≤ 500 ms、编辑逐键流畅。
 
 ---
 
@@ -172,24 +172,24 @@
 
 # 第五部分：验收标准
 
-1. `pwsh -File build.ps1` 一键产出 `build\release\JmarkRimix.exe`。
+1. `pwsh -File build.ps1` 一键产出 `build\release\Jmark.exe`。
 2. 启动显示自绘标题栏（品牌、文件/编辑/视图/帮助菜单、最小化/最大化/关闭、拖拽、双击最大化）。
 3. 新建/打开 `.md`，源码模式逐字编辑即时反映到预览；分栏模式左右同步滚动；纯预览模式可读。
 4. 示例文档完整展示：1–6 级标题、嵌套无序/有序/任务列表、引用、代码块高亮、行内/块公式、表格、链接、粗斜体删除线。
 5. 表格悬浮工具条可插入/删除行列，源码同步更新。
 6. 打开 100 MB 文件首屏 ≤ 500 ms（状态栏显示实测），滚动不掉帧。
 7. Ctrl+N/O/S、Ctrl+Z/Y、Ctrl+C/V/X、Ctrl+F 可用；默认宣纸主题生效，
-   主题可循环切换：宣纸 / 护眼 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 暗色；标题栏与任务栏使用第一版图标。
+   主题可循环切换：宣纸 / 薄荷 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 曜石；标题栏与任务栏使用第一版图标。
 
 ---
 
 # 附录 A：构建与复现
 
 ```powershell
-cd D:\Work\CPlusPlus\JmarkRimix
+cd D:\Work\CPlusPlus\Jmark
 pwsh -File build.ps1                 # Release
 pwsh -File build.ps1 -Debug          # Debug
-.\build\release\JmarkRimix.exe       # 运行（内置示例文档）
+.\build\release\Jmark.exe            # 运行（内置示例文档）
 ```
 
 # 附录 C：每版本回归基线

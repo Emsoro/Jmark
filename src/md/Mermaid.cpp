@@ -179,6 +179,25 @@ MermaidStyle DiagramDesignLightStyle() {
     return style;
 }
 
+MermaidStyle DiagramDesignDarkStyle() {
+    const auto rgb = [](unsigned hex) {
+        return wui::Color{static_cast<float>((hex >> 16) & 0xFF) / 255.0f,
+                          static_cast<float>((hex >> 8) & 0xFF) / 255.0f,
+                          static_cast<float>(hex & 0xFF) / 255.0f,
+                          1.0f, wui::Token::None};
+    };
+    MermaidStyle style;
+    style.paper = rgb(0x21222C);        // Dracula chrome, slightly below page
+    style.ink = rgb(0xF8F8F2);          // Dracula foreground
+    style.muted = rgb(0xB9BDD6);        // blue-grey secondary text / arrows
+    style.rule = rgb(0x44475A);         // current line grey
+    style.accent = rgb(0xBD93F9);       // Dracula purple
+    style.accentTint = rgb(0x3B3357);   // purple tint over paper
+    style.nodeFill = rgb(0x2B2D3A);     // raised step node
+    style.terminalFill = rgb(0x272935); // start / end oval
+    return style;
+}
+
 MermaidGraph ParseMermaid(const std::string& src) {
     MermaidGraph graph;
     std::istringstream in(src);

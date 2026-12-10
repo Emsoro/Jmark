@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Buffer.h"
@@ -35,6 +36,37 @@ struct EditOp {
     std::chrono::steady_clock::time_point time{};
 };
 
+// Everything that belongs to one editor tab. Theme and window state are global.
+struct DocSnapshot {
+    std::string text;
+    std::wstring filePath;
+    std::wstring fileName = L"未命名.md";
+    bool dirty = false;
+    Mode mode = Mode::Split;
+    float splitRatio = 0.52f;
+    float sourceScroll = 0.0f;
+    float previewScroll = 0.0f;
+    bool scrollSync = true;
+    size_t caret = 0;
+    size_t selAnchor = static_cast<size_t>(-1);
+    int caretColumn = 0;
+    bool findOpen = false;
+    std::wstring findText;
+    std::wstring replaceText;
+    bool findRegex = false;
+    int findTab = 0;
+    size_t findHit = 0;
+    size_t findPos = 0;
+    size_t findMatchCount = 0;
+    std::vector<std::pair<size_t, size_t>> findMatches;
+    std::vector<std::pair<size_t, size_t>> findMarks;
+    size_t tableBlock = 0;
+    size_t tableRow = 0;
+    size_t tableCol = 0;
+    std::vector<EditOp> undo;
+    std::vector<EditOp> redo;
+};
+
 struct AppState {
     TextBuffer buffer;
     Doc doc;
@@ -51,6 +83,9 @@ struct AppState {
     float previewScroll = 0.0f;
     bool scrollSync = true;
     bool showWelcome = false;
+    bool sidebarOpen = false;
+    int sidebarPage = 0; // 0 = files, 1 = outline
+    bool menuExpanded = true;
 
     size_t caret = 0;
     size_t selAnchor = static_cast<size_t>(-1);
@@ -87,6 +122,8 @@ struct AppState {
     bool IsDark() const { return ThemeIsDark(theme); }
 
     void SetText(std::string text, bool resetUndo = true);
+    DocSnapshot Capture() const;
+    void Restore(const DocSnapshot& snapshot);
     void EditAt(size_t offset, size_t removeLen, const std::string& insert);
     void Undo();
     void Redo();

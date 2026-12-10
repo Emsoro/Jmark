@@ -36,6 +36,14 @@ struct PersistSettings {
     Theme theme = kDefaultTheme;
     Mode mode = Mode::Split;
     float splitRatio = 0.52f;
+    size_t activeTab = 0;
+    bool sidebarOpen = false;
+    int sidebarPage = 0; // 0 = files, 1 = outline
+    bool menuExpanded = true;
+    // Last window frame, in physical pixels. winW/winH == 0 means "not saved".
+    int winX = 0, winY = 0, winW = 0, winH = 0;
+    bool maximized = false;
+    std::vector<std::wstring> tabPaths;
 };
 
 struct RecentEntry {

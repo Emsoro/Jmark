@@ -24,12 +24,17 @@ namespace jrim {
 
 class ConfirmDialog;
 
+// Clipboard image support for pasting screenshots into documents: the image is
+// decoded from CF_DIB and encoded as PNG through WIC.
+bool ClipboardHasImage();
+bool SaveClipboardImageAsPng(const std::wstring& path);
+
 class JmarkHost final {
 public:
     struct AppState;
 
     struct Options {
-        std::wstring title = L"JmarkRimix";
+        std::wstring title = L"Jmark";
         std::vector<std::pair<std::wstring, wui::RefPtr>> accelerators;
         std::function<bool(float)> onFrame;
         std::function<bool()> onClosing;
@@ -55,6 +60,10 @@ public:
     void CloseWindow();
     void FocusWidget(wui::Widget* target);
 
+    // Window frame persistence: physical pixels, captured before the window dies.
+    void SetInitialPlacement(int x, int y, int w, int h, bool maximized);
+    void GetWindowFrame(int& x, int& y, int& w, int& h, bool& maximized) const;
+
     HWND Window() const { return hwnd_; }
     float Scale() const { return scale_; }
 
@@ -62,6 +71,7 @@ private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
     void Paint();
+    void ApplyWindowCorners();
     void DispatchPointer(UINT msg, int x, int y);
     bool DispatchKey(int vk, int modifiers);
     bool HandleAccelerator(int vk, int modifiers);
@@ -79,6 +89,9 @@ private:
     Options options_;
     HWND hwnd_ = nullptr;
     float scale_ = 1.0f;
+    int initX_ = 0, initY_ = 0, initW_ = 0, initH_ = 0;
+    bool initMax_ = false;
+    bool hasPlacement_ = false;
     std::unique_ptr<wui::OverlayLayer> menu_;
     std::unique_ptr<ConfirmDialog> confirm_;
     std::weak_ptr<wui::Widget> hovered_;

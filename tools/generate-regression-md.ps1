@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-生成 JmarkRimix 每个版本都要回归的 100 MB Markdown 压力样例。
+生成 Jmark 每个版本都要回归的 100 MB Markdown 压力样例。
 
 样例覆盖：多级标题、setext 标题、长行、行内标记、列表/任务列表、引用、
 分隔线、三种语言的代码围栏、带对齐的表格、单行与多行块公式、中英混排、

@@ -243,13 +243,45 @@ PersistSettings LoadSettings() {
     if (theme >= 0 && theme <= 6) result.theme = static_cast<Theme>(theme);
     const double ratio = root.NumberOr("splitRatio", 0.52);
     if (ratio >= 0.15 && ratio <= 0.85) result.splitRatio = static_cast<float>(ratio);
+    result.activeTab = static_cast<size_t>(std::max(0.0, root.NumberOr("activeTab", 0)));
+    result.sidebarOpen = root.BoolOr("sidebarOpen", false);
+    result.sidebarPage = static_cast<int>(std::clamp(root.NumberOr("sidebarPage", 0),
+                                                     0.0, 1.0));
+    result.menuExpanded = root.BoolOr("menuExpanded", true);
+    result.winX = static_cast<int>(root.NumberOr("winX", 0));
+    result.winY = static_cast<int>(root.NumberOr("winY", 0));
+    result.winW = static_cast<int>(root.NumberOr("winW", 0));
+    result.winH = static_cast<int>(root.NumberOr("winH", 0));
+    result.maximized = root.BoolOr("maximized", false);
+    if (const JsonValue* paths = root.Find("tabPaths")) {
+        for (const auto& item : paths->array) {
+            if (item.kind == JsonValue::Kind::String) {
+                result.tabPaths.push_back(Utf8Wide(item.text));
+            }
+        }
+    }
     return result;
 }
 
 void SaveSettings(const PersistSettings& settings) {
     std::string json = "{\n  \"theme\": " + std::to_string(static_cast<int>(settings.theme)) +
         ",\n  \"mode\": " + std::to_string(static_cast<int>(settings.mode)) +
-        ",\n  \"splitRatio\": " + std::to_string(settings.splitRatio) + "\n}\n";
+        ",\n  \"splitRatio\": " + std::to_string(settings.splitRatio) +
+        ",\n  \"activeTab\": " + std::to_string(settings.activeTab) +
+        ",\n  \"sidebarOpen\": " + (settings.sidebarOpen ? "true" : "false") +
+        ",\n  \"sidebarPage\": " + std::to_string(settings.sidebarPage) +
+        ",\n  \"menuExpanded\": " + (settings.menuExpanded ? "true" : "false") +
+        ",\n  \"winX\": " + std::to_string(settings.winX) +
+        ",\n  \"winY\": " + std::to_string(settings.winY) +
+        ",\n  \"winW\": " + std::to_string(settings.winW) +
+        ",\n  \"winH\": " + std::to_string(settings.winH) +
+        ",\n  \"maximized\": " + (settings.maximized ? "true" : "false") +
+        ",\n  \"tabPaths\": [";
+    for (size_t i = 0; i < settings.tabPaths.size(); ++i) {
+        if (i) json += ", ";
+        json += QuoteJson(WideUtf8(settings.tabPaths[i]));
+    }
+    json += "]\n}\n";
     WriteFileAtomic(JmarkDir() + L"\\settings.json", json);
 }
 

@@ -59,6 +59,71 @@ void AppState::SetText(std::string text, bool resetUndo) {
     if (resetUndo) { undo.clear(); redo.clear(); }
 }
 
+DocSnapshot AppState::Capture() const {
+    DocSnapshot s;
+    s.text = buffer.Slice(0, buffer.Size());
+    s.filePath = filePath;
+    s.fileName = fileName;
+    s.dirty = dirty;
+    s.mode = mode;
+    s.splitRatio = splitRatio;
+    s.sourceScroll = sourceScroll;
+    s.previewScroll = previewScroll;
+    s.scrollSync = scrollSync;
+    s.caret = caret;
+    s.selAnchor = selAnchor;
+    s.caretColumn = caretColumn;
+    s.findOpen = findOpen;
+    s.findText = findText;
+    s.replaceText = replaceText;
+    s.findRegex = findRegex;
+    s.findTab = findTab;
+    s.findHit = findHit;
+    s.findPos = findPos;
+    s.findMatchCount = findMatchCount;
+    s.findMatches = findMatches;
+    s.findMarks = findMarks;
+    s.tableBlock = tableBlock;
+    s.tableRow = tableRow;
+    s.tableCol = tableCol;
+    s.undo = undo;
+    s.redo = redo;
+    return s;
+}
+
+void AppState::Restore(const DocSnapshot& s) {
+    SetText(s.text, false);
+    filePath = s.filePath;
+    fileName = s.fileName;
+    dirty = s.dirty;
+    mode = s.mode;
+    splitRatio = s.splitRatio;
+    sourceScroll = s.sourceScroll;
+    previewScroll = s.previewScroll;
+    scrollSync = s.scrollSync;
+    caret = std::min(s.caret, buffer.Size());
+    selAnchor = s.selAnchor == static_cast<size_t>(-1)
+        ? static_cast<size_t>(-1) : std::min(s.selAnchor, buffer.Size());
+    caretColumn = s.caretColumn;
+    findOpen = s.findOpen;
+    findText = s.findText;
+    replaceText = s.replaceText;
+    findRegex = s.findRegex;
+    findTab = s.findTab;
+    findMatches = s.findMatches;
+    findMarks = s.findMarks;
+    RefreshFindMatches();
+    findHit = s.findHit;
+    findPos = s.findPos;
+    findMatchCount = s.findMatchCount;
+    tableBlock = s.tableBlock;
+    tableRow = s.tableRow;
+    tableCol = s.tableCol;
+    undo = s.undo;
+    redo = s.redo;
+    showWelcome = false;
+}
+
 void AppState::InvalidateFrom(size_t firstLine) {
     const Block* containing = doc.BlockForLine(firstLine);
     const size_t start = containing ? containing->lineBegin : firstLine;

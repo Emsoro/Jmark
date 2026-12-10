@@ -51,13 +51,20 @@ constexpr HexPalette kEyeCare = {
     0xF2F6EF, 0xF8FBF6, 0xD7E2D2, 0x2F3A32, 0x5D6B60, 0x8B998D,
     0x3E7A54, 0xF7FCF7, 0xE8F0E5, 0xDCE9D7, 0xCFDFC9, 0xD5E8CE};
 
+// Dracula palette (draculatheme.com): soft blue-grey background #282a36, warm
+// off-white text #f8f8f2, comment #6272a4 and purple accent #bd93f9 instead of
+// a harsh black-on-white look.
+constexpr HexPalette kObsidian = {
+    0x21222C, 0x282A36, 0x44475A, 0xF8F8F2, 0xB9BDD6, 0x6272A4,
+    0xBD93F9, 0x282A36, 0x2B2D3A, 0x383B4D, 0x44475A, 0x44475A};
+
 const HexPalette& HexFor(Theme theme) {
     switch (theme) {
         case Theme::Neon:   return kNeon;
         case Theme::Bloom:  return kBloom;
         case Theme::Lilac:  return kLilac;
         case Theme::Mocha:  return kMocha;
-        case Theme::Dark:   return kNeon;
+        case Theme::Dark:   return kObsidian;
         case Theme::Paper:  return kPaper;
         case Theme::EyeCare:
         default:            return kEyeCare;
@@ -76,12 +83,12 @@ wui::Color Rgb(unsigned hex) {
 const wchar_t* ThemeName(Theme theme) {
     switch (theme) {
         case Theme::Paper:   return L"宣纸";
-        case Theme::EyeCare: return L"护眼";
+        case Theme::EyeCare: return L"薄荷";
         case Theme::Neon:    return L"霓虹蓝";
         case Theme::Bloom:   return L"晨樱";
         case Theme::Lilac:   return L"薰衣草";
         case Theme::Mocha:   return L"奶咖";
-        case Theme::Dark:    return L"暗色";
+        case Theme::Dark:    return L"曜石";
     }
     return L"宣纸";
 }
@@ -89,12 +96,12 @@ const wchar_t* ThemeName(Theme theme) {
 const wchar_t* ThemeShortName(Theme theme) {
     switch (theme) {
         case Theme::Paper:   return L"宣纸";
-        case Theme::EyeCare: return L"护眼";
+        case Theme::EyeCare: return L"薄荷";
         case Theme::Neon:    return L"霓虹";
         case Theme::Bloom:   return L"晨樱";
         case Theme::Lilac:   return L"薰衣";
         case Theme::Mocha:   return L"奶咖";
-        case Theme::Dark:    return L"暗色";
+        case Theme::Dark:    return L"曜石";
     }
     return L"宣纸";
 }

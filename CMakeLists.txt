@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(JmarkRimix LANGUAGES C CXX)
+project(Jmark LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -11,8 +11,10 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 endif()
 
-# Werfs framework is consumed as source; no Werfs file is modified.
-set(WERFS_ROOT "D:/Work/CPlusPlus/Werfs" CACHE PATH "Path to Werfs framework root")
+# Werfs framework is consumed as source; local framework fixes live in the sibling tree.
+# Default to the sibling ../Werfs directory, resolved from this source tree.
+get_filename_component(_werfs_default_root "${CMAKE_CURRENT_SOURCE_DIR}/../Werfs" ABSOLUTE)
+set(WERFS_ROOT "${_werfs_default_root}" CACHE PATH "Path to Werfs framework root")
 if(NOT EXISTS "${WERFS_ROOT}/framework/src/core/Core.h")
     message(FATAL_ERROR "WERFS_ROOT does not look like Werfs: ${WERFS_ROOT}")
 endif()
@@ -46,7 +48,7 @@ target_compile_definitions(wui_framework PUBLIC
 target_link_libraries(wui_framework PUBLIC
     lunasvg d2d1 dwrite dwmapi windowscodecs ole32 shell32 comctl32 version uuid)
 
-add_executable(JmarkRimix WIN32
+add_executable(Jmark WIN32
     src/main.cpp
     src/app.rc
     src/app/Persist.cpp
@@ -63,18 +65,18 @@ add_executable(JmarkRimix WIN32
     src/ui/Widgets.cpp)
 
 # 标题栏沿用第一版前端图标；随 exe 一起放到输出目录，缺失时控件自动回退到字形图标。
-add_custom_command(TARGET JmarkRimix POST_BUILD
+add_custom_command(TARGET Jmark POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/jmark-title.png"
-            "$<TARGET_FILE_DIR:JmarkRimix>/jmark-title.png"
+            "$<TARGET_FILE_DIR:Jmark>/jmark-title.png"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/JmarkSample.md"
-            "$<TARGET_FILE_DIR:JmarkRimix>/JmarkSample.md")
+            "$<TARGET_FILE_DIR:Jmark>/JmarkSample.md")
 
-target_include_directories(JmarkRimix PRIVATE
+target_include_directories(Jmark PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(JmarkRimix PRIVATE wui_framework)
+target_link_libraries(Jmark PRIVATE wui_framework)

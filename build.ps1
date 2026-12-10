@@ -3,11 +3,19 @@
 param(
     [switch]$Debug,
     [switch]$Clean,
-    [string]$WERFS_ROOT = "D:\Work\CPlusPlus\Werfs"
+    [string]$WERFS_ROOT = ""
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+if (-not $WERFS_ROOT) { $WERFS_ROOT = "..\Werfs" }
+if (-not [System.IO.Path]::IsPathRooted($WERFS_ROOT)) { $WERFS_ROOT = Join-Path $root $WERFS_ROOT }
+$resolvedWerfs = Resolve-Path -LiteralPath $WERFS_ROOT -ErrorAction SilentlyContinue
+if (-not $resolvedWerfs) { throw "Werfs directory not found: $WERFS_ROOT" }
+$WERFS_ROOT = $resolvedWerfs.Path
+if (-not (Test-Path (Join-Path $WERFS_ROOT "framework\src\core\Core.h"))) { throw "Not a Werfs root: $WERFS_ROOT" }
+
 $config = if ($Debug) { "Debug" } else { "Release" }
 $buildDir = Join-Path $root "build\$($config.ToLowerInvariant())"
 
@@ -38,5 +46,5 @@ Write-Host "Configuring $config build..."
 & cmd.exe /d /s /c "`"$cmdFile`""
 if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 
-$exe = Join-Path $buildDir "JmarkRimix.exe"
+$exe = Join-Path $buildDir "Jmark.exe"
 Write-Host "Built: $exe"

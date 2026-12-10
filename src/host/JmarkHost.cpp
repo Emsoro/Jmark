@@ -5,6 +5,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwmapi.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -49,6 +50,104 @@ JmarkHost::JmarkHost() = default;
 JmarkHost::~JmarkHost() = default;
 
 namespace {
+
+// Decodes a packed clipboard DIB into a top-down 32bpp image and writes it as
+// PNG through WIC. 24bpp, 32bpp and bottom-up layouts all normalise through a
+// DIB section, and an empty alpha channel (common in screenshots) is forced
+// opaque so the pasted image is not invisible.
+bool EncodeDibToPng(const BITMAPINFO* info, const std::wstring& path) {
+    if (!info) return false;
+    const BITMAPINFOHEADER& hdr = info->bmiHeader;
+    const int width = static_cast<int>(hdr.biWidth);
+    const int height = std::abs(static_cast<int>(hdr.biHeight));
+    if (width <= 0 || height <= 0) return false;
+    size_t palette = 0;
+    if (hdr.biBitCount <= 8) {
+        palette = sizeof(RGBQUAD) * (size_t{1} << hdr.biBitCount);
+    } else if (hdr.biCompression == BI_BITFIELDS && hdr.biSize == sizeof(BITMAPINFOHEADER)) {
+        palette = 3 * sizeof(DWORD);
+    }
+    const auto* bits = reinterpret_cast<const uint8_t*>(info) + hdr.biSize + palette;
+
+    BITMAPINFO dst{};
+    dst.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    dst.bmiHeader.biWidth = width;
+    dst.bmiHeader.biHeight = -height; // top-down
+    dst.bmiHeader.biPlanes = 1;
+    dst.bmiHeader.biBitCount = 32;
+    dst.bmiHeader.biCompression = BI_RGB;
+    void* pixels = nullptr;
+    HBITMAP bitmap = CreateDIBSection(nullptr, &dst, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    if (!bitmap || !pixels) {
+        if (bitmap) DeleteObject(bitmap);
+        return false;
+    }
+    HDC dc = CreateCompatibleDC(nullptr);
+    HGDIOBJ old = dc ? SelectObject(dc, bitmap) : nullptr;
+    const bool drawn = dc && StretchDIBits(dc, 0, 0, width, height, 0, 0, width, height,
+                                           bits, info, DIB_RGB_COLORS, SRCCOPY) != 0;
+    if (dc) {
+        if (old) SelectObject(dc, old);
+        DeleteDC(dc);
+    }
+    if (!drawn) {
+        DeleteObject(bitmap);
+        return false;
+    }
+    auto* rgba = static_cast<uint8_t*>(pixels);
+    const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
+    for (size_t i = 0; i < count; ++i) rgba[i * 4 + 3] = 0xFF;
+
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                         IID_PPV_ARGS(factory.GetAddressOf()))) &&
+        SUCCEEDED(factory->CreateStream(stream.GetAddressOf())) &&
+        SUCCEEDED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) &&
+        SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr,
+                                         encoder.GetAddressOf())) &&
+        SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(encoder->CreateNewFrame(frame.GetAddressOf(), nullptr)) &&
+        SUCCEEDED(frame->Initialize(nullptr)) &&
+        SUCCEEDED(frame->SetSize(static_cast<UINT>(width), static_cast<UINT>(height)));
+    if (ok) {
+        WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+        ok = SUCCEEDED(frame->SetPixelFormat(&format)) &&
+             SUCCEEDED(frame->WritePixels(static_cast<UINT>(height),
+                                          static_cast<UINT>(width * 4),
+                                          static_cast<UINT>(width * 4 * height), rgba)) &&
+             SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+    }
+    DeleteObject(bitmap);
+    return ok;
+}
+
+} // namespace
+
+bool ClipboardHasImage() {
+    return IsClipboardFormatAvailable(CF_DIB) != FALSE;
+}
+
+bool SaveClipboardImageAsPng(const std::wstring& path) {
+    if (!IsClipboardFormatAvailable(CF_DIB)) return false;
+    if (!OpenClipboard(nullptr)) return false;
+    bool ok = false;
+    if (HANDLE handle = GetClipboardData(CF_DIB)) {
+        if (auto* info = static_cast<BITMAPINFO*>(GlobalLock(handle))) {
+            ok = EncodeDibToPng(info, path);
+            GlobalUnlock(handle);
+        }
+    }
+    CloseClipboard();
+    return ok;
+}
+
+namespace {
+
+constexpr int kDefaultWindowWidthDip = 1000;
+constexpr int kDefaultWindowHeightDip = 820;
 
 // ---------------------------------------------------------------------------
 // PaintCtx implementation over a D2D HWND render target. Mirrors Werfs'
@@ -236,7 +335,7 @@ int JmarkHost::Run(HINSTANCE instance, wui::WidgetPtr root, const Options& optio
         app_->accelerators.push_back(entry);
     }
 
-    const wchar_t* className = L"JmarkRimixWindow";
+    const wchar_t* className = L"JmarkWindow";
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.style = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
@@ -247,21 +346,60 @@ int JmarkHost::Run(HINSTANCE instance, wui::WidgetPtr root, const Options& optio
     wc.lpszClassName = className;
     RegisterClassExW(&wc);
 
-    hwnd_ = CreateWindowExW(0, className, options_.title.c_str(),
-                            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
-                                WS_SYSMENU | WS_CLIPCHILDREN,
-                            CW_USEDEFAULT, CW_USEDEFAULT, 1240, 820,
+    constexpr DWORD windowStyle = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX |
+                                  WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN;
+    const float createScale = std::max(1.0f, GetDpiForSystem() / 96.0f);
+    RECT wanted{0, 0,
+        static_cast<long>(std::lround(kDefaultWindowWidthDip * createScale)),
+        static_cast<long>(std::lround(kDefaultWindowHeightDip * createScale))};
+    AdjustWindowRectEx(&wanted, windowStyle, FALSE, 0);
+    const int defW = wanted.right - wanted.left;
+    const int defH = wanted.bottom - wanted.top;
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    int x = work.left + std::max(0L, (work.right - work.left - defW) / 2);
+    int y = work.top + std::max(0L, (work.bottom - work.top - defH) / 3);
+    int w = defW;
+    int h = defH;
+    bool restoreSize = false;
+    if (hasPlacement_ && initW_ > 0 && initH_ > 0) {
+        // A monitor may have gone away since the last run: only reuse the saved
+        // frame when enough of it still lands on a visible desktop.
+        const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        const bool visible = initX_ < vx + vw - 80 && initX_ + initW_ > vx + 80 &&
+                             initY_ < vy + vh - 40 && initY_ + 80 > vy;
+        if (visible) {
+            x = initX_;
+            y = initY_;
+            w = initW_;
+            h = initH_;
+            restoreSize = true;
+        }
+    }
+    hwnd_ = CreateWindowExW(0, className, options_.title.c_str(), windowStyle,
+                            x, y, w, h,
                             nullptr, nullptr, instance, this);
     if (!hwnd_) {
         std::fwprintf(stderr, L"CreateWindowExW failed: %lu\n", GetLastError());
         return 1;
     }
-    const DWORD corner = DWMWCP_ROUND;
-    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+    ApplyWindowCorners();
     ApplyWindowIcon(hwnd_, instance);
     DragAcceptFiles(hwnd_, TRUE);
     scale_ = static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f;
-    ShowWindow(hwnd_, SW_SHOW);
+    if (!restoreSize) {
+        wanted = RECT{0, 0,
+            static_cast<long>(std::lround(kDefaultWindowWidthDip * scale_)),
+            static_cast<long>(std::lround(kDefaultWindowHeightDip * scale_))};
+        AdjustWindowRectEx(&wanted, windowStyle, FALSE, 0);
+        SetWindowPos(hwnd_, nullptr, x, y,
+                     wanted.right - wanted.left, wanted.bottom - wanted.top,
+                     SWP_NOZORDER);
+    }
+    ShowWindow(hwnd_, initMax_ ? SW_SHOWMAXIMIZED : SW_SHOW);
     UpdateWindow(hwnd_);
 
     MSG msg{};
@@ -306,12 +444,13 @@ void JmarkHost::Paint() {
     D2DPaintContext ctx(*app_, palette);
     root_->PaintTree(ctx, palette);
 
-    // Self-drawn window frame: a slightly contrasting rounded stroke keeps the
-    // popup window distinct from the desktop; DWM clips the pixel corners round.
+    // A normal popup keeps a rounded stroke; maximized fills the screen square.
+    const float frameRadius = IsZoomed(hwnd_) ? 0.0f : 9.0f;
     const float frameW = static_cast<float>(rc.right - rc.left) / scale_;
     const float frameH = static_cast<float>(rc.bottom - rc.top) / scale_;
     ctx.StrokeRect(wui::Rect{0.5f, 0.5f, frameW - 1.0f, frameH - 1.0f},
-                   palette.colors[static_cast<int>(wui::Token::TextDisabled)], 1.0f, 9.0f);
+                   palette.colors[static_cast<int>(wui::Token::TextDisabled)], 1.0f,
+                   frameRadius);
     const HRESULT hr = app_->target->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
         app_->target.Reset();
@@ -359,7 +498,14 @@ void JmarkHost::ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point ancho
         InvalidateRect(hwnd_, nullptr, FALSE);
     });
     wui::SetMenuHoverOnOpen(menu_.get(), true);
-    if (root_) root_->SetOverlay(menu_.get());
+    if (root_) {
+        // The layer is created with a default 1920x1080 surface; give it the real
+        // window size before it is shown so bottom-anchored menus flip upward on
+        // the very first paint instead of being clipped.
+        wui::PrepareMenuLayerSizing(menu_.get(),
+                                    wui::Size{root_->Bounds().w, root_->Bounds().h});
+        root_->SetOverlay(menu_.get());
+    }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -481,12 +627,43 @@ bool JmarkHost::DispatchKey(int vk, int modifiers) {
 }
 
 void JmarkHost::Minimize() { ShowWindow(hwnd_, SW_MINIMIZE); }
+
+void JmarkHost::ApplyWindowCorners() {
+    if (!hwnd_) return;
+    const DWORD corner = IsZoomed(hwnd_) ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+    DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+}
+
 void JmarkHost::ToggleMaximize() {
     if (IsZoomed(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
     else ShowWindow(hwnd_, SW_MAXIMIZE);
+    ApplyWindowCorners();
 }
 void JmarkHost::CloseWindow() { PostMessageW(hwnd_, WM_CLOSE, 0, 0); }
 void JmarkHost::FocusWidget(wui::Widget* target) { SetFocus(target); }
+
+void JmarkHost::SetInitialPlacement(int x, int y, int w, int h, bool maximized) {
+    initX_ = x;
+    initY_ = y;
+    initW_ = w;
+    initH_ = h;
+    initMax_ = maximized;
+    hasPlacement_ = w > 0 && h > 0;
+}
+
+void JmarkHost::GetWindowFrame(int& x, int& y, int& w, int& h, bool& maximized) const {
+    x = y = w = h = 0;
+    maximized = false;
+    if (!hwnd_) return;
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (!GetWindowPlacement(hwnd_, &wp)) return;
+    x = wp.rcNormalPosition.left;
+    y = wp.rcNormalPosition.top;
+    w = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
+    h = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
+    maximized = wp.showCmd == SW_SHOWMAXIMIZED || IsZoomed(hwnd_) != FALSE;
+}
 
 LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     JmarkHost* self = instance_;
@@ -584,6 +761,7 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_SIZE:
+        self->ApplyWindowCorners();
         if (self->app_->target) {
             RECT rc{};
             GetClientRect(hwnd, &rc);
@@ -608,6 +786,30 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         self->DispatchPointer(msg, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return 0;
 
+    case WM_RBUTTONDOWN: {
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd, &pt);
+        if (auto* sidebar = dynamic_cast<SidebarWidget*>(self->Hit(pt.x, pt.y))) {
+            sidebar->OnContextMenu(self->Local(pt.x, pt.y));
+            return 0;
+        }
+        // The editor surfaces share the same right-click insert menu.
+        wui::Widget* target = self->Hit(pt.x, pt.y);
+        if (auto* bar = dynamic_cast<TabBarWidget*>(target)) {
+            bar->OnContextMenu(self->Local(pt.x, pt.y));
+            return 0;
+        }
+        if (auto* source = dynamic_cast<SourceEditorWidget*>(target)) {
+            source->OnContextMenu(self->Local(pt.x, pt.y));
+            return 0;
+        }
+        if (auto* preview = dynamic_cast<PreviewWidget*>(target)) {
+            preview->OnContextMenu(self->Local(pt.x, pt.y));
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
     case WM_LBUTTONDBLCLK: {
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(hwnd, &pt);
@@ -625,6 +827,18 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         self->tracking_ = false;
         self->UpdateHover(-10000, -10000);
         return 0;
+
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            auto pressed = self->pressed_.lock();
+            auto hovered = self->hovered_.lock();
+            wui::Widget* target = pressed ? pressed.get() : hovered.get();
+            if (dynamic_cast<SplitterWidget*>(target)) {
+                SetCursor(LoadCursor(nullptr, IDC_SIZEWE));
+                return TRUE;
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_MOUSEWHEEL: {
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -663,10 +877,16 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
-    case WM_IME_STARTCOMPOSITION:
+    case WM_IME_STARTCOMPOSITION: {
         if (self->composition_) return 0;
         self->composition_ = true;
+        if (auto focused = self->focused_.lock()) {
+            if (auto* input = wui::TextInputSystem::Get()) {
+                input->MoveCandidateWindow(focused->ImeCaret());
+            }
+        }
         return 0;
+    }
 
     case WM_IME_COMPOSITION: {
         auto focused = self->focused_.lock();
@@ -677,6 +897,12 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (lp & GCS_COMPSTR) {
             std::wstring text = ReadImeString(hwnd, GCS_COMPSTR);
             if (focused) focused->SetComposition(text);
+        }
+        // Position after SetComposition so ImeCaret() sees the latest preview.
+        if (focused) {
+            if (auto* input = wui::TextInputSystem::Get()) {
+                input->MoveCandidateWindow(focused->ImeCaret());
+            }
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;

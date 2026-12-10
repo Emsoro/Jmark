@@ -56,6 +56,9 @@ using MermaidMeasure = std::function<float(const std::wstring&, float)>;
 
 // Diagram Design default light skin, independent of the editor theme.
 MermaidStyle DiagramDesignLightStyle();
+// Dark skin used by dark editor themes (Dracula): deep blue-grey canvas with
+// warm off-white ink and a soft purple focal colour.
+MermaidStyle DiagramDesignDarkStyle();
 
 MermaidGraph ParseMermaid(const std::string& src);
 void LayoutMermaid(MermaidGraph& graph, float maxWidth, const MermaidMeasure& measure);

@@ -6,6 +6,8 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "Core.h"
@@ -36,7 +38,7 @@ public:
     std::function<void()> OnWindowButton;          // -1 min, 0 max, 1 close (via tag)
 
     void SetWindowButtonHandler(std::function<void(int)> h) { onWindowButton_ = std::move(h); }
-    void SetModeButtonHandler(std::function<void(int)> h) { onModeButton_ = std::move(h); }
+    void SetModeButtonHandler(std::function<void()> h) { onModeButton_ = std::move(h); }
 
 private:
     int Hit(float x, float y) const;
@@ -44,7 +46,7 @@ private:
     int hover_ = 0;
     int pressed_ = 0;
     std::function<void(int)> onWindowButton_;
-    std::function<void(int)> onModeButton_;
+    std::function<void()> onModeButton_;
     std::shared_ptr<const wui::Bitmap> icon_;
     mutable bool iconTried_ = false;
 };
@@ -95,19 +97,42 @@ public:
     void CommitComposition(const std::wstring& text) override;
     void CancelComposition() override;
     bool Composing() const override { return !composition_.empty(); }
+    void OnContextMenu(const wui::Point& p);
+
+    // Right-click insert menu (headings, links, images) anchored in window space.
+    std::function<void(wui::Point)> OnContextMenuRequest;
 
 private:
-    size_t LineAt(float y) const;
-    float LineY(size_t line) const;
-    std::pair<size_t, float> CharAt(size_t line, float x, const wui::ThemePalette& palette) const;
+    struct WrapRow { size_t line = 0; size_t begin = 0; size_t end = 0; };
+
+    void EnsureWrapLayout() const;
+    float WrapWidth() const;
+    size_t VisualRowCount() const;
+    size_t RowAt(float y) const;
+    float RowY(size_t row) const;
+    size_t RowOfOffset(size_t offset) const;
+    std::pair<size_t, float> CharAtRow(size_t row, float x,
+                                       const wui::ThemePalette& palette) const;
+    float SourceCharWidth(wchar_t ch) const;
+    size_t CaretRow() const;
     float CaretX(size_t offset, const wui::ThemePalette& palette) const;
     float ContentHeight() const;
     void ApplyScroll(float value);
-    void MoveCaretTo(size_t offset, bool extend);
+    void MoveCaretTo(size_t offset, bool extend,
+                     size_t row = static_cast<size_t>(-1));
     void SelectAll();
     void InsertText(const std::string& utf8);
 
     std::shared_ptr<AppState> state_;
+    mutable std::vector<WrapRow> wrapRows_;
+    mutable std::unordered_map<wchar_t, float> glyphWidths_;
+    mutable float wrapWidth_ = -1.0f;
+    mutable unsigned long long wrapRevision_ = ~0ULL;
+    mutable size_t wrapBufferSize_ = 0;
+    mutable size_t wrapLineCount_ = 0;
+    mutable size_t caretRow_ = 0;
+    mutable unsigned long long caretRowRevision_ = ~0ULL;
+    mutable size_t caretRowBufferSize_ = 0;
     bool selecting_ = false;
     bool scrolling_ = false;
     float dragStartY_ = 0.0f;
@@ -136,6 +161,10 @@ public:
     void CommitComposition(const std::wstring& text) override;
     void CancelComposition() override;
     bool Composing() const override { return !composition_.empty(); }
+    void OnContextMenu(const wui::Point& p);
+
+    // Right-click insert menu (headings, links, images) anchored in window space.
+    std::function<void(wui::Point)> OnContextMenuRequest;
 
 private:
     struct LayoutCache {
@@ -216,8 +245,18 @@ class StatusBarWidget final : public wui::Widget {
 public:
     explicit StatusBarWidget(std::shared_ptr<AppState> state);
     void OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) override;
+    void OnPointerDown(const wui::Point& p) override;
+    void OnPointerUp(const wui::Point& p) override;
+    void OnPointerMove(const wui::Point& p) override;
+    std::function<void(int, wui::Point)> OnMenu;
+    std::function<void()> OnMenuToggle;
 private:
+    int Hit(float x, float y) const;
     std::shared_ptr<AppState> state_;
+    int hover_ = 0;
+    int pressed_ = 0;
+    std::shared_ptr<const wui::Bitmap> icon_;
+    mutable bool iconTried_ = false;
 };
 
 class FindBarWidget final : public wui::Widget {
@@ -323,7 +362,87 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Root: manual layout of the six strips. Also answers the host's caption query.
+// Tab strip: one tab per open document, with close buttons and a new-tab button.
+// ---------------------------------------------------------------------------
+class TabBarWidget final : public wui::Widget {
+public:
+    explicit TabBarWidget(std::shared_ptr<AppState> state);
+    struct Tab { std::wstring title; bool dirty = false; };
+    void SetTabs(std::vector<Tab> tabs, size_t active);
+    void OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) override;
+    void OnPointerDown(const wui::Point& p) override;
+    void OnPointerUp(const wui::Point& p) override;
+    void OnPointerMove(const wui::Point& p) override;
+    bool Focusable() const override { return false; }
+    bool IsInteractive(float x, float y) const;
+
+    std::function<void(size_t)> OnTabSelected;
+    std::function<void(size_t)> OnTabClosed;
+    std::function<void()> OnNewTab;
+    // Right-click on a tab: index + anchor in window space.
+    std::function<void(int, wui::Point)> OnTabContextMenu;
+    void OnContextMenu(const wui::Point& p);
+    std::function<void()> OnSidebarToggle;
+
+private:
+    float TabWidth(size_t i) const;
+    wui::Rect PlusRect() const; // new-tab button, parked after the last tab
+    int Hit(float x, float y) const; // 1000+i select, 2000+i close, 3000 new, 3001 sidebar
+    std::shared_ptr<AppState> state_;
+    std::vector<Tab> tabs_;
+    size_t active_ = 0;
+    int hover_ = -1;
+    int pressed_ = -1;
+};
+
+// ---------------------------------------------------------------------------
+// Left sidebar: file tree rooted at the active file's directory, plus outline.
+// ---------------------------------------------------------------------------
+class SidebarWidget final : public wui::Widget {
+public:
+    explicit SidebarWidget(std::shared_ptr<AppState> state);
+    void OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) override;
+    void OnPointerDown(const wui::Point& p) override;
+    void OnPointerUp(const wui::Point& p) override;
+    void OnPointerMove(const wui::Point& p) override;
+    bool OnPointerWheel(float deltaLines) override;
+    bool Focusable() const override { return false; }
+    bool IsInteractive(float x, float y) const;
+
+    void SetRoot(const std::wstring& dir);
+    void Refresh(); // re-reads the current root, e.g. after a file was created
+    const std::wstring& Root() const { return root_; }
+    void OnContextMenu(const wui::Point& p);
+
+    std::function<void()> OnSidebarToggle;
+    std::function<void(const std::wstring&)> OnOpenFile;
+    std::function<void(const std::wstring&)> OnNewDoc;
+    std::function<void(const std::wstring&)> OnRename;
+    std::function<void(const std::wstring&)> OnDelete;
+    std::function<void(size_t)> OnOutlineJump;
+    std::function<void(const std::wstring&, wui::Point)> OnContextMenuRequest;
+
+private:
+    struct Item {
+        std::wstring path;
+        std::wstring name;
+        int depth = 0;
+        bool dir = false;
+        bool expanded = false;
+    };
+    void Rebuild();
+    int Hit(float x, float y) const; // 0 files, 1 outline, 2 new, 3 toggle, 100+i item
+    std::shared_ptr<AppState> state_;
+    std::wstring root_;
+    std::vector<Item> items_;
+    std::unordered_set<std::wstring> collapsed_;
+    int hover_ = -1;
+    int pressed_ = -1;
+    float scroll_ = 0.0f;
+};
+
+// ---------------------------------------------------------------------------
+// Root: manual layout. Also answers the host's caption query.
 // ---------------------------------------------------------------------------
 class RootWidget final : public wui::Widget {
 public:
@@ -331,7 +450,8 @@ public:
                std::shared_ptr<ToolBarWidget> tools, std::shared_ptr<SourceEditorWidget> source,
                std::shared_ptr<PreviewWidget> preview, std::shared_ptr<SplitterWidget> splitter,
                std::shared_ptr<StatusBarWidget> status, std::shared_ptr<FindBarWidget> find,
-               std::shared_ptr<WelcomeWidget> welcome);
+               std::shared_ptr<WelcomeWidget> welcome, std::shared_ptr<TabBarWidget> tabs,
+               std::shared_ptr<SidebarWidget> sidebar);
 
     void OnPaint(wui::PaintCtx&, const wui::ThemePalette&) override {}
     wui::Size Measure(const wui::Size& available) override;
@@ -348,6 +468,8 @@ private:
     std::shared_ptr<StatusBarWidget> status_;
     std::shared_ptr<FindBarWidget> find_;
     std::shared_ptr<WelcomeWidget> welcome_;
+    std::shared_ptr<TabBarWidget> tabs_;
+    std::shared_ptr<SidebarWidget> sidebar_;
     wui::Size available_{};
 };
 
