@@ -38,8 +38,15 @@ constexpr HexPalette kMocha = {
     0xFBF7F3, 0xFFFFFF, 0xF0E4D8, 0x3A2E26, 0x7A675A, 0x94816F,
     0x96563D, 0xFFFFFF, 0xF6EFE8, 0xF6EFE8, 0xEFE4D8, 0xF0DCCD};
 
-// New default: velora forest (0xfdfffc / 0xf5f8f3 / 0x303831 / 0x287a3d /
-// 0xdcecd6) blended with solomd sepia's low-glare paper reading tone.
+// Default paper theme tuned against ScreenShot_2026-12-10_150139_742.png:
+// sampled background #FCFCFA, chrome #FDFFFC, text #303831 -- a barely tinted
+// off-white with a restrained green accent instead of a heavy straw colour.
+constexpr HexPalette kPaper = {
+    0xFCFCFA, 0xFDFFFC, 0xE6EAE2, 0x303831, 0x5E6B62, 0x96A097,
+    0x2F8A5B, 0xFFFFFF, 0xF3F5F0, 0xEAEFE8, 0xDFE8DC, 0xE4F0E2};
+
+// Velora forest (0xfdfffc / 0xf5f8f3 / 0x303831 / 0x287a3d / 0xdcecd6)
+// blended with solomd sepia's low-glare paper reading tone.
 constexpr HexPalette kEyeCare = {
     0xF2F6EF, 0xF8FBF6, 0xD7E2D2, 0x2F3A32, 0x5D6B60, 0x8B998D,
     0x3E7A54, 0xF7FCF7, 0xE8F0E5, 0xDCE9D7, 0xCFDFC9, 0xD5E8CE};
@@ -51,6 +58,7 @@ const HexPalette& HexFor(Theme theme) {
         case Theme::Lilac:  return kLilac;
         case Theme::Mocha:  return kMocha;
         case Theme::Dark:   return kNeon;
+        case Theme::Paper:  return kPaper;
         case Theme::EyeCare:
         default:            return kEyeCare;
     }
@@ -67,6 +75,7 @@ wui::Color Rgb(unsigned hex) {
 
 const wchar_t* ThemeName(Theme theme) {
     switch (theme) {
+        case Theme::Paper:   return L"宣纸";
         case Theme::EyeCare: return L"护眼";
         case Theme::Neon:    return L"霓虹蓝";
         case Theme::Bloom:   return L"晨樱";
@@ -74,11 +83,12 @@ const wchar_t* ThemeName(Theme theme) {
         case Theme::Mocha:   return L"奶咖";
         case Theme::Dark:    return L"暗色";
     }
-    return L"护眼";
+    return L"宣纸";
 }
 
 const wchar_t* ThemeShortName(Theme theme) {
     switch (theme) {
+        case Theme::Paper:   return L"宣纸";
         case Theme::EyeCare: return L"护眼";
         case Theme::Neon:    return L"霓虹";
         case Theme::Bloom:   return L"晨樱";
@@ -86,19 +96,20 @@ const wchar_t* ThemeShortName(Theme theme) {
         case Theme::Mocha:   return L"奶咖";
         case Theme::Dark:    return L"暗色";
     }
-    return L"护眼";
+    return L"宣纸";
 }
 
 Theme CycleTheme(Theme theme) {
     switch (theme) {
+        case Theme::Paper:   return Theme::EyeCare;
         case Theme::EyeCare: return Theme::Neon;
         case Theme::Neon:    return Theme::Bloom;
         case Theme::Bloom:   return Theme::Lilac;
         case Theme::Lilac:   return Theme::Mocha;
         case Theme::Mocha:   return Theme::Dark;
-        case Theme::Dark:    return Theme::EyeCare;
+        case Theme::Dark:    return Theme::Paper;
     }
-    return Theme::EyeCare;
+    return Theme::Paper;
 }
 
 bool ThemeIsDark(Theme theme) { return theme == Theme::Dark; }

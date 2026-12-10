@@ -32,6 +32,7 @@ public:
         std::function<bool(float)> onFrame;
         std::function<bool()> onClosing;
         std::function<Theme()> theme;
+        std::function<void(const std::wstring&)> onDropFile;
     };
 
     static JmarkHost* Instance() { return instance_; }

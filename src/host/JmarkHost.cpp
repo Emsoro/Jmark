@@ -255,6 +255,7 @@ int JmarkHost::Run(HINSTANCE instance, wui::WidgetPtr root, const Options& optio
         return 1;
     }
     ApplyWindowIcon(hwnd_, instance);
+    DragAcceptFiles(hwnd_, TRUE);
     scale_ = static_cast<float>(GetDpiForWindow(hwnd_)) / 96.0f;
     ShowWindow(hwnd_, SW_SHOW);
     UpdateWindow(hwnd_);
@@ -462,6 +463,18 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetTimer(hwnd, 1, 16, nullptr);
         wui::TextInputSystem::Set(wui::CreateWin32TextInputService(hwnd));
         return 0;
+
+    case WM_DROPFILES: {
+        const HDROP drop = reinterpret_cast<HDROP>(wp);
+        wchar_t path[MAX_PATH]{};
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        if (count > 0 && DragQueryFileW(drop, 0, path, MAX_PATH) > 0 &&
+            self->options_.onDropFile) {
+            self->options_.onDropFile(std::wstring(path));
+        }
+        DragFinish(drop);
+        return 0;
+    }
 
     case WM_TIMER: {
         static LARGE_INTEGER last{}, freq{};

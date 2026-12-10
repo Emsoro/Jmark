@@ -89,6 +89,7 @@ public:
     bool OnKeyDown(int vk, int modifiers) override;
     bool OnChar(wchar_t ch) override;
     bool Focusable() const override { return true; }
+    void RevealCaret();
     wui::CompositionCaret ImeCaret() const override;
     void SetComposition(const std::wstring& text) override;
     void CommitComposition(const std::wstring& text) override;
@@ -157,10 +158,13 @@ private:
         size_t rows = 0;
     };
     struct EditRow {
-        size_t block = static_cast<size_t>(-1);
         size_t line = 0;
+        size_t contentStart = 0; // absolute offset after block marker
         float top = 0.0f;
         float height = 0.0f;
+        float fontSize = 0.0f;
+        int weight = 0;
+        float textLeft = 0.0f;
     };
 
     float PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,

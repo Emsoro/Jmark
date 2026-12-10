@@ -4,7 +4,9 @@
 #include <shellapi.h>
 #undef DrawText
 
+#include <algorithm>
 #include <chrono>
+#include <cwctype>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -46,6 +48,25 @@ std::wstring FindSample() {
     return {};
 }
 
+size_t TableCellOffset(const std::string& text, size_t line, size_t col) {
+    size_t start = 0;
+    for (size_t i = 0; i < line; ++i) {
+        const size_t nl = text.find('\n', start);
+        if (nl == std::string::npos) return text.size();
+        start = nl + 1;
+    }
+    size_t pipes = 0;
+    for (size_t p = start; p < text.size() && text[p] != '\n'; ++p) {
+        if (text[p] != '|') continue;
+        if (++pipes == col + 1) {
+            ++p;
+            while (p < text.size() && text[p] == ' ') ++p;
+            return p;
+        }
+    }
+    return std::min(text.size(), start);
+}
+
 void ApplyTableCommand(jrim::AppState& state, jrim::Command cmd) {
     if (state.tableBlock >= state.doc.blocks.size()) return;
     const jrim::Block block = state.doc.blocks[state.tableBlock];
@@ -55,16 +76,34 @@ void ApplyTableCommand(jrim::AppState& state, jrim::Command cmd) {
         state.buffer.Slice(block.start, block.end - block.start));
     const size_t row = std::min(state.tableRow, table.rows.size() > 0 ? table.rows.size() - 1 : 0);
     const size_t col = std::min(state.tableCol, table.header.size() > 0 ? table.header.size() - 1 : 0);
+    size_t targetRow = row;
+    size_t targetCol = col;
     switch (cmd) {
-        case jrim::Command::RowAbove:  jrim::InsertRow(table, row, true); break;
-        case jrim::Command::RowBelow:  jrim::InsertRow(table, row, false); break;
-        case jrim::Command::RowDelete: jrim::DeleteRow(table, row); break;
-        case jrim::Command::ColLeft:   jrim::InsertColumn(table, col, true); break;
-        case jrim::Command::ColRight:  jrim::InsertColumn(table, col, false); break;
-        case jrim::Command::ColDelete: jrim::DeleteColumn(table, col); break;
+        case jrim::Command::RowAbove:
+            jrim::InsertRow(table, row, true); targetRow = row; targetCol = 0; break;
+        case jrim::Command::RowBelow:
+            jrim::InsertRow(table, row, false); targetRow = row + 1; targetCol = 0; break;
+        case jrim::Command::RowDelete:
+            jrim::DeleteRow(table, row); targetRow = row; targetCol = 0; break;
+        case jrim::Command::ColLeft:
+            jrim::InsertColumn(table, col, true); break;
+        case jrim::Command::ColRight:
+            jrim::InsertColumn(table, col, false); targetCol = col + 1; break;
+        case jrim::Command::ColDelete:
+            jrim::DeleteColumn(table, col); break;
         default: return;
     }
-    state.EditAt(block.start, block.end - block.start, jrim::SerializeTable(table));
+    targetRow = std::min(targetRow, table.rows.empty() ? 0 : table.rows.size() - 1);
+    targetCol = std::min(targetCol, table.header.empty() ? 0 : table.header.size() - 1);
+    const std::string serialized = jrim::SerializeTable(table);
+    const size_t line = table.rows.empty() ? 0 : targetRow + 2;
+    const size_t cell = TableCellOffset(serialized, line, targetCol);
+
+    state.EditAt(block.start, block.end - block.start, serialized);
+    state.caret = block.start + cell;
+    state.selAnchor = static_cast<size_t>(-1);
+    state.tableRow = targetRow;
+    state.tableCol = targetCol;
 }
 
 } // namespace
@@ -87,6 +126,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     wui::SetFileDialogService(dialogs.get());
 
     auto host = std::make_unique<JmarkHost>();
+    std::shared_ptr<SourceEditorWidget> source;
     std::vector<wui::RefPtr> commands;
     auto command = [&](std::function<void()> fn) -> wui::RefPtr {
         auto c = std::make_shared<wui::RelayCommand>(std::move(fn));
@@ -140,13 +180,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                     L"Ctrl+N 新建  Ctrl+O 打开  Ctrl+S 保存  Ctrl+Shift+S 另存为\n"
                     L"Ctrl+Z/Y 撤销/重做  Ctrl+A/C/V/X 全选/复制/粘贴/剪切\n"
                     L"Ctrl+F 查找  F3/Shift+F3 下一个/上一个\n"
-                    L"主题循环：护眼 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 暗色\n"
-                    L"标题栏「即时渲染 / 分栏」可切换模式；文件/编辑/视图菜单包含全部命令。",
+                    L"主题循环：宣纸 / 护眼 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 暗色\n"
+                    L"标题栏「即时 / 分屏」可切换模式；文件/编辑/视图菜单包含全部命令；"
+                    L"支持拖拽 md 文件到窗口打开。",
                     L"JmarkRimix 快捷键", MB_OK | MB_ICONINFORMATION);
                 break;
             case Command::RowAbove: case Command::RowBelow: case Command::RowDelete:
             case Command::ColLeft: case Command::ColRight: case Command::ColDelete:
                 ApplyTableCommand(*state, cmd);
+                if (source) {
+                    host->FocusWidget(source.get());
+                    source->RevealCaret();
+                }
                 break;
         }
         if (auto* root = host->Window()) InvalidateRect(root, nullptr, FALSE);
@@ -155,7 +200,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     auto title = std::make_shared<TitleBarWidget>(state);
     auto tools = std::make_shared<ToolBarWidget>(state);
-    auto source = std::make_shared<SourceEditorWidget>(state);
+    source = std::make_shared<SourceEditorWidget>(state);
     auto preview = std::make_shared<PreviewWidget>(state);
     auto splitter = std::make_shared<SplitterWidget>(state);
     auto status = std::make_shared<StatusBarWidget>(state);
@@ -226,8 +271,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 const std::wstring themeLabel = std::wstring(L"主题: ") +
                     ThemeName(state->theme) + L"  (点击切换)";
                 items = {menuItem(L"源码模式", nullptr, Command::ModeSource),
-                         menuItem(L"分栏模式", nullptr, Command::ModeSplit),
-                         menuItem(L"即时渲染", nullptr, Command::ModePreview),
+                         menuItem(L"分屏模式", nullptr, Command::ModeSplit),
+                         menuItem(L"即时模式", nullptr, Command::ModePreview),
                          separator(),
                          menuItem(themeLabel.c_str(), nullptr, Command::Theme)};
                 break;
@@ -279,6 +324,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     JmarkHost::Options options;
     options.title = L"JmarkRimix — 原生 Markdown 编辑器";
     options.theme = [state]() { return state->theme; };
+    options.onDropFile = [&](const std::wstring& path) {
+        std::wstring ext = std::filesystem::path(path).extension().wstring();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) {
+            return static_cast<wchar_t>(std::towlower(c));
+        });
+        if (ext != L".md" && ext != L".markdown" && ext != L".txt") return;
+        if (state->OpenFile(path)) state->OnCommand(Command::ModeSplit);
+    };
     options.accelerators = {
         {L"Ctrl+N", command([run]() { run(Command::New); })},
         {L"Ctrl+O", command([run]() { run(Command::Open); })},

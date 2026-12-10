@@ -7,9 +7,9 @@
 
 namespace jrim {
 
-enum class Theme : unsigned char { EyeCare, Neon, Bloom, Lilac, Mocha, Dark };
+enum class Theme : unsigned char { Paper, EyeCare, Neon, Bloom, Lilac, Mocha, Dark };
 
-constexpr Theme kDefaultTheme = Theme::EyeCare;
+constexpr Theme kDefaultTheme = Theme::Paper;
 
 wui::Color Rgb(unsigned hex);
 const wchar_t* ThemeName(Theme theme);
