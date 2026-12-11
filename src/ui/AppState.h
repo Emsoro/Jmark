@@ -38,7 +38,9 @@ struct EditOp {
 
 // Everything that belongs to one editor tab. Theme and window state are global.
 struct DocSnapshot {
-    std::string text;
+    // Shares chunks with the live buffer (copy-on-write), so switching tabs or
+    // auto-saving no longer duplicates the document text.
+    std::shared_ptr<const BufferSnapshot> text;
     std::wstring filePath;
     std::wstring fileName = L"未命名.md";
     bool dirty = false;
@@ -151,8 +153,16 @@ struct AppState {
 
 private:
     void InvalidateFrom(size_t firstLine);
+    // Keeps findMatches/findMarks in step with an edit so replace/jump never
+    // lands on a stale offset.
+    void AdjustFindAfterEdit(size_t offset, size_t removeLen, size_t insertLen);
 
     size_t appliedBlocks_ = 0;
 };
+
+// Writes `snapshot` through a temporary file and renames it over `path`, so a
+// failed save can never truncate the original. Returns the real result.
+bool WriteTextAtomic(const std::wstring& path,
+                     const std::shared_ptr<const BufferSnapshot>& snapshot);
 
 } // namespace jrim

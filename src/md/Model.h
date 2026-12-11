@@ -49,7 +49,12 @@ struct Doc {
     const Block* BlockForLine(size_t line) const {
         if (line >= lineToBlock.size()) return nullptr;
         const int i = lineToBlock[line];
-        return i >= 0 && static_cast<size_t>(i) < blocks.size() ? &blocks[static_cast<size_t>(i)] : nullptr;
+        if (i < 0 || static_cast<size_t>(i) >= blocks.size()) return nullptr;
+        // The map is intentionally allowed to hold stale entries after an edit
+        // (clearing a suffix of it would be O(document)); an entry only counts
+        // when the block really still spans the line.
+        const Block& b = blocks[static_cast<size_t>(i)];
+        return line >= b.lineBegin && line < b.lineEnd ? &b : nullptr;
     }
 };
 

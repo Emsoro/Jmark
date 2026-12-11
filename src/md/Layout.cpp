@@ -16,6 +16,27 @@ void RowFenwick::Init(size_t count, float height) {
     }
 }
 
+void RowFenwick::Resize(size_t count, float height) {
+    const size_t old = heights_.size();
+    if (count == old) return;
+    if (count < old) {
+        for (size_t i = old; i > count; --i) {
+            const float h = heights_[i - 1];
+            heights_.pop_back();
+            total_ -= h;
+            for (size_t p = i; p < tree_.size(); p += p & (~p + 1)) tree_[p] -= h;
+        }
+        tree_.resize(count + 1);
+        return;
+    }
+    heights_.resize(count, height);
+    tree_.resize(count + 1, 0.0f);
+    for (size_t i = old; i < count; ++i) {
+        total_ += height;
+        for (size_t p = i + 1; p < tree_.size(); p += p & (~p + 1)) tree_[p] += height;
+    }
+}
+
 float RowFenwick::Prefix(size_t i) const {
     i = std::min(i, heights_.size());
     float sum = 0.0f;

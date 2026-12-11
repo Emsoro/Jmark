@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <ostream>
 #include <utility>
 
 namespace jrim {
@@ -16,10 +17,23 @@ size_t CountChars(const std::string& text) {
     return n;
 }
 
-void SplitInto(const std::string& text, size_t begin, size_t end,
-               std::vector<Chunk>& out, uint32_t nlBase) {
+size_t CountCharsIn(const Chunk& c, size_t from, size_t to) {
+    to = std::min(to, c.bytes.size());
+    size_t n = 0;
+    for (size_t i = from; i < to; ++i) {
+        if ((static_cast<unsigned char>(c.bytes[i]) & 0xC0) != 0x80) ++n;
+    }
+    return n;
+}
+
+// Number of newline offsets strictly below `limit`.
+size_t NewlinesBefore(const std::vector<uint32_t>& nl, size_t limit) {
+    return static_cast<size_t>(
+        std::lower_bound(nl.begin(), nl.end(), static_cast<uint32_t>(limit)) - nl.begin());
+}
+
+void SplitInto(const std::string& text, size_t begin, size_t end, std::vector<Chunk>& out) {
     Chunk c;
-    c.nlBefore = nlBase;
     c.bytes.assign(text, begin, end - begin);
     for (size_t i = 0; i < c.bytes.size(); ++i) {
         if (c.bytes[i] == '\n') c.nl.push_back(static_cast<uint32_t>(i));
@@ -29,16 +43,34 @@ void SplitInto(const std::string& text, size_t begin, size_t end,
 
 } // namespace
 
+std::string BufferSnapshot::Text() const {
+    std::string out;
+    out.reserve(size);
+    for (const auto& chunk : chunks) {
+        if (chunk) out.append(chunk->bytes);
+    }
+    return out;
+}
+
+bool BufferSnapshot::WriteTo(std::ostream& out) const {
+    for (const auto& chunk : chunks) {
+        if (!chunk || chunk->bytes.empty()) continue;
+        out.write(chunk->bytes.data(), static_cast<std::streamsize>(chunk->bytes.size()));
+        if (!out) return false;
+    }
+    return static_cast<bool>(out);
+}
+
 void TextBuffer::Assign(std::string text) {
     chunks_.clear();
-    starts_.clear();
-    size_ = text.size();
     charCount_ = CountChars(text);
-    if (!text.empty()) {
-        for (size_t p = 0; p < text.size(); p += kChunkBytes) {
-            SplitInto(text, p, std::min(p + kChunkBytes, text.size()), chunks_, 0);
-        }
+    size_ = text.size();
+    std::vector<Chunk> built;
+    for (size_t p = 0; p < text.size(); p += kChunkBytes) {
+        SplitInto(text, p, std::min(p + kChunkBytes, text.size()), built);
     }
+    chunks_.reserve(built.size());
+    for (auto& c : built) chunks_.push_back(std::make_shared<Chunk>(std::move(c)));
     Reindex();
 }
 
@@ -46,15 +78,56 @@ void TextBuffer::Clear() { Assign({}); }
 
 void TextBuffer::Reindex() {
     starts_.resize(chunks_.size());
+    nlBefore_.resize(chunks_.size());
     uint64_t start = 0;
     uint32_t nl = 0;
     for (size_t i = 0; i < chunks_.size(); ++i) {
         starts_[i] = start;
-        chunks_[i].nlBefore = nl;
-        start += chunks_[i].bytes.size();
-        nl += static_cast<uint32_t>(chunks_[i].nl.size());
+        nlBefore_[i] = nl;
+        start += chunks_[i]->bytes.size();
+        nl += static_cast<uint32_t>(chunks_[i]->nl.size());
     }
+    size_ = static_cast<size_t>(start);
     lineCount_ = static_cast<size_t>(nl) + 1;
+}
+
+std::shared_ptr<const BufferSnapshot> TextBuffer::Snapshot() const {
+    auto snap = std::make_shared<BufferSnapshot>();
+    snap->chunks = chunks_;
+    snap->starts = starts_;
+    snap->nlBefore = nlBefore_;
+    snap->size = size_;
+    snap->charCount = charCount_;
+    snap->lineCount = lineCount_;
+    return snap;
+}
+
+void TextBuffer::Restore(const std::shared_ptr<const BufferSnapshot>& snapshot) {
+    if (!snapshot) {
+        Clear();
+        return;
+    }
+    // Chunks are immutable by construction, so sharing the snapshot's chunks is
+    // safe even though the live buffer holds a mutable handle to them.
+    chunks_.clear();
+    chunks_.reserve(snapshot->chunks.size());
+    for (const auto& chunk : snapshot->chunks) {
+        chunks_.push_back(std::const_pointer_cast<Chunk>(chunk));
+    }
+    starts_ = snapshot->starts;
+    nlBefore_ = snapshot->nlBefore;
+    size_ = snapshot->size;
+    charCount_ = snapshot->charCount;
+    lineCount_ = snapshot->lineCount;
+}
+
+bool TextBuffer::WriteTo(std::ostream& out) const {
+    for (const auto& chunk : chunks_) {
+        if (!chunk || chunk->bytes.empty()) continue;
+        out.write(chunk->bytes.data(), static_cast<std::streamsize>(chunk->bytes.size()));
+        if (!out) return false;
+    }
+    return static_cast<bool>(out);
 }
 
 size_t TextBuffer::ChunkOf(size_t off) const {
@@ -68,7 +141,7 @@ char TextBuffer::At(size_t off) const {
     if (off >= size_ || chunks_.empty()) return '\0';
     const size_t ci = ChunkOf(off);
     const size_t rel = off - static_cast<size_t>(starts_[ci]);
-    return rel < chunks_[ci].bytes.size() ? chunks_[ci].bytes[rel] : '\n';
+    return rel < chunks_[ci]->bytes.size() ? chunks_[ci]->bytes[rel] : '\n';
 }
 
 size_t TextBuffer::PrevCodePoint(size_t off) const {
@@ -94,10 +167,15 @@ std::string TextBuffer::Slice(size_t off, size_t len) const {
     out.reserve(len);
     size_t ci = ChunkOf(off);
     while (len > 0 && ci < chunks_.size()) {
+        const auto& bytes = chunks_[ci]->bytes;
         const size_t base = static_cast<size_t>(starts_[ci]);
         const size_t rel = off > base ? off - base : 0;
-        const size_t take = std::min(len, chunks_[ci].bytes.size() - rel);
-        if (take > 0) out.append(chunks_[ci].bytes, rel, take);
+        if (rel >= bytes.size()) {
+            ++ci;
+            continue;
+        }
+        const size_t take = std::min(len, bytes.size() - rel);
+        out.append(bytes, rel, take);
         off += take;
         len -= take;
         ++ci;
@@ -116,15 +194,18 @@ size_t TextBuffer::LineStart(size_t line) const {
     if (line == 0) return 0;
     // Find the chunk containing newline number (line-1).
     const uint32_t target = static_cast<uint32_t>(line - 1);
-    auto it = std::upper_bound(chunks_.begin(), chunks_.end(), target,
-        [](uint32_t value, const Chunk& c) { return value < c.nlBefore + c.nl.size(); });
-    if (it == chunks_.end()) return size_;
-    const size_t ci = static_cast<size_t>(it - chunks_.begin());
-    const uint32_t within = target - chunks_[ci].nlBefore;
-    if (within < chunks_[ci].nl.size()) {
-        return static_cast<size_t>(starts_[ci]) + chunks_[ci].nl[within] + 1;
+    auto it = std::upper_bound(nlBefore_.begin(), nlBefore_.end(), target,
+        [](uint32_t value, uint32_t base) { return value < base; });
+    if (it == nlBefore_.begin() || it > nlBefore_.end()) return size_;
+    size_t ci = static_cast<size_t>(it - nlBefore_.begin() - 1);
+    if (ci >= chunks_.size()) return size_;
+    const uint32_t within = target - nlBefore_[ci];
+    const auto& nl = chunks_[ci]->nl;
+    if (within < nl.size()) {
+        return static_cast<size_t>(starts_[ci]) + nl[within] + 1;
     }
-    return static_cast<size_t>(starts_[ci]) + chunks_[ci].bytes.size();
+    // The newline is not inside this chunk: the next chunk starts the line.
+    return static_cast<size_t>(starts_[ci]) + chunks_[ci]->bytes.size();
 }
 
 size_t TextBuffer::LineEnd(size_t line) const {
@@ -140,12 +221,11 @@ size_t TextBuffer::LineOf(size_t off) const {
     if (off == size_) return lineCount_ - 1;
     const size_t ci = ChunkOf(off);
     const size_t rel = off - static_cast<size_t>(starts_[ci]);
-    const auto& nl = chunks_[ci].nl;
+    const auto& nl = chunks_[ci]->nl;
     // The newline byte belongs to the line it terminates. lower_bound keeps
     // LineOf(LineEnd(line)) == line instead of jumping to the next line.
-    const size_t within = static_cast<size_t>(
-        std::lower_bound(nl.begin(), nl.end(), static_cast<uint32_t>(rel)) - nl.begin());
-    return static_cast<size_t>(chunks_[ci].nlBefore) + within;
+    const size_t within = NewlinesBefore(nl, rel);
+    return static_cast<size_t>(nlBefore_[ci]) + within;
 }
 
 size_t TextBuffer::Find(size_t from, const std::string& needle) const {
@@ -161,10 +241,11 @@ size_t TextBuffer::Find(size_t from, const std::string& needle) const {
 
     std::string tail;
     size_t tailStart = 0;
-    for (size_t ci = ChunkOf(from); ci < chunks_.size(); ++ci) {
-        const std::string& bytes = chunks_[ci].bytes;
+    const size_t fromChunk = ChunkOf(from);
+    for (size_t ci = fromChunk; ci < chunks_.size(); ++ci) {
+        const std::string& bytes = chunks_[ci]->bytes;
         const size_t base = static_cast<size_t>(starts_[ci]);
-        const size_t localFrom = (ci == ChunkOf(from) && base <= from) ? from - base : 0;
+        const size_t localFrom = (ci == fromChunk && base <= from) ? from - base : 0;
         std::string hay = tail;
         hay.append(bytes, localFrom, std::string::npos);
         const size_t hayStart = tail.empty() ? base + localFrom : tailStart;
@@ -187,6 +268,29 @@ size_t TextBuffer::Find(size_t from, const std::string& needle) const {
     return std::string::npos;
 }
 
+void TextBuffer::AppendChunks(const std::string& text) {
+    if (text.empty()) return;
+    std::vector<Chunk> built;
+    for (size_t p = 0; p < text.size(); p += kChunkBytes) {
+        SplitInto(text, p, std::min(p + kChunkBytes, text.size()), built);
+    }
+    uint64_t start = size_;
+    uint32_t nl = static_cast<uint32_t>(lineCount_ - 1);
+    chunks_.reserve(chunks_.size() + built.size());
+    starts_.reserve(starts_.size() + built.size());
+    nlBefore_.reserve(nlBefore_.size() + built.size());
+    for (auto& c : built) {
+        starts_.push_back(start);
+        nlBefore_.push_back(nl);
+        start += c.bytes.size();
+        nl += static_cast<uint32_t>(c.nl.size());
+        chunks_.push_back(std::make_shared<Chunk>(std::move(c)));
+    }
+    size_ += text.size();
+    charCount_ += CountChars(text);
+    lineCount_ = static_cast<size_t>(nl) + 1;
+}
+
 size_t TextBuffer::Edit(size_t off, size_t removeLen, const std::string& insert) {
     off = std::min(off, size_);
     removeLen = std::min(removeLen, size_ - off);
@@ -197,36 +301,90 @@ size_t TextBuffer::Edit(size_t off, size_t removeLen, const std::string& insert)
         return 0;
     }
 
-    const size_t removedChars = CountChars(Slice(off, removeLen));
-    const size_t ci = ChunkOf(off);
+    // Pure append at EOF: only the new chunks are built, nothing is re-indexed.
+    if (removeLen == 0 && off == size_) {
+        AppendChunks(insert);
+        return firstLine;
+    }
+
     const size_t end = off + removeLen;
-    const size_t cj = removeLen == 0 ? ci : ChunkOf(end == size_ ? size_ - 1 : end);
+    const size_t ci = ChunkOf(off);
+    const size_t cj = removeLen == 0 ? ci : ChunkOf(end - 1);
+    const size_t cStart = static_cast<size_t>(starts_[ci]);
+    const size_t cjStart = static_cast<size_t>(starts_[cj]);
+    const size_t headLen = off - cStart;
+    const size_t tailAt = end > cjStart ? end - cjStart : 0;
+    const std::string& ciBytes = chunks_[ci]->bytes;
+    const std::string& cjBytes = chunks_[cj]->bytes;
 
     std::string replacement;
-    const size_t cStart = static_cast<size_t>(starts_[ci]);
-    replacement.append(chunks_[ci].bytes, 0, off > cStart ? off - cStart : 0);
+    replacement.reserve(headLen + insert.size() + cjBytes.size() - std::min(tailAt, cjBytes.size()));
+    replacement.append(ciBytes, 0, std::min(headLen, ciBytes.size()));
     replacement.append(insert);
-    const size_t cjStart = static_cast<size_t>(starts_[cj]);
-    const size_t tailAt = end > cjStart ? end - cjStart : 0;
-    if (tailAt < chunks_[cj].bytes.size()) {
-        replacement.append(chunks_[cj].bytes, tailAt, chunks_[cj].bytes.size() - tailAt);
+    if (tailAt < cjBytes.size()) replacement.append(cjBytes, tailAt, std::string::npos);
+
+    // Characters and newlines that the replaced span contributed.
+    size_t removedChars = 0;
+    uint32_t removedNewlines = 0;
+    for (size_t i = ci; i <= cj; ++i) {
+        const auto& chunk = *chunks_[i];
+        const size_t lo = i == ci ? headLen : 0;
+        const size_t hi = i == cj ? tailAt : chunk.bytes.size();
+        removedChars += CountCharsIn(chunk, lo, hi);
+        removedNewlines += static_cast<uint32_t>(NewlinesBefore(chunk.nl, hi) -
+                                                 NewlinesBefore(chunk.nl, lo));
     }
 
-    std::vector<Chunk> rebuilt;
-    rebuilt.reserve(ci + 1 + (replacement.size() + kChunkBytes - 1) / kChunkBytes +
-                    (chunks_.size() - cj - 1));
-    for (size_t i = 0; i < ci; ++i) rebuilt.push_back(chunks_[i]);
+    std::vector<Chunk> middle;
     for (size_t p = 0; p < replacement.size(); p += kChunkBytes) {
-        SplitInto(replacement, p, std::min(p + kChunkBytes, replacement.size()), rebuilt, 0);
+        SplitInto(replacement, p, std::min(p + kChunkBytes, replacement.size()), middle);
     }
-    for (size_t i = cj + 1; i < chunks_.size(); ++i) rebuilt.push_back(chunks_[i]);
+
+    const size_t tailCount = chunks_.size() - cj - 1;
+    std::vector<std::shared_ptr<Chunk>> nextChunks;
+    std::vector<uint64_t> nextStarts;
+    std::vector<uint32_t> nextNl;
+    nextChunks.reserve(ci + middle.size() + tailCount + 1);
+    nextStarts.reserve(ci + middle.size() + tailCount + 1);
+    nextNl.reserve(ci + middle.size() + tailCount + 1);
+
+    // Prefix chunks are shared through shared_ptr, not deep copied.
+    for (size_t i = 0; i < ci; ++i) {
+        nextChunks.push_back(chunks_[i]);
+        nextStarts.push_back(starts_[i]);
+        nextNl.push_back(nlBefore_[i]);
+    }
+    uint64_t start = cStart;   // `replacement` starts at chunk ci's first byte
+    uint32_t nl = nlBefore_[ci];
+    for (auto& c : middle) {
+        nextStarts.push_back(start);
+        nextNl.push_back(nl);
+        start += c.bytes.size();
+        nl += static_cast<uint32_t>(c.nl.size());
+        nextChunks.push_back(std::make_shared<Chunk>(std::move(c)));
+    }
+    // Suffix chunks keep their identity; only their absolute offsets shift.
+    for (size_t i = cj + 1; i < chunks_.size(); ++i) {
+        nextChunks.push_back(chunks_[i]);
+        nextStarts.push_back(start);
+        nextNl.push_back(nl);
+        start += chunks_[i]->bytes.size();
+        nl += static_cast<uint32_t>(chunks_[i]->nl.size());
+    }
 
     // An empty replacement with no tail and no prefix leaves no chunk at all.
-    if (rebuilt.empty()) rebuilt.emplace_back();
-    chunks_ = std::move(rebuilt);
-    size_ = size_ - removeLen + insert.size();
+    if (nextChunks.empty()) {
+        nextChunks.push_back(std::make_shared<Chunk>());
+        nextStarts.push_back(0);
+        nextNl.push_back(0);
+    }
+
+    chunks_ = std::move(nextChunks);
+    starts_ = std::move(nextStarts);
+    nlBefore_ = std::move(nextNl);
+    size_ = static_cast<size_t>(start);
     charCount_ = charCount_ - removedChars + CountChars(insert);
-    Reindex();
+    lineCount_ = static_cast<size_t>(nl) + 1;
     return firstLine;
 }
 

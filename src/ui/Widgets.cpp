@@ -2337,10 +2337,11 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
 
     const auto visible = RenderedWindow(state_->rows, state_->previewScroll, b.h, 2);
     // Continuation lines of a multi-line block are normally given height 0 by the
-    // parser, but InvalidateFrom resets every row height on each keystroke. Until
-    // the parser catches up those lines look standalone and would be drawn a
-    // second time as raw text on top of their block (a stray marker with a
-    // heading-sized caret next to it). Remember where the painted block ends.
+    // parser, but an edit invalidates only the rows it touches and the parser
+    // re-applies heights over the next frames. Until it catches up those lines
+    // can look standalone and would be drawn a second time as raw text on top of
+    // their block (a stray marker with a heading-sized caret next to it).
+    // Remember where the painted block ends.
     size_t paintedThrough = 0;
     for (size_t row = visible.first; row < visible.last; ++row) {
         if (row < paintedThrough) continue;

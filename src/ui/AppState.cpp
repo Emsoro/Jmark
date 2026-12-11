@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <regex>
@@ -61,7 +62,7 @@ void AppState::SetText(std::string text, bool resetUndo) {
 
 DocSnapshot AppState::Capture() const {
     DocSnapshot s;
-    s.text = buffer.Slice(0, buffer.Size());
+    s.text = buffer.Snapshot();
     s.filePath = filePath;
     s.fileName = fileName;
     s.dirty = dirty;
@@ -92,7 +93,12 @@ DocSnapshot AppState::Capture() const {
 }
 
 void AppState::Restore(const DocSnapshot& s) {
-    SetText(s.text, false);
+    buffer.Restore(s.text);
+    doc.Reset(buffer.LineCount());
+    parser = std::make_unique<Parser>(buffer, doc);
+    appliedBlocks_ = 0;
+    parsedBlocks = 0;
+    rows.Init(buffer.LineCount(), kLineHeight);
     filePath = s.filePath;
     fileName = s.fileName;
     dirty = s.dirty;
@@ -127,16 +133,57 @@ void AppState::Restore(const DocSnapshot& s) {
 void AppState::InvalidateFrom(size_t firstLine) {
     const Block* containing = doc.BlockForLine(firstLine);
     const size_t start = containing ? containing->lineBegin : firstLine;
+    const size_t lineCount = buffer.LineCount();
+
+    // The line -> block map has to follow the new line count. Without this the
+    // lines an edit inserted stayed unmapped (-1) and the preview kept drawing
+    // them as raw text until the whole document was reloaded.
+    if (doc.lineToBlock.size() != lineCount) {
+        doc.lineToBlock.resize(lineCount, -1);
+    }
+
     doc.revision++;
     doc.scanLine = std::min(doc.scanLine, start);
-    for (size_t l = start; l < doc.lineToBlock.size(); ++l) doc.lineToBlock[l] = -1;
-    while (!doc.blocks.empty() && doc.blocks.back().lineBegin >= start) {
-        doc.blocks.pop_back();
-    }
+
+    // Drop the blocks that started at/after the edit in one shot instead of
+    // walking the whole suffix. Their lineToBlock entries are left in place
+    // (clearing them is O(document)); BlockForLine() ignores stale entries that
+    // no longer span the line and the parser overwrites them as it re-parses.
+    const auto first = std::lower_bound(doc.blocks.begin(), doc.blocks.end(), start,
+        [](const Block& b, size_t line) { return b.lineBegin < line; });
+    doc.blocks.resize(static_cast<size_t>(first - doc.blocks.begin()));
+
     if (parser) parser->ResetContinuation();
-    appliedBlocks_ = 0;
+    appliedBlocks_ = doc.blocks.size();
     parsedBlocks = doc.blocks.size();
-    rows.Init(buffer.LineCount(), kLineHeight);
+
+    // Keep the existing heights: RowFenwick::Resize is O(changed rows × log n)
+    // and the parser re-applies the real heights for the re-parsed spans on the
+    // next frame. A full Init() here made every keystroke O(total lines).
+    rows.Resize(lineCount, kLineHeight);
+}
+
+void AppState::AdjustFindAfterEdit(size_t offset, size_t removeLen, size_t insertLen) {
+    if (findMatches.empty() && findMarks.empty()) return;
+    const auto adjust = [&](std::vector<std::pair<size_t, size_t>>& list) {
+        std::vector<std::pair<size_t, size_t>> next;
+        next.reserve(list.size());
+        for (const auto& match : list) {
+            if (match.first + match.second <= offset) {
+                next.push_back(match);                              // before the edit
+            } else if (match.first >= offset + removeLen) {
+                next.push_back({match.first + insertLen - removeLen, match.second});
+            }
+            // Anything overlapping the edit is dropped; RefreshFindMatches()
+            // rebuilds the list from the new text when it is next needed.
+        }
+        list = std::move(next);
+    };
+    adjust(findMatches);
+    adjust(findMarks);
+    findMatchCount = findMatches.size();
+    findHit = std::min(findHit, findMatchCount);
+    findPos = findHit == 0 ? static_cast<size_t>(-1) : findMatches[findHit - 1].first;
 }
 
 void AppState::EditAt(size_t offset, size_t removeLen, const std::string& insert) {
@@ -161,6 +208,7 @@ void AppState::EditAt(size_t offset, size_t removeLen, const std::string& insert
     }
     redo.clear();
 
+    AdjustFindAfterEdit(offset, removeLen, insert.size());
     InvalidateFrom(firstLine);
     caret = offset + insert.size();
     caretColumn = 0;
@@ -175,6 +223,7 @@ void AppState::Undo() {
     const size_t firstLine = buffer.LineOf(op.offset);
     buffer.Edit(op.offset, op.inserted.size(), op.removed);
     redo.push_back(op);
+    AdjustFindAfterEdit(op.offset, op.inserted.size(), op.removed.size());
     InvalidateFrom(firstLine);
     caret = op.caretBefore;
     selAnchor = static_cast<size_t>(-1);
@@ -188,6 +237,7 @@ void AppState::Redo() {
     buffer.Edit(op.offset, op.removed.size(), op.inserted);
     undo.push_back(op);
     const size_t firstLine = buffer.LineOf(op.offset);
+    AdjustFindAfterEdit(op.offset, op.removed.size(), op.inserted.size());
     InvalidateFrom(firstLine);
     caret = op.caretAfter;
     dirty = true;
@@ -214,12 +264,35 @@ bool AppState::OpenFile(const std::wstring& path) {
     return true;
 }
 
+bool WriteTextAtomic(const std::wstring& path,
+                     const std::shared_ptr<const BufferSnapshot>& snapshot) {
+    if (path.empty() || !snapshot) return false;
+    std::error_code ec;
+    const std::wstring tmp = path + L".jmark-tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        if (!snapshot->WriteTo(out) || !out.flush()) {
+            out.close();
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+        out.close();
+        if (!out) {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    }
+    std::filesystem::rename(tmp, std::filesystem::path(path), ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
 bool AppState::SaveFile(const std::wstring& path) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    const std::string text = buffer.Slice(0, buffer.Size());
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    out.close();
+    if (!WriteTextAtomic(path, buffer.Snapshot())) return false;
     filePath = path;
     fileName = FileNameOf(path);
     dirty = false;
@@ -254,26 +327,56 @@ void AppState::RefreshFindMatches() {
     findMatchCount = 0;
     findHit = 0;
     findPos = static_cast<size_t>(-1);
-    if (findText.empty()) return;
+    if (findText.empty() || buffer.Empty()) return;
 
-    const std::string text = buffer.Slice(0, buffer.Size());
+    // Scan in windows and never materialise the whole document: a plain search
+    // keeps `needle.size()` bytes of overlap so a match straddling a window
+    // boundary is still found. Results are capped to bound memory.
+    constexpr size_t kWindow = 64 * 1024;
+    constexpr size_t kMaxMatches = 20000;
+    size_t acceptedEnd = 0;
+
     if (findRegex) {
+        constexpr size_t kOverlap = 8 * 1024;
+        std::regex re;
         try {
-            std::regex re(wui::WideToUtf8(findText), std::regex::ECMAScript | std::regex::icase);
-            for (std::sregex_iterator it(text.begin(), text.end(), re), end; it != end; ++it) {
-                const auto m = *it;
-                findMatches.emplace_back(static_cast<size_t>(m.position()),
-                                         static_cast<size_t>(m.length()));
-            }
+            re = std::regex(wui::WideToUtf8(findText),
+                            std::regex::ECMAScript | std::regex::icase);
         } catch (const std::regex_error&) {
             return;
         }
+        for (size_t base = 0; base < buffer.Size() && findMatches.size() < kMaxMatches;
+             base += kWindow) {
+            const std::string hay = buffer.Slice(base, std::min(kWindow + kOverlap,
+                                                               buffer.Size() - base));
+            for (std::sregex_iterator it(hay.begin(), hay.end(), re), end; it != end; ++it) {
+                const auto m = *it;
+                const size_t start = base + static_cast<size_t>(m.position());
+                const size_t length = static_cast<size_t>(m.length());
+                if (start < acceptedEnd) continue;  // reported by the previous window
+                findMatches.emplace_back(start, length);
+                acceptedEnd = start + std::max<size_t>(length, 1);
+                if (findMatches.size() >= kMaxMatches) break;
+            }
+        }
     } else {
         const std::string needle = wui::WideToUtf8(findText);
-        size_t pos = 0;
-        while ((pos = text.find(needle, pos)) != std::string::npos) {
-            findMatches.emplace_back(pos, needle.size());
-            pos += needle.empty() ? 1 : needle.size();
+        if (needle.empty()) return;
+        const size_t overlap = needle.size() > 1 ? needle.size() - 1 : 0;
+        for (size_t base = 0; base < buffer.Size() && findMatches.size() < kMaxMatches;
+             base += kWindow) {
+            const std::string hay = buffer.Slice(base, std::min(kWindow + overlap,
+                                                               buffer.Size() - base));
+            for (size_t pos = hay.find(needle); pos != std::string::npos;) {
+                const size_t start = base + pos;
+                if (start >= base + kWindow) break;  // belongs to the next window
+                if (start >= acceptedEnd) {
+                    findMatches.emplace_back(start, needle.size());
+                    acceptedEnd = start + needle.size();
+                    if (findMatches.size() >= kMaxMatches) break;
+                }
+                pos = hay.find(needle, pos + 1);
+            }
         }
     }
     findMatchCount = findMatches.size();
@@ -320,9 +423,12 @@ size_t AppState::ReplaceCurrent(const std::wstring& with) {
 size_t AppState::ReplaceAll(const std::wstring& with) {
     if (findMatches.empty()) return 0;
     const std::string replacement = wui::WideToUtf8(with);
-    const size_t count = findMatches.size();
+    // EditAt adjusts findMatches incrementally, so walk a copy of the offsets
+    // captured before the first edit.
+    const std::vector<std::pair<size_t, size_t>> matches = findMatches;
+    const size_t count = matches.size();
     size_t shift = 0;
-    for (const auto& match : findMatches) {
+    for (const auto& match : matches) {
         EditAt(match.first + shift, match.second, replacement);
         shift += replacement.size() - match.second;
     }

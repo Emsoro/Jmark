@@ -350,11 +350,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     auto writeSnapshot = [](const DocSnapshot& tab) -> bool {
         if (tab.filePath.empty()) return false;
-        std::ofstream out(tab.filePath, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        out.write(tab.text.data(), static_cast<std::streamsize>(tab.text.size()));
-        out.close();
-        return static_cast<bool>(out);
+        return WriteTextAtomic(tab.filePath, tab.text);
     };
 
     auto saveDraftNow = [&]() {
@@ -473,8 +469,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         AppState temp;
         if (!temp.OpenFile(path)) return;
         DocSnapshot snapshot = temp.Capture();
-        if (tabs.size() == 1 && tabs[0].filePath.empty() && tabs[0].text.empty() &&
-            !tabs[0].dirty) {
+        if (tabs.size() == 1 && tabs[0].filePath.empty() &&
+            (!tabs[0].text || tabs[0].text->size == 0) && !tabs[0].dirty) {
             tabs[0] = snapshot;
             activeTab = 0;
         } else {

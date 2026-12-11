@@ -10,6 +10,9 @@ namespace jrim {
 class RowFenwick {
 public:
     void Init(size_t count, float height);
+    // Grows/shrinks the row count while keeping existing heights: O(added rows
+    // × log n) instead of the full rebuild Init() performs.
+    void Resize(size_t count, float height);
     size_t Count() const { return heights_.size(); }
     float Total() const { return total_; }
     float Get(size_t i) const { return i < heights_.size() ? heights_[i] : 0.0f; }
