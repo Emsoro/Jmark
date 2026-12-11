@@ -51,12 +51,13 @@ constexpr HexPalette kEyeCare = {
     0xF2F6EF, 0xF8FBF6, 0xD7E2D2, 0x2F3A32, 0x5D6B60, 0x8B998D,
     0x3E7A54, 0xF7FCF7, 0xE8F0E5, 0xDCE9D7, 0xCFDFC9, 0xD5E8CE};
 
-// Dracula palette (draculatheme.com): soft blue-grey background #282a36, warm
-// off-white text #f8f8f2, comment #6272a4 and purple accent #bd93f9 instead of
-// a harsh black-on-white look.
+// Obsidian: a couture palette instead of the Dracula it used to borrow. Black
+// #1A1A1A carries the page, ivory #F5F0E8 the text, champagne #E0C9A6 the
+// secondary ink and antique gold #A88D5C the accent. Everything in between is a
+// blend of those four, so the theme never drifts blue or violet.
 constexpr HexPalette kObsidian = {
-    0x21222C, 0x282A36, 0x44475A, 0xF8F8F2, 0xB9BDD6, 0x6272A4,
-    0xBD93F9, 0x282A36, 0x2B2D3A, 0x383B4D, 0x44475A, 0x44475A};
+    0x1A1A1A, 0x232019, 0x3B342A, 0xF5F0E8, 0xC3B394, 0x8C7F68,
+    0xA88D5C, 0x1A1A1A, 0x201E1A, 0x2B2721, 0x3A342A, 0x453A26};
 
 const HexPalette& HexFor(Theme theme) {
     switch (theme) {
@@ -122,9 +123,12 @@ Theme CycleTheme(Theme theme) {
 bool ThemeIsDark(Theme theme) { return theme == Theme::Dark; }
 
 wui::ThemePalette MakeThemePalette(Theme theme) {
-    if (theme == Theme::Dark) return wui::DarkPalette();
+    // Dark starts from the framework's dark defaults so shadows and scrims stay
+    // dark, but every visible surface comes from the table below -- the stock
+    // dark palette is a Dracula blue-grey that no longer matches the theme.
+    wui::ThemePalette p = theme == Theme::Dark ? wui::DarkPalette()
+                                               : wui::LightPalette();
     const HexPalette& h = HexFor(theme);
-    wui::ThemePalette p = wui::LightPalette();
     const auto set = [&](wui::Token token, unsigned hex) {
         p.colors[static_cast<int>(token)] = Rgb(hex);
     };

@@ -224,14 +224,16 @@ wui::Color SyntaxColor(TokKind k, Theme theme) {
         case Theme::EyeCare:return pick(0x2F6B45, 0x2C6E8F, 0x8A5A2B,
                                         0x3E7A4F, 0x78897B, 0x6A5A3C, 0x8A4A3A);
         case Theme::Dark:
+            // Obsidian keeps syntax inside the couture family: champagne,
+            // antique gold and ivory, with comment greyed to a warm taupe.
             switch (k) {
-                case TokKind::Keyword:  return Fixed(0.86f, 0.55f, 0.93f);
-                case TokKind::Type:     return Fixed(0.42f, 0.78f, 0.98f);
-                case TokKind::Number:   return Fixed(0.96f, 0.76f, 0.42f);
-                case TokKind::String:   return Fixed(0.72f, 0.90f, 0.55f);
-                case TokKind::Comment:  return Fixed(0.52f, 0.58f, 0.64f);
-                case TokKind::Function: return Fixed(0.95f, 0.82f, 0.45f);
-                case TokKind::Preproc:  return Fixed(0.95f, 0.55f, 0.45f);
+                case TokKind::Keyword:  return Rgb(0xE0C9A6);
+                case TokKind::Type:     return Rgb(0xCBB68F);
+                case TokKind::Number:   return Rgb(0xD8B26A);
+                case TokKind::String:   return Rgb(0xBFAE86);
+                case TokKind::Comment:  return Rgb(0x8C7F68);
+                case TokKind::Function: return Rgb(0xD6C29B);
+                case TokKind::Preproc:  return Rgb(0xC79A6B);
                 default:                return Token(wui::Token::TextPrimary);
             }
     }
@@ -246,7 +248,7 @@ wui::Color CodeBlockBackground(Theme theme) {
         case Theme::Neon:    return Rgb(0xF1F6FD);
         case Theme::EyeCare: return Rgb(0xECF3E8);
         case Theme::Paper:   return Rgb(0xF6F8F3);
-        case Theme::Dark:    return Fixed(0.10f, 0.12f, 0.15f);
+        case Theme::Dark:    return Rgb(0x211E19);
     }
     return Rgb(0xECF3E8);
 }
@@ -259,7 +261,7 @@ wui::Color InlineCodeColor(Theme theme) {
         case Theme::Neon:    return Rgb(0x0B6BA8);
         case Theme::EyeCare: return Rgb(0xA24B32);
         case Theme::Paper:   return Rgb(0x2E7D5B);
-        case Theme::Dark:    return Fixed(0.95f, 0.45f, 0.30f);
+        case Theme::Dark:    return Rgb(0xE0C9A6);
     }
     return Rgb(0xA24B32);
 }

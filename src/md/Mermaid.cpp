@@ -187,14 +187,16 @@ MermaidStyle DiagramDesignDarkStyle() {
                           1.0f, wui::Token::None};
     };
     MermaidStyle style;
-    style.paper = rgb(0x21222C);        // Dracula chrome, slightly below page
-    style.ink = rgb(0xF8F8F2);          // Dracula foreground
-    style.muted = rgb(0xB9BDD6);        // blue-grey secondary text / arrows
-    style.rule = rgb(0x44475A);         // current line grey
-    style.accent = rgb(0xBD93F9);       // Dracula purple
-    style.accentTint = rgb(0x3B3357);   // purple tint over paper
-    style.nodeFill = rgb(0x2B2D3A);     // raised step node
-    style.terminalFill = rgb(0x272935); // start / end oval
+    // Same couture palette as the Obsidian editor theme: black paper, ivory ink,
+    // champagne secondary, antique gold accent.
+    style.paper = rgb(0x1A1A1A);
+    style.ink = rgb(0xF5F0E8);
+    style.muted = rgb(0xC3B394);
+    style.rule = rgb(0x3B342A);
+    style.accent = rgb(0xA88D5C);
+    style.accentTint = rgb(0x453A26);
+    style.nodeFill = rgb(0x232019);
+    style.terminalFill = rgb(0x201E1A);
     return style;
 }
 
