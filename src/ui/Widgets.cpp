@@ -30,10 +30,12 @@ constexpr float kTitleH = kTitleHeight;
 constexpr float kSidebarW = 260.0f;
 constexpr float kWinButtonW = 32.0f;
 constexpr float kWindowButtonsSpan = kWinButtonW * 3.0f;
-constexpr float kMenuStart = 140.0f;
+// The status strip is packed left to right: mark, wordmark, fold chevron, menus.
+// The chevron sits right after the wordmark instead of floating in a gap.
+constexpr float kMenuStart = 116.0f;
 constexpr float kMenuStep = 54.0f;
 constexpr float kMenuWidth = 44.0f;
-constexpr float kMenuToggleX = 120.0f;
+constexpr float kMenuToggleX = 88.0f;
 constexpr float kMenuToggleW = 20.0f;
 constexpr float kModeButtonW = 34.0f;
 constexpr float kModeButtonGap = 8.0f;
@@ -2419,9 +2421,11 @@ void StatusBarWidget::OnPointerDown(const wui::Point& p) {
     if (pressed_ == 14) {
         state_->menuExpanded = !state_->menuExpanded;
         // Fold/unfold is the app's only click feedback: the chevron flips through
-        // 180 degrees while the mark gives a short bounce under it.
+        // 180 degrees while the mark turns a full circle, clockwise to fold and
+        // anticlockwise to unfold.
         toggleAnim_ = 0.0f;
         logoAnim_ = 0.0f;
+        logoDir_ = state_->menuExpanded ? -1.0f : 1.0f;
         if (OnMenuToggle) OnMenuToggle();
         pressed_ = 0;
         Invalidate(wui::AffectsRender);
@@ -2469,16 +2473,17 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         icon_ = LoadEmbeddedBitmap(kTitleIconResource);
     }
     const wui::Rect logo{b.x + 8, b.y + 9, 24, 24};
-    // One sine hump: dips, tilts and lifts, then settles. Away from a click the
-    // transform is skipped entirely so the idle frame costs nothing.
-    const float logoWave = logoAnim_ < 1.0f ? std::sin(logoAnim_ * 3.14159265f) : 0.0f;
-    if (logoWave > 0.0f) {
+    // Collapsing spins the mark clockwise, expanding spins it back the other
+    // way: the direction of the turn carries the direction of the fold.
+    const float logoSpin = logoAnim_ < 1.0f
+        ? 1.0f - std::pow(1.0f - logoAnim_, 3.0f) : 1.0f;
+    if (logoSpin < 1.0f) {
         wui::PaintTransform t;
         t.pivot = wui::Point{logo.x + logo.w * 0.5f, logo.y + logo.h * 0.5f};
-        t.translate = wui::Point{0.0f, -1.5f * logoWave};
-        t.scaleX = 1.0f - 0.16f * logoWave;
-        t.scaleY = 1.0f - 0.16f * logoWave;
-        t.rotation = -9.0f * logoWave;
+        t.rotation = logoDir_ * 360.0f * (1.0f - logoSpin);
+        const float dip = std::sin(logoAnim_ * 3.14159265f);
+        t.scaleX = 1.0f - 0.08f * dip;
+        t.scaleY = 1.0f - 0.08f * dip;
         ctx.PushTransform(t);
     }
     if (icon_ && icon_->Valid()) {
@@ -2488,7 +2493,7 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         ctx.DrawText(L"J", logo, Token(wui::Token::TextOnAccent),
                      14.0f, wui::WeightBold, wui::TextAlign::Center, kUi);
     }
-    if (logoWave > 0.0f) ctx.PopTransform();
+    if (logoSpin < 1.0f) ctx.PopTransform();
     ctx.DrawText(L"Jmark", wui::Rect{b.x + 40, b.y, 76, b.h},
                  Token(wui::Token::TextPrimary), 12.5f, wui::WeightSemiBold,
                  wui::TextAlign::Left, kUi);
@@ -2508,9 +2513,18 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         t.rotation = -180.0f * (1.0f - spin);
         ctx.PushTransform(t);
     }
-    ctx.DrawText(state_->menuExpanded ? L"‹" : L"›", toggle,
-                 Token(toggleHot ? wui::Token::TextPrimary : wui::Token::TextSecondary),
-                 15.0f, wui::WeightBold, wui::TextAlign::Center, kUi);
+    // Two stroked arms rather than a "‹" glyph: a glyph's ink sits on one side of
+    // its baseline, which reads as off-centre inside the plate. Lines centre
+    // exactly at the plate's midpoint and rotate around the same point.
+    const float cx = toggle.x + toggle.w * 0.5f;
+    const float cy = toggle.y + toggle.h * 0.5f;
+    const float dir = state_->menuExpanded ? -1.0f : 1.0f;
+    const wui::Color ink =
+        Token(toggleHot ? wui::Token::TextPrimary : wui::Token::TextSecondary);
+    ctx.DrawLine(wui::Point{cx - dir * 2.2f, cy - 4.4f}, wui::Point{cx + dir * 3.2f, cy},
+                 ink, 1.6f);
+    ctx.DrawLine(wui::Point{cx + dir * 3.2f, cy}, wui::Point{cx - dir * 2.2f, cy + 4.4f},
+                 ink, 1.6f);
     if (spin < 1.0f) ctx.PopTransform();
 
     if (state_->menuExpanded) {
@@ -2550,7 +2564,8 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         std::to_wstring(static_cast<int>(state_->firstFrameMs)) + L" ms    解析 " +
         std::to_wstring(static_cast<int>(state_->parseMs)) + L" ms    帧 " +
         std::to_wstring(static_cast<int>(state_->frameMs)) + L" ms";
-    const float statusX = state_->menuExpanded ? 352.0f : kMenuStart;
+    const float statusX = state_->menuExpanded ? kMenuStart + kMenuStep * 4.0f - 4.0f
+                                              : kMenuStart;
     const float statusW = b.w - statusX - 12.0f;
     // The status strip is a single line: when the window is narrow the tail is
     // ellipsised instead of wrapping onto a second row.

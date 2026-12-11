@@ -269,6 +269,7 @@ private:
     mutable bool iconTried_ = false;
     float toggleAnim_ = 1.0f; // 0 -> 1 progress; 1 means settled
     float logoAnim_ = 1.0f;
+    float logoDir_ = 1.0f;    // +1 folds clockwise, -1 unfolds anticlockwise
 };
 
 class FindBarWidget final : public wui::Widget {
