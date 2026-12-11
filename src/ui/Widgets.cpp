@@ -37,6 +37,9 @@ constexpr float kMenuStep = 54.0f;
 constexpr float kMenuWidth = 44.0f;
 constexpr float kMenuToggleX = 88.0f;
 constexpr float kMenuToggleW = 20.0f;
+// The mark's cell in the status strip; also its click target, which spins it.
+constexpr float kLogoX = 8.0f;
+constexpr float kLogoY = 9.0f;
 constexpr float kModeButtonW = 34.0f;
 constexpr float kModeButtonGap = 8.0f;
 constexpr float kHeaderChromeW = kWindowButtonsSpan + kModeButtonW +
@@ -2407,6 +2410,7 @@ int StatusBarWidget::Hit(float x, float y) const {
     y -= b.y;
     if (y < 0 || y > b.h) return 0;
     if (x >= kMenuToggleX && x < kMenuToggleX + kMenuToggleW) return 14;
+    if (x >= kLogoX && x < kLogoX + 24.0f && y >= kLogoY && y < kLogoY + 24.0f) return 15;
     if (!state_->menuExpanded) return 0;
     const float menus[] = {kMenuStart, kMenuStart + kMenuStep,
                            kMenuStart + kMenuStep * 2.0f, kMenuStart + kMenuStep * 3.0f};
@@ -2420,13 +2424,18 @@ void StatusBarWidget::OnPointerDown(const wui::Point& p) {
     pressed_ = Hit(p.x, p.y);
     if (pressed_ == 14) {
         state_->menuExpanded = !state_->menuExpanded;
-        // Fold/unfold is the app's only click feedback: the chevron flips through
-        // 180 degrees while the mark turns a full circle, clockwise to fold and
-        // anticlockwise to unfold.
+        // Folding only flips the chevron; the mark has its own toy.
         toggleAnim_ = 0.0f;
-        logoAnim_ = 0.0f;
-        logoDir_ = state_->menuExpanded ? -1.0f : 1.0f;
         if (OnMenuToggle) OnMenuToggle();
+        pressed_ = 0;
+        Invalidate(wui::AffectsRender);
+        return;
+    }
+    if (pressed_ == 15) {
+        // Clicking the mark gives it a spin of a few turns that runs itself down,
+        // alternating direction so repeated clicks never feel canned.
+        logoAnim_ = 0.0f;
+        logoDir_ = -logoDir_;
         pressed_ = 0;
         Invalidate(wui::AffectsRender);
         return;
@@ -2448,7 +2457,7 @@ void StatusBarWidget::OnPointerMove(const wui::Point& p) {
 
 bool StatusBarWidget::AdvanceAnimations(float dt) {
     constexpr float kToggleSeconds = 0.26f;
-    constexpr float kLogoSeconds = 0.8f;
+    constexpr float kLogoSeconds = 1.4f;
     bool busy = false;
     if (toggleAnim_ < 1.0f) {
         toggleAnim_ = std::min(1.0f, toggleAnim_ + dt / kToggleSeconds);
@@ -2472,20 +2481,15 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         iconTried_ = true;
         icon_ = LoadEmbeddedBitmap(kTitleIconResource);
     }
-    const wui::Rect logo{b.x + 8, b.y + 9, 24, 24};
-    // Collapsing spins the mark clockwise, expanding spins it back the other
-    // way: the direction of the turn carries the direction of the fold.
-    // Smoothstep rather than ease-out: a full turn that snaps away at the start
-    // reads as a flick, while this starts and lands gently.
-    const float logoSpin = logoAnim_ < 1.0f
-        ? logoAnim_ * logoAnim_ * (3.0f - 2.0f * logoAnim_) : 1.0f;
-    if (logoSpin < 1.0f) {
+    const wui::Rect logo{b.x + kLogoX, b.y + kLogoY, 24, 24};
+    // Clicking the mark sets it spinning three turns; a quartic ease-out bleeds
+    // the speed off over the whole run, so it settles instead of stopping dead.
+    const float logoEase = logoAnim_ < 1.0f
+        ? 1.0f - std::pow(1.0f - logoAnim_, 4.0f) : 1.0f;
+    if (logoEase < 1.0f) {
         wui::PaintTransform t;
         t.pivot = wui::Point{logo.x + logo.w * 0.5f, logo.y + logo.h * 0.5f};
-        t.rotation = logoDir_ * 360.0f * (1.0f - logoSpin);
-        const float dip = std::sin(logoAnim_ * 3.14159265f);
-        t.scaleX = 1.0f - 0.08f * dip;
-        t.scaleY = 1.0f - 0.08f * dip;
+        t.rotation = logoDir_ * 1080.0f * (1.0f - logoEase);
         ctx.PushTransform(t);
     }
     if (icon_ && icon_->Valid()) {
@@ -2495,7 +2499,7 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         ctx.DrawText(L"J", logo, Token(wui::Token::TextOnAccent),
                      14.0f, wui::WeightBold, wui::TextAlign::Center, kUi);
     }
-    if (logoSpin < 1.0f) ctx.PopTransform();
+    if (logoEase < 1.0f) ctx.PopTransform();
     ctx.DrawText(L"Jmark", wui::Rect{b.x + 40, b.y, 76, b.h},
                  Token(wui::Token::TextPrimary), 12.5f, wui::WeightSemiBold,
                  wui::TextAlign::Left, kUi);
