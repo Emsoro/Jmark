@@ -3121,6 +3121,14 @@ void TabBarWidget::OnPointerMove(const wui::Point& p) {
     if (hit != hover_) { hover_ = hit; Invalidate(wui::AffectsRender); }
 }
 
+// The host tracks hover per widget: once the pointer crosses into the editor it
+// only sends a leave, never another move. Without this the last hovered tab
+// kept its highlight after the pointer was gone.
+void TabBarWidget::OnPointerLeave() {
+    wui::Widget::OnPointerLeave();
+    if (hover_ != -1) { hover_ = -1; Invalidate(wui::AffectsRender); }
+}
+
 void TabBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
     (void)palette;
     const wui::Rect b = Bounds();

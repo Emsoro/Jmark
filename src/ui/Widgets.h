@@ -386,6 +386,7 @@ public:
     void OnPointerDown(const wui::Point& p) override;
     void OnPointerUp(const wui::Point& p) override;
     void OnPointerMove(const wui::Point& p) override;
+    void OnPointerLeave() override;
     bool Focusable() const override { return false; }
     bool IsInteractive(float x, float y) const;
 
