@@ -950,7 +950,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         // First screen: a bounded prefix. The tail is streamed on later frames,
         // so a 100 MB file never blocks the UI thread.
-        return state->ParseBudget(2000, 2.0);
+        const bool animating = status->AdvanceAnimations(dt);
+        return state->ParseBudget(2000, 2.0) || animating;
     };
     options.onClosing = [&]() -> bool {
         autoSaveNow();

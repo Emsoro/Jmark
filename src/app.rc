@@ -1,1 +1,4 @@
 1 ICON "resources/app.ico"
+// Title mark, compiled into the executable so a released Jmark.exe needs no
+// companion files. Decoded in memory by Widgets.cpp (RCDATA id 101).
+101 RCDATA "resources/jmark-title.png"

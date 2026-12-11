@@ -255,6 +255,11 @@ public:
     void OnPointerMove(const wui::Point& p) override;
     std::function<void(int, wui::Point)> OnMenu;
     std::function<void()> OnMenuToggle;
+
+    // Fold/unfold feedback: the chevron spins and the mark bounces. The host
+    // pumps this once per 16 ms frame while it returns true.
+    bool AdvanceAnimations(float dt);
+
 private:
     int Hit(float x, float y) const;
     std::shared_ptr<AppState> state_;
@@ -262,6 +267,8 @@ private:
     int pressed_ = 0;
     std::shared_ptr<const wui::Bitmap> icon_;
     mutable bool iconTried_ = false;
+    float toggleAnim_ = 1.0f; // 0 -> 1 progress; 1 means settled
+    float logoAnim_ = 1.0f;
 };
 
 class FindBarWidget final : public wui::Widget {

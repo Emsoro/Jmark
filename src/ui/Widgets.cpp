@@ -2,11 +2,14 @@
 #include "Widgets.h"
 
 #include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #undef DrawText
 
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <cstring>
 #include <cwctype>
 #include <filesystem>
 #include <limits>
@@ -55,17 +58,67 @@ float ModeButtonX(float windowWidth) {
     return windowWidth - kWindowButtonsSpan - kModeButtonW - kModeButtonGap;
 }
 
-// Images sit next to the executable, so resolve them against the module path
-// instead of whatever directory happened to launch the process.
-std::string AppImageSource(const wchar_t* file) {
-    wchar_t modulePath[MAX_PATH]{};
-    const DWORD n = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
-    std::filesystem::path path;
-    if (n > 0 && n < MAX_PATH) {
-        path = std::filesystem::path(std::wstring(modulePath, n)).parent_path();
+// The title mark ships inside the executable: the bytes come from RCDATA (see
+// src/app.rc) and WIC decodes them in memory, so a released Jmark.exe runs with
+// no image file beside it.
+constexpr int kTitleIconResource = 101;
+
+std::shared_ptr<const wui::Bitmap> LoadEmbeddedBitmap(int id) {
+    const HINSTANCE module = GetModuleHandleW(nullptr);
+    const HRSRC found = FindResourceW(module, MAKEINTRESOURCEW(id), RT_RCDATA);
+    if (!found) return nullptr;
+    const DWORD bytes = SizeofResource(module, found);
+    HGLOBAL handle = LoadResource(module, found);
+    const void* data = handle ? LockResource(handle) : nullptr;
+    if (!data || bytes == 0) return nullptr;
+
+    // WIC wants a stream, so the resource is copied into an HGLOBAL that the
+    // stream owns and frees on release.
+    HGLOBAL copy = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!copy) return nullptr;
+    if (void* dst = GlobalLock(copy)) {
+        memcpy(dst, data, bytes);
+        GlobalUnlock(copy);
     }
-    path /= file;
-    return wui::WideToUtf8(path.wstring());
+    Microsoft::WRL::ComPtr<IStream> stream;
+    if (FAILED(CreateStreamOnHGlobal(copy, TRUE, stream.GetAddressOf()))) {
+        GlobalFree(copy);
+        return nullptr;
+    }
+
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(factory.GetAddressOf())))) {
+        return nullptr;
+    }
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr,
+                                                WICDecodeMetadataCacheOnDemand,
+                                                decoder.GetAddressOf()))) {
+        return nullptr;
+    }
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, frame.GetAddressOf()))) return nullptr;
+    Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(converter.GetAddressOf()))) return nullptr;
+    // 32bppBGRA lands on the painter's 0xAARRGGBB word with a channel swap.
+    if (FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA,
+                                     WICBitmapDitherTypeNone, nullptr, 0.0,
+                                     WICBitmapPaletteTypeCustom))) {
+        return nullptr;
+    }
+    UINT w = 0;
+    UINT h = 0;
+    if (FAILED(converter->GetSize(&w, &h)) || w == 0 || h == 0) return nullptr;
+    auto bitmap = std::make_shared<wui::Bitmap>();
+    bitmap->width = static_cast<int>(w);
+    bitmap->height = static_cast<int>(h);
+    bitmap->pixels.resize(static_cast<size_t>(w) * h);
+    if (FAILED(converter->CopyPixels(nullptr, w * 4, w * 4 * h,
+                                     reinterpret_cast<BYTE*>(bitmap->pixels.data())))) {
+        return nullptr;
+    }
+    return bitmap;
 }
 
 wui::Color Token(wui::Token t) {
@@ -2365,6 +2418,10 @@ void StatusBarWidget::OnPointerDown(const wui::Point& p) {
     pressed_ = Hit(p.x, p.y);
     if (pressed_ == 14) {
         state_->menuExpanded = !state_->menuExpanded;
+        // Fold/unfold is the app's only click feedback: the chevron flips through
+        // 180 degrees while the mark gives a short bounce under it.
+        toggleAnim_ = 0.0f;
+        logoAnim_ = 0.0f;
         if (OnMenuToggle) OnMenuToggle();
         pressed_ = 0;
         Invalidate(wui::AffectsRender);
@@ -2385,6 +2442,21 @@ void StatusBarWidget::OnPointerMove(const wui::Point& p) {
     if (hit != hover_) { hover_ = hit; Invalidate(wui::AffectsRender); }
 }
 
+bool StatusBarWidget::AdvanceAnimations(float dt) {
+    constexpr float kToggleSeconds = 0.26f;
+    constexpr float kLogoSeconds = 0.34f;
+    bool busy = false;
+    if (toggleAnim_ < 1.0f) {
+        toggleAnim_ = std::min(1.0f, toggleAnim_ + dt / kToggleSeconds);
+        busy = true;
+    }
+    if (logoAnim_ < 1.0f) {
+        logoAnim_ = std::min(1.0f, logoAnim_ + dt / kLogoSeconds);
+        busy = true;
+    }
+    return busy;
+}
+
 void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
     (void)palette;
     const wui::Rect b = Bounds();
@@ -2394,11 +2466,21 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
 
     if (!iconTried_) {
         iconTried_ = true;
-        if (auto* images = wui::ImageService()) {
-            icon_ = images->Load(AppImageSource(L"jmark-title.png"));
-        }
+        icon_ = LoadEmbeddedBitmap(kTitleIconResource);
     }
     const wui::Rect logo{b.x + 8, b.y + 9, 24, 24};
+    // One sine hump: dips, tilts and lifts, then settles. Away from a click the
+    // transform is skipped entirely so the idle frame costs nothing.
+    const float logoWave = logoAnim_ < 1.0f ? std::sin(logoAnim_ * 3.14159265f) : 0.0f;
+    if (logoWave > 0.0f) {
+        wui::PaintTransform t;
+        t.pivot = wui::Point{logo.x + logo.w * 0.5f, logo.y + logo.h * 0.5f};
+        t.translate = wui::Point{0.0f, -1.5f * logoWave};
+        t.scaleX = 1.0f - 0.16f * logoWave;
+        t.scaleY = 1.0f - 0.16f * logoWave;
+        t.rotation = -9.0f * logoWave;
+        ctx.PushTransform(t);
+    }
     if (icon_ && icon_->Valid()) {
         ctx.DrawBitmap(icon_.get(), logo);
     } else {
@@ -2406,6 +2488,7 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         ctx.DrawText(L"J", logo, Token(wui::Token::TextOnAccent),
                      14.0f, wui::WeightBold, wui::TextAlign::Center, kUi);
     }
+    if (logoWave > 0.0f) ctx.PopTransform();
     ctx.DrawText(L"Jmark", wui::Rect{b.x + 40, b.y, 76, b.h},
                  Token(wui::Token::TextPrimary), 12.5f, wui::WeightSemiBold,
                  wui::TextAlign::Left, kUi);
@@ -2413,9 +2496,22 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
     const wui::Rect toggle{b.x + kMenuToggleX, b.y + 10, kMenuToggleW, 22};
     const bool toggleHot = hover_ == 14 || pressed_ == 14;
     if (toggleHot) ctx.FillRoundRect(toggle, 5.0f, Token(wui::Token::ControlFillHover));
+    // A 180-degree spin maps the "greater than" chevron onto the "less than" one,
+    // so the flip itself carries the state change; the plate stays put.
+    const float spin = toggleAnim_ < 1.0f
+        ? 1.0f - std::pow(1.0f - toggleAnim_, 3.0f) : 1.0f;
+    if (spin < 1.0f) {
+        wui::PaintTransform t;
+        t.pivot = wui::Point{toggle.x + toggle.w * 0.5f, toggle.y + toggle.h * 0.5f};
+        t.scaleX = 0.82f + 0.18f * spin;
+        t.scaleY = 0.82f + 0.18f * spin;
+        t.rotation = -180.0f * (1.0f - spin);
+        ctx.PushTransform(t);
+    }
     ctx.DrawText(state_->menuExpanded ? L"‹" : L"›", toggle,
                  Token(toggleHot ? wui::Token::TextPrimary : wui::Token::TextSecondary),
                  15.0f, wui::WeightBold, wui::TextAlign::Center, kUi);
+    if (spin < 1.0f) ctx.PopTransform();
 
     if (state_->menuExpanded) {
         const wchar_t* labels[] = {L"文件", L"编辑", L"视图", L"帮助"};

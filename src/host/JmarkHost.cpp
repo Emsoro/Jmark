@@ -223,6 +223,25 @@ public:
     void PopClip() override { app_.target->PopAxisAlignedClip(); }
     void PushOpacity(float multiplier) override { opacities_.push_back(multiplier); }
     void PopOpacity() override { if (!opacities_.empty()) opacities_.pop_back(); }
+    // Render-only motion: a widget rotates/scales around its own pivot without
+    // touching layout. Coordinates stay in DIPs, the target's DPI matrix still
+    // applies underneath.
+    void PushTransform(const wui::PaintTransform& t) override {
+        D2D1_MATRIX_3X2_F current{};
+        app_.target->GetTransform(&current);
+        transforms_.push_back(current);
+        const D2D1_POINT_2F pivot = D2D1::Point2F(t.pivot.x, t.pivot.y);
+        const D2D1_MATRIX_3X2_F local =
+            D2D1::Matrix3x2F::Scale(t.scaleX, t.scaleY, pivot) *
+            D2D1::Matrix3x2F::Rotation(t.rotation, pivot) *
+            D2D1::Matrix3x2F::Translation(t.translate.x, t.translate.y);
+        app_.target->SetTransform(current * local);
+    }
+    void PopTransform() override {
+        if (transforms_.empty()) return;
+        app_.target->SetTransform(transforms_.back());
+        transforms_.pop_back();
+    }
 
 private:
     static D2D1_RECT_F R(const wui::Rect& r) {
@@ -263,6 +282,7 @@ private:
     JmarkHost::AppState& app_;
     const wui::ThemePalette& palette_;
     std::vector<float> opacities_;
+    std::vector<D2D1_MATRIX_3X2_F> transforms_;
 };
 
 std::wstring ReadImeString(HWND hwnd, DWORD which) {

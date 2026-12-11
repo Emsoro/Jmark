@@ -70,11 +70,9 @@ add_executable(Jmark WIN32
     src/ui/Theme.cpp
     src/ui/Widgets.cpp)
 
-# 标题栏沿用第一版前端图标；随 exe 一起放到输出目录，缺失时控件自动回退到字形图标。
+# 标题栏图标已编译进资源（见 src/app.rc），exe 不再依赖同目录的图片文件；
+# 只把示例文档放到输出目录，方便双击 exe 后直接看到效果。
 add_custom_command(TARGET Jmark POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/jmark-title.png"
-            "$<TARGET_FILE_DIR:Jmark>/jmark-title.png"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/JmarkSample.md"
             "$<TARGET_FILE_DIR:Jmark>/JmarkSample.md")
