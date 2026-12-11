@@ -2036,10 +2036,14 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             const float size = std::max<float>(20.0f, 30.0f - 2.0f * block.level);
             const float lineH = UiLineHeight(size) + 4.0f;
             const auto lines = WrapHeading(heading, size, avail);
+            // Obsidian warms its headings with a pale gold, between the ivory
+            // ink and the champagne accent; other themes keep plain ink.
+            const wui::Color ink = ThemeIsDark(theme) ? Rgb(0xEFE2C8)
+                                                      : Token(wui::Token::TextPrimary);
             float ly = y + 2.0f;
             for (const auto& line : lines) {
                 ctx.DrawText(line, wui::Rect{left, ly, avail, lineH + 2.0f},
-                             Token(wui::Token::TextPrimary), size,
+                             ink, size,
                              wui::WeightBold, wui::TextAlign::Left, kUi);
                 ly += lineH;
             }
