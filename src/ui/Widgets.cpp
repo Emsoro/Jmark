@@ -2448,7 +2448,7 @@ void StatusBarWidget::OnPointerMove(const wui::Point& p) {
 
 bool StatusBarWidget::AdvanceAnimations(float dt) {
     constexpr float kToggleSeconds = 0.26f;
-    constexpr float kLogoSeconds = 0.34f;
+    constexpr float kLogoSeconds = 0.8f;
     bool busy = false;
     if (toggleAnim_ < 1.0f) {
         toggleAnim_ = std::min(1.0f, toggleAnim_ + dt / kToggleSeconds);
@@ -2475,8 +2475,10 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
     const wui::Rect logo{b.x + 8, b.y + 9, 24, 24};
     // Collapsing spins the mark clockwise, expanding spins it back the other
     // way: the direction of the turn carries the direction of the fold.
+    // Smoothstep rather than ease-out: a full turn that snaps away at the start
+    // reads as a flick, while this starts and lands gently.
     const float logoSpin = logoAnim_ < 1.0f
-        ? 1.0f - std::pow(1.0f - logoAnim_, 3.0f) : 1.0f;
+        ? logoAnim_ * logoAnim_ * (3.0f - 2.0f * logoAnim_) : 1.0f;
     if (logoSpin < 1.0f) {
         wui::PaintTransform t;
         t.pivot = wui::Point{logo.x + logo.w * 0.5f, logo.y + logo.h * 0.5f};
