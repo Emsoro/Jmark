@@ -190,6 +190,7 @@ private:
         wui::Rect rect{};
         std::vector<float> colX;
         std::vector<float> rowY;
+        std::vector<float> rowH;   // per-row height after wrapping cell text
         size_t cols = 0;
         size_t rows = 0;
     };

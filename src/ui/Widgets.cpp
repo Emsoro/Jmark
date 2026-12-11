@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cctype>
 #include <cstring>
+#include <cwchar>
 #include <cwctype>
 #include <filesystem>
 #include <limits>
@@ -388,6 +389,50 @@ std::vector<std::wstring> WrapHeading(const std::wstring& text, float size, floa
 }
 
 std::wstring Widen(const std::string& s) { return wui::Utf8ToWide(s); }
+
+// Wraps plain cell text: CJK breaks per character, latin per word. An
+// unbreakable token wider than maxW stays on its own line and gets clipped by
+// the caller instead of being sliced mid-glyph.
+std::vector<std::wstring> WrapPlain(const std::wstring& text, float size, int weight,
+                                    float maxW) {
+    std::vector<std::wstring> lines;
+    if (maxW <= 1.0f) {
+        lines.push_back(text);
+        return lines;
+    }
+    std::wstring current;
+    size_t i = 0;
+    while (i < text.size()) {
+        const bool cjk = text[i] > 0x2E80;
+        size_t j = i;
+        if (cjk) {
+            ++j;
+        } else if (text[i] == L' ') {
+            ++j;
+        } else {
+            while (j < text.size() && text[j] != L' ' && text[j] <= 0x2E80) ++j;
+        }
+        const std::wstring chunk = text.substr(i, j - i);
+        i = j;
+        if (current.empty() && chunk == L" ") continue;
+        // A closing punctuation mark must not start a line: keep it attached to
+        // the token before it.
+        const bool noStart = chunk.size() == 1 &&
+                             std::wcschr(L"、。，．！？；：）」』】》〉…—", chunk[0]) != nullptr;
+        if (noStart && !current.empty()) {
+            current += chunk;
+            continue;
+        }
+        if (!current.empty() && MeasureText(current + chunk, size, weight, kUi) > maxW) {
+            lines.push_back(current);
+            current.clear();
+            if (chunk == L" ") continue;
+        }
+        current += chunk;
+    }
+    if (!current.empty() || lines.empty()) lines.push_back(current);
+    return lines;
+}
 
 std::string HtmlAttr(const std::string& s, const std::string& name) {
     size_t pos = 0;
@@ -1690,7 +1735,7 @@ void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float 
         EditRow e;
         e.line = line;
         e.top = table_.rowY[visual];
-        e.height = kTableRowH;
+        e.height = visual < table_.rowH.size() ? table_.rowH[visual] : kTableRowH;
         e.fontSize = kTableCellSize;
         e.weight = visual == 0 ? wui::WeightSemiBold : wui::WeightNormal;
         e.textLeft = table_.colX.empty()
@@ -1725,7 +1770,13 @@ void PreviewWidget::SyncCaretView() {
                 }
                 caretX_ = table_.colX[cellCol] + kTableCellPadX +
                           MeasureText(prefix, kTableCellSize, wui::WeightNormal, kUi);
-                caretY_ = table_.rowY[visual] + (kTableRowH - 20.0f) * 0.5f;
+                // Wrapped cells can widen the caret run past its column; clamp it
+                // to the visible cell so the caret never drifts into the next one.
+                const float cellRight = table_.colX[cellCol + 1] - kTableCellPadX;
+                caretX_ = std::min(caretX_, std::max(cellRight, table_.colX[cellCol]));
+                const float rowH = visual < table_.rowH.size() ? table_.rowH[visual]
+                                                               : kTableRowH;
+                caretY_ = table_.rowY[visual] + (rowH - 20.0f) * 0.5f;
                 caretH_ = 20.0f;
                 return;
             }
@@ -1807,9 +1858,17 @@ PreviewWidget::Hot PreviewWidget::TableCellAt(float x, float y) const {
         return h;
     }
     h.block = table_.block;
-    const float row = (y - table_.rect.y) / kTableRowH;
-    h.row = row <= 0.0f ? 0
-                        : std::min(static_cast<size_t>(row), table_.rows);
+    // Rows now have per-row heights (wrapped cells), so locate the row through
+    // the painted row offsets instead of dividing by a constant height.
+    size_t row = 0;
+    if (table_.rowY.size() > 1) {
+        const auto it = std::upper_bound(table_.rowY.begin(), table_.rowY.end(), y);
+        if (it != table_.rowY.begin()) {
+            row = static_cast<size_t>(it - table_.rowY.begin() - 1);
+        }
+        row = std::min(row, table_.rows);
+    }
+    h.row = row;
     for (size_t c = 0; c + 1 < table_.colX.size(); ++c) {
         if (x >= table_.colX[c] && x < table_.colX[c + 1]) { h.col = c; break; }
     }
@@ -2163,56 +2222,106 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             }
             float total = 0;
             for (float w : widths) total += w;
-            const float scale = total > avail ? avail / total : 1.0f;
+            if (total > avail) {
+                // Shrink only the slack above each column's fair share, so a wide
+                // column cannot squeeze the narrow ones below `even`.
+                float slack = 0;
+                for (float w : widths) slack += std::max(0.0f, w - even);
+                if (slack > 0) {
+                    const float excess = std::min(total - avail, slack);
+                    for (size_t c = 0; c < cols; ++c) {
+                        const float share = std::max(0.0f, widths[c] - even);
+                        widths[c] -= excess * (share / slack);
+                    }
+                }
+            }
             std::vector<float> colX(cols + 1);
             colX[0] = left;
-            for (size_t c = 0; c < cols; ++c) colX[c + 1] = colX[c] + widths[c] * scale;
+            for (size_t c = 0; c < cols; ++c) colX[c + 1] = colX[c] + widths[c];
+
+            // Wrap every cell to its final column width and let each row grow to
+            // its tallest cell; a fixed row height made long cells overlap the
+            // rows below them.
+            const float lineH = kTableCellSize * 1.85f;
+            const float cellPadY = 9.0f;
+            const size_t visualRows = table.rows.size() + 1;
+            std::vector<std::vector<std::vector<std::wstring>>> cellLines(visualRows);
+            std::vector<float> rowH(visualRows, kTableRowH);
+            for (size_t r = 0; r < visualRows; ++r) {
+                cellLines[r].resize(cols);
+                const auto& cellRow = r == 0 ? table.header : table.rows[r - 1];
+                for (size_t c = 0; c < cols; ++c) {
+                    const float inner = std::max(8.0f, colX[c + 1] - colX[c] -
+                                                        kTableCellPadX * 2.0f);
+                    if (c < cellRow.size()) {
+                        // Wrap slightly inside the cell so DWrite's own layout
+                        // never breaks a line a second time inside the run rect.
+                        cellLines[r][c] = WrapPlain(cellRow[c], kTableCellSize,
+                            r == 0 ? wui::WeightSemiBold : wui::WeightNormal, inner * 0.97f);
+                    }
+                    const size_t lines = std::max<size_t>(1, cellLines[r][c].size());
+                    rowH[r] = std::max(rowH[r],
+                                       static_cast<float>(lines) * lineH + cellPadY * 2.0f);
+                }
+            }
 
             table_ = {};
             table_.block = static_cast<size_t>(&block - state_->doc.blocks.data());
             table_.cols = cols;
             table_.rows = table.rows.size();
             table_.colX = colX;
-            table_.rect = wui::Rect{left, y, colX[cols] - left,
-                                    kTableRowH * static_cast<float>(table.rows.size() + 1)};
+            table_.rowH = rowH;
             table_.rowY.clear();
-            for (size_t r = 0; r <= table.rows.size(); ++r) {
-                table_.rowY.push_back(y + kTableRowH * static_cast<float>(r));
+            float tableBottom = y;
+            for (size_t r = 0; r < visualRows; ++r) {
+                table_.rowY.push_back(tableBottom);
+                tableBottom += rowH[r];
             }
+            table_.rect = wui::Rect{left, y, colX[cols] - left, tableBottom - y};
             for (size_t c = 0; c <= cols; ++c) {
-                ctx.DrawLine(wui::Point{colX[c], y}, wui::Point{colX[c], y + table_.rect.h},
+                ctx.DrawLine(wui::Point{colX[c], y}, wui::Point{colX[c], tableBottom},
                              Token(wui::Token::CardBorder), 1.0f);
             }
             auto rowRect = [&](size_t r) {
-                return wui::Rect{left, y + kTableRowH * static_cast<float>(r),
-                                 colX[cols] - left, kTableRowH};
+                return wui::Rect{left, table_.rowY[r], colX[cols] - left, rowH[r]};
             };
             ctx.FillRect(rowRect(0), Token(wui::Token::ControlFill));
-            for (size_t c = 0; c < cols; ++c) {
-                ctx.DrawText(table.header[c],
-                             wui::Rect{colX[c] + kTableCellPadX, y,
-                                       colX[c + 1] - colX[c] - kTableCellPadX * 2.0f, kTableRowH},
-                             Token(wui::Token::TextPrimary), kTableCellSize,
-                             wui::WeightSemiBold, wui::TextAlign::Center, kUi);
-            }
-            for (size_t r = 0; r < table.rows.size(); ++r) {
-                const wui::Rect rr = rowRect(r + 1);
-                if (hover_.block == table_.block && hover_.row == r + 1) {
+            for (size_t r = 0; r < visualRows; ++r) {
+                const wui::Rect rr = rowRect(r);
+                const bool header = r == 0;
+                if (!header && hover_.block == table_.block && hover_.row == r) {
                     ctx.FillRect(rr, Token(wui::Token::ControlFillHover));
                 }
-                ctx.DrawLine(wui::Point{left, rr.Bottom()}, wui::Point{colX[cols], rr.Bottom()},
-                             Token(wui::Token::CardBorder), 1.0f);
-                for (size_t c = 0; c < cols && c < table.rows[r].size(); ++c) {
-                    wui::TextAlign align = wui::TextAlign::Left;
-                    if (c < table.align.size()) {
+                if (!header) {
+                    ctx.DrawLine(wui::Point{left, rr.Bottom()},
+                                 wui::Point{colX[cols], rr.Bottom()},
+                                 Token(wui::Token::CardBorder), 1.0f);
+                }
+                for (size_t c = 0; c < cols; ++c) {
+                    wui::TextAlign align = header ? wui::TextAlign::Center : wui::TextAlign::Left;
+                    if (!header && c < table.align.size()) {
                         if (table.align[c] == 0) align = wui::TextAlign::Center;
                         if (table.align[c] == 1) align = wui::TextAlign::Right;
                     }
-                    ctx.DrawText(table.rows[r][c],
-                                 wui::Rect{colX[c] + kTableCellPadX, rr.y,
-                                           colX[c + 1] - colX[c] - kTableCellPadX * 2.0f, kTableRowH},
-                                 Token(wui::Token::TextPrimary), kTableCellSize,
-                                 wui::WeightNormal, align, kUi);
+                    const float cellW = std::max(
+                        0.0f, colX[c + 1] - colX[c] - kTableCellPadX * 2.0f);
+                    if (cellW <= 0.0f) continue;
+                    // Clip each cell so an over-long token cannot paint over the
+                    // neighbouring column or row.
+                    ctx.PushClip(wui::Rect{colX[c] + kTableCellPadX, rr.y, cellW, rr.h});
+                    for (size_t line = 0; line < cellLines[r][c].size(); ++line) {
+                        // Each wrapped line gets its own run; the rect is slightly
+                        // taller than the slot because DrawText clips to the rect
+                        // it is handed.
+                        const float slotY = rr.y + cellPadY + lineH * static_cast<float>(line);
+                        ctx.DrawText(cellLines[r][c][line],
+                                     wui::Rect{colX[c] + kTableCellPadX, slotY - 3.0f,
+                                               cellW, lineH + 6.0f},
+                                     Token(wui::Token::TextPrimary), kTableCellSize,
+                                     header ? wui::WeightSemiBold : wui::WeightNormal,
+                                     align, kUi);
+                    }
+                    ctx.PopClip();
                 }
             }
             // Helper buttons, only on the hovered row / column.
@@ -2221,7 +2330,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 hover_.row <= table.rows.size()) {
                 const wui::Rect rr = rowRect(hover_.row);
                 auto button = [&](float bx, const wchar_t* glyph, int id) {
-                    const wui::Rect r{bx, rr.y + (kTableRowH - 19.0f) * 0.5f, 19, 19};
+                    const wui::Rect r{bx, rr.y + (rr.h - 19.0f) * 0.5f, 19, 19};
                     ctx.FillRoundRect(r, 3.0f, Token(wui::Token::Accent));
                     ctx.DrawText(glyph, r, Token(wui::Token::TextOnAccent), 12.0f,
                                  wui::WeightBold, wui::TextAlign::Center, kUi);
