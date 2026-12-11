@@ -658,9 +658,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     sidebar->OnOpenFile = openPathInTab;
     sidebar->OnNewDoc = createNewDoc;
     sidebar->OnOutlineJump = [&](size_t line) {
-        state->caret = std::min(line, state->buffer.Size());
+        // The outline hands over a line number, but the caret is a byte offset:
+        // assigning the number directly dropped the caret a few lines into the
+        // document instead of on the heading.
+        const size_t target = std::min(line, state->buffer.LineCount() - 1);
+        state->caret = state->buffer.LineStart(target);
         state->selAnchor = static_cast<size_t>(-1);
         source->RevealCaret();
+        // The page has to follow the outline too: in split and preview modes the
+        // heading is what the reader is looking at, not the source line.
+        if (state->mode != Mode::Source) preview->RevealLine(target);
         host->FocusWidget(source.get());
         if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
     };

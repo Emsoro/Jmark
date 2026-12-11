@@ -167,6 +167,9 @@ public:
     bool Composing() const override { return !composition_.empty(); }
     void OnContextMenu(const wui::Point& p);
 
+    // Outline clicks jump the page to the block that starts on `line`.
+    void RevealLine(size_t line);
+
     // Right-click insert menu (headings, links, images) anchored in window space.
     std::function<void(wui::Point)> OnContextMenuRequest;
 
@@ -227,6 +230,8 @@ private:
     float dragStartY_ = 0.0f;
     float dragStartScroll_ = 0.0f;
     std::vector<EditRow> editRows_;
+    size_t revealLine_ = static_cast<size_t>(-1);
+    int revealPasses_ = 0;
     std::wstring composition_;
     float caretX_ = 0.0f;
     float caretY_ = 0.0f;

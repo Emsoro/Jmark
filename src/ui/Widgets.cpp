@@ -1781,6 +1781,19 @@ void PreviewWidget::ApplyScroll(float value) {
     }
 }
 
+void PreviewWidget::RevealLine(size_t line) {
+    if (line >= state_->rows.Count()) return;
+    revealLine_ = line;
+    revealPasses_ = 0;
+    // First guess from the heights measured so far; OnPaint re-aims as the
+    // blocks between here and the target report their real height.
+    const wui::Rect b = Bounds();
+    const float max = std::max(0.0f, ContentHeight() - b.h);
+    state_->previewScroll =
+        std::clamp(state_->rows.Prefix(line) - 8.0f, 0.0f, max);
+    Invalidate(wui::AffectsRender);
+}
+
 PreviewWidget::Hot PreviewWidget::HitHelper(float x, float y) const {
     for (const auto& h : hots_) {
         if (h.rect.Contains(wui::Point{x, y})) return h;
@@ -2379,6 +2392,23 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         ctx.FillRect(wui::Rect{cx, caretY_, 1.5f, caretH_}, Token(wui::Token::Accent));
     }
     PaintScrollbar(ctx, b, state_->previewScroll, ContentHeight(), scrolling_);
+    // An outline jump can only estimate where the target sits: blocks below the
+    // viewport still carry the parser's guess, not the height this paint just
+    // measured. Re-aim after each pass until the offset stops moving (the index
+    // converges once those blocks have been laid out once), with a hard cap so a
+    // target pinned at the document end cannot repaint forever.
+    if (revealLine_ != static_cast<size_t>(-1) && revealPasses_ < 8) {
+        const float top = state_->rows.Prefix(revealLine_);
+        const float max = std::max(0.0f, ContentHeight() - b.h);
+        const float want = std::clamp(top - 8.0f, 0.0f, max);
+        if (std::abs(want - state_->previewScroll) > 1.0f) {
+            state_->previewScroll = want;
+            ++revealPasses_;
+            Invalidate(wui::AffectsRender);
+        } else {
+            revealLine_ = static_cast<size_t>(-1);
+        }
+    }
 }
 
 // ===========================================================================
