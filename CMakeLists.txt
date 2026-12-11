@@ -70,6 +70,11 @@ add_executable(Jmark WIN32
     src/ui/Theme.cpp
     src/ui/Widgets.cpp)
 
+# The .rc embeds the title mark as bytes, and neither the compiler nor Ninja sees
+# that relationship: editing the PNG alone would leave a stale icon in the exe.
+set_source_files_properties(src/app.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/jmark-title.png")
+
 # 标题栏图标已编译进资源（见 src/app.rc），exe 不再依赖同目录的图片文件；
 # 只把示例文档放到输出目录，方便双击 exe 后直接看到效果。
 add_custom_command(TARGET Jmark POST_BUILD
