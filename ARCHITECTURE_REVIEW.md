@@ -200,6 +200,7 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 | 中高 | `Highlight`（`md/Highlight.h`） | `wui::ISyntaxHighlighter` + `SyntaxSpan` + 语言注册表 | 编辑器/代码查看器通用；现已有干净的 `Tok/TokKind/Lang` 抽象 | 依赖 `CodeEditor` 的 span 能力；需定义语言扩展点 |
 | 中高 | `Theme`（7 套 + 语义色） | `wui::ThemeRegistry`（可注册 palette + token） | 任意应用可换肤；目前 Werfs 仅 `ThemeKind{Light,Dark}` + 12 固定 Token | 扩展 `ThemePalette`/`Token` 为可注册；语法色/图表角色色需新 token |
 | 中 | `TabBarWidget` | 升级现有 `TabView`（`Controls.h:1235-1299`） | Werfs 已有超集雏形（动态宽度、关闭请求、dirty） | 补 hover 关闭、右键关闭其他/右侧、宽度自适应收窄 |
+| | **◐ 部分完成（2026-12）** | `TabView` 已补**悬停追踪**（`OnPointerMove/OnPointerLeave` + `hoverTab_`）与 **`TabStyle` 皮肤**：`Card`（原样式：填充 + accent 下划线）、`Segmented`（胶囊分段）、`Obsidian`（复刻 Jmark 标签条几何：9 DIP 上圆角 + 8 DIP 左右向外翻圆角 + 1px 开口描边，选中页与内容区同色连成一体，`×`/`+` 改为线段画法且 `×` 仅在选中/悬停时出现）；`samples/showcase` 底栏一个按钮循环切换 | 仍缺右键菜单（关闭其他/右侧）与宽度自适应收窄 |
 | 中 | `SidebarWidget`（文件树 + 大纲） | 升级现有 `TreeView`（`Controls.h:1117-1183`）：新增 `FileTreeView` / `OutlineView` | 文件系统浏览通用 | 需要 md 过滤、双分区、文件系统变更刷新、右键命令 |
 | 中 | `FindBarWidget`（查找/替换/正则/标记） | `wui::FindReplaceBar`（由 `TextBox`+`CheckBox`+`Button` 组合） | 文档/编辑器通用；可消除第三套 IME 实现 | 依赖增量 `TextBuffer::Find`；正则语义需统一 |
 | 中（实为"去重"） | `ConfirmDialog` | 直接复用 `MakeDialogLayer`（`Overlay.h:83-97`，3 按钮 + Esc→cancel）或 `ContentDialog`（`Controls.h:1594`） | 框架已有安全默认语义，无需自绘；`ConfirmDialog` 已是 `OverlayLayer` 子类（`Widgets.h:302`），换框架层即可删除约 85 行实现（含声明约 117 行） | 仅需确认 window-space 锚点/遮罩样式与现有 UI 一致 |
@@ -210,6 +211,12 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 | 中 | `Mermaid`（图解析 + LR/TB 布局 + 主题色） | 扩展 Werfs `Chart` 为 `DiagramView` / 图布局组件 | 流程图/关系图通用 | Werfs `Chart` 面向数据图表，非节点-边布局；需新增布局算法 |
 | 中 | `Persist`（mini JSON + settings/recent/draft） | `wui::SettingsService`（platform） | 任何应用都要设置/最近文件/草稿 | 建议改用成熟 JSON 库或明确转义/兼容策略 |
 | 低 | 剪贴板 DIB → PNG + assets 目录（编排 `main.cpp:783-860`；CF_DIB→PNG 编码本体在宿主 `JmarkHost.cpp:58-145`） | `wui::ClipboardImage` / `ImageIO` 服务（platform） | 富文本编辑器通用 | Werfs 已有 `Bitmap`/WIC 解码（`platform/Image.h:43`），缺编码与落盘策略 |
+
+> **回流进度（2026-12，Werfs 0.14.4）**：本表已有 4 项落地，可据此收缩后续排期。
+> - `SplitterWidget` → **`wui::Splitter`**（`core/Controls.h`）：`Value` 双向，拖动写一个数，页面把 `Grid.ColumnDefinitions` 绑到同一属性即可分栏；拖动增量按窗口坐标算，避免分隔条自身移动后拖动卡死。
+> - `RowFenwick` + `RenderedWindow` → **`wui::VariableList`** + **`wui::Virtualizer`**（`core/Virtualization.h`）：`IItemExtentProvider` 提供行高（模型 `RowHeight`），`Virtualizer` 维护前缀和并提供 `OffsetOf/IndexAt/Compute/MaxOffset`（含 overscan 语义），与轴向无关（X/Y 同一套数学）；控件层仍只有纵向列表。
+> - `SourceEditorWidget` 的**只读**一半 → **`wui::RichText` + `Run`**：多 span 绘制 + 一次换行（粗体/颜色/等宽/行内代码底色）；编辑态、撤销、词法高亮仍未进框架。
+> - `JmarkHost` 无边框外壳 + `IsCaptionPoint` → **`wui::AppWindow`**（`platform/AppWindow.h` / `AppWindowWin32.cpp`，2026-12 完成 P0-1）：`WindowDesc{borderless,titleBarHeightDip,titleBarDragTest,minWidthDip,minHeightDip,placementPath}` + `AppHooks`，`WM_NCCALCSIZE`、`WM_NCHITTEST`（缩放边/拖动区/自绘按钮分区）、`WM_GETMINMAXINFO`、DWM 圆角、placement 记忆齐备；`samples/shared/SampleHost.*` 已退化为薄 shim（只做 WAML 交付与自测日志），Earthvo/Vokonote 零改动。
 
 ### 5.1 按"可直接沉淀程度"分级（读码复核）
 
@@ -225,7 +232,7 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 ## 6. Werfs 框架能力评估
 
 > 框架基线：**Werfs 0.14.4.0**（MIT，Windows 10/11 x64，C++20），git HEAD `464ea87`，内置 lunasvg 3.5.0 / plutovg 1.3.3。
-> 模块布局：`framework/src/{core,mvvm,waml,render,platform}`；**没有独立的 controls 模块**——57 个控件 + `DataTemplate` 共 58 个注册类型，注册表在 `core/Types.cpp`（RegisterBuiltins），实现集中在 `core/Controls.h`（1628 行）与 `core/Controls.cpp`（7237 行），弹出层在 `core/Overlay.h/.cpp`。框架内**没有 `Application` 类**，消息循环属于 sample 侧 `samples/shared/SampleHost.cpp`；**生产 HWND 渲染后端（`HwndPaintContext`）同样只在 samples/shared**，`framework/render` 仅有软件 WIC 快照后端（见 6.2/6.5）。
+> 模块布局：`framework/src/{core,mvvm,waml,render,platform}`；**没有独立的 controls 模块**——57 个控件 + `DataTemplate` 共 58 个注册类型，注册表在 `core/Types.cpp`（RegisterBuiltins），实现集中在 `core/Controls.h`（1628 行）与 `core/Controls.cpp`（7237 行），弹出层在 `core/Overlay.h/.cpp`。框架内**没有 `Application` 类，但已有窗口宿主**：自 2026-12 起 `platform/AppWindow.h` 提供 `wui::AppWindow`（窗口类注册、16 ms 帧泵、DPI 换算、指针/键盘/IME 分发、无边框 chrome、placement 记忆），`samples/shared/SampleHost.*` 退化为薄 shim，只负责 WAML 交付与自测日志；生产 HWND 渲染后端 `HwndPaintContext` 也已在 `framework/render`（见 6.2/6.5）。
 > 很多缺口是 Werfs **明确排期延后**的（`CODE_PLAN.md:1761-1762`"撤销/重做栈由示例自己实现"、`:2237` RichEditBox 属 P2、`:2230-2236` 虚拟化/UIA 未做），因此下述"缺失"是定位选择而非纯疏漏。
 
 ### 6.1 框架已具备的能力（全量清单）
@@ -233,34 +240,39 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 - **Widget 生命周期与失效**：失效级别仅 `AffectsMeasure|AffectsRender` 两档（`Core.h:68-69`）；`Invalidate` = SetDirtyUpwards，沿 parent 链同时置 layoutDirty_/paintDirty_（`Widget.cpp:294-303`）；未注册 flags 的槽默认双失效（`Widget.cpp:82`）；子树增删一律 AffectsMeasure（`:108-135`）；DataContext 变化失效 Measure+Render 并 RebindAll，owned（含 null）阻断继承（`:145-192`）；`LayoutChildren` 强制过滤 Collapsed（`Widget.h:150-161`）；LayoutCount/PaintCount 静态计数供剖析（`Widget.cpp:222-223`）。
 - **组合路径**：`SetSlotValue/SetDataContext/AddBinding`（`Widget.h:69,88,93`）+ `CreateWidget(qualifiedTypeName)`（`Widget.cpp:554-565`）+ `ContentHost` 宿主 WAML 子页（`Controls.h:1587-1592`）——纯代码组合是一等路径（但缺布局面板，见 6.3）。
 - **输入契约**：release 送按下者（防"菜单关闭瞬间误点下层"，`SampleHost.cpp:713-736`）；overlay 先收 pointer-down、`consumed` 终止、`Active()` 决定 SetCapture（`:674-687`）；点击聚焦最近 Focusable 祖先（`:689-708`）；指针捕获由宿主记录按下者，move 即使离件也送达（`:596-604,647-668`）；滚轮以行为单位、默认向父冒泡（`Widget.h:136-139`、`Widget.cpp:492-497`）；宿主以 weak Track/Lock 防控件回调中销毁（`:481,749-751,1077-1096`）。
-- **IME 契约**：widget 侧 `ImeCaret/SetComposition/CommitComposition/CancelComposition`；服务侧 `ITextInputService` 三态组字 + `MoveCandidateWindow/SetCompositionEnabled`（`core/TextInput.h:12-17,44-56`）；端到端 `WM_IME_*` 分发 + `ImeMessageScope` 重入保护 + 候选窗定位**只在 sample**（`SampleHost.cpp:786-841,439-454,479-485`）。
-- **绘制抽象**：`PaintCtx` 图元全集 FillRect/FillRoundRect/StrokeRect/FillEllipse/DrawLine/DrawBitmap/DrawText/PushClip（`Core.h:259-288`）；PushTransform（矩阵栈）/PushOpacity（乘 alpha）的真实实现只在快照与 sample 两条 D2D 路径（`D2DRender.cpp:318-353`、`SampleHost.cpp:212-231`）；DrawText 支持 Left/Center/Right（`D2DRender.cpp:306-316`）；Measure 缓存键 `text|fontSize|weight`（`:75-91`）。
+- **IME 契约**：widget 侧 `ImeCaret/SetComposition/CommitComposition/CancelComposition`；服务侧 `ITextInputService` 三态组字 + `MoveCandidateWindow/SetCompositionEnabled`（`core/TextInput.h:12-17,44-56`）。**端到端 `WM_IME_*` 分发已于 2026-12 下沉**：`wui::ImePipeline`（`core/TextInput.h` 声明 / `platform/TextInputWin32.cpp` 实现）内含结果串优先、`WM_IME_NOTIFY` 候选窗重定位与 `ImeScope` 重入保护，样例宿主只做 4 行路由。
+- **绘制抽象**：`PaintCtx` 图元全集 FillRect/FillRoundRect/StrokeRect/FillEllipse/DrawLine/DrawBitmap/DrawText/PushClip（`Core.h:259-288`）；PushTransform（矩阵栈）/PushOpacity（乘 alpha）的真实实现在 `render/D2DRender.cpp` 的 `HwndPaintContext` 与快照渲染器两条 D2D 路径上（2026-12 起宿主不再各自复制）；DrawText 支持 Left/Center/Right；Measure 缓存键 `text|fontSize|weight`。
 - **MVVM**：`ObservableProperty`（Set 返回 changed、外部 Subscribe）、`PropertyTable` 可注册外来 IPropertySource、`RelayCommand(canExecute,execute)`、`ObservableList`（Add/RemoveAt/Clear，元素须 RefObject）、`BindingDesc` 四模式 + LostFocus 触发 + StringFormat + Converter + FallbackValue、绑定诊断 sink + `BindingErrorCount()`（`Mvvm.h:153-160,217-224,264-291,329-362,411-428,389-400`）。
 - **WAML**：`CompileWaml` = parse+validate 一步；Style/Setter/BasedOn/Trigger/VisualState；样式为加载期展开进槽位（优先级 local>style>default，错字即编译错误），Trigger/VisualState 为运行期但基于 baseline 恢复；资源字典仅"名字→字面量"；标记扩展只有 `{Binding}` 与 `StaticResource`（`Waml.h:194-199,90-129,64-75,42-56,148-150`）；诊断带 Levenshtein 拼写建议（`Core.h:375-377`）。
 - **Overlay 工厂**：`PopupMenuItem` 5 类 Kind、`MakeMenuLayer` + `PrepareMenuLayerSizing/SetMenuHoverOnOpen/RefreshMenuEnabled`、`MakeDialogLayer`（非 light-dismiss、Esc→cancel 安全语义）、`FlyoutRequest`（4 向 placement + lightDismiss）、`MakeToolTipLayer`（非交互不吞点击）（`core/Overlay.h:30-130`）；`ContentDialog` 持 ownedLayer_+retiredLayer_（自关层延迟一拍释放，`Controls.h:1622-1625`）。
 - **主题**：Color 携带 token、绘制期 ResolveColor 按 palette 解析 → 换 palette + `Invalidate(AffectsRender)` 即全局换肤、brush 缓存按已解析色自然失效（`Core.h:109-111,143-150`；`SampleHost.cpp:92-109`）。
 - **无头测试基建**：`RecordingPaintContext`（12 种绘制调用→稳定文本流 + OpCount，golden diff 用）、`SoftwareRasterizer`（FNV-1a Hash，CI 快照门）、`RasterPaintContext`（逐图元软件光栅，含 clip/opacity/transform 栈）、`FakeTextService`（LineHeight 1.33×、CJK 双宽、等宽 0.6em）、`D2DSnapshotRenderer`（Render/SavePng/HashPixels/VerifyPng）与 tools/{Snapshot, Interact（可驱动三级菜单）, DpiShot, ImeProbe}（`render/SoftwareRender.h:16-98`、`render/D2DRender.h:37-55`）。
 - **平台服务**：`FileDialog`（filters/pickFolders/allowMultiple，未注册返回 accepted=false）、`Image`/WIC 解码（失败返 nullptr 共享 immutable bitmap、无逐出缓存）、`Resources`（Debug 松散文件/Release RT_RCDATA + `WUI_WAML_DIR` 逃生舱）、TextInput/Clipboard 工厂（`platform/FileDialog.h:21-48`、`platform/Image.h:25-43`、`platform/Resources.h:4-13`、`core/TextInput.h:44-83`）。
-- **帧泵契约（sample 侧）**：16ms `SetTimer` 轮询，QPC 测 dt（clamp ≤0.1s）→ `AnimationHost::AdvanceAll(dt)` → 仅 `LayoutDirty||PaintDirty` 才 InvalidateRect；动画时钟为注入式 dt（`SampleHost.cpp:499,507-539`；`core/Animation.h:7-12,80-85`）。
-- **DPI 分层**：框架全 DIP、宿主负责换算（`ToDip/ToPixels`，`SampleHost.cpp:112-114`）；`WM_DPICHANGED` → SetDpi + 清 brush/format 缓存 + 全树失效（`:541-557`）；但初始 scale 用 `GetDpiForSystem` 而非 `GetDpiForWindow`（`:889-897`），多显示器首屏可能偏差。
+- **帧泵契约（`platform/AppWindowWin32.cpp`）**：16ms `SetTimer` 轮询，QPC 测 dt（clamp ≤0.1s）→ `AnimationHost::AdvanceAll(dt)` → 页面 `onFrame(dt)` → 仅 `LayoutDirty||PaintDirty` 才 InvalidateRect；动画时钟为注入式 dt（`core/Animation.h:7-12,80-85`）。多窗口时动画时钟仍是进程全局（`AdvanceAll` 为框架静态），已有注释说明。
+- **DPI 分层**：框架全 DIP、`AppWindow` 负责换算（`Dip/Pixels`，`platform/AppWindowWin32.cpp`）；`WM_DPICHANGED` → `HwndPaintContext::SetDpi`（连带清缓存）+ 全树失效；初始 scale 仍用 `GetDpiForSystem` 而非 `GetDpiForWindow`，多显示器首屏可能偏差。
 
 ### 6.2 完全没有（需新增）
 
 1. **无边框窗口宿主 / 自绘标题栏**：SampleHost 唯一样式是 `WS_OVERLAPPEDWINDOW`（`SampleHost.cpp:1026-1028`），WndProc 全 switch（`:496-854`）无 `WM_NCCALCSIZE` / `WM_NCHITTEST` / `WM_GETMINMAXINFO` / `WM_LBUTTONDBLCLK` 分支；`HostOptions` 只有 title/icon/widthDip（`SampleHost.h:55-122`）；全局单例 `AppState g` + 单一 HWND（`:44-85`）不支持多窗口；无 placement 持久化（`:1027` 用 `CW_USEDEFAULT`）。标题栏命中分区、Aero Snap、双击最大化、窗口按钮、最小尺寸、圆角都要应用自己写（`JmarkHost.cpp:705-743,631-635` 正是如此）。
-2. **框架级生产渲染后端**：生产 `HwndPaintContext` 只在 `samples/shared/SampleHost.cpp:116-277`；`framework/render` 的唯一 D2D 实现是软件 WIC 快照目标（`D2DRender.cpp:139-149`，`D2D1_RENDER_TARGET_TYPE_SOFTWARE`）。"框架交付布局/组合/抽象，能跑窗口的代码在示例目录里"——这是所有宿主回退问题的根源。
-3. **布局队列 / 增量布局**：失效只有两档、无脏区域、无布局队列；出帧靠宿主 WM_TIMER 轮询 `LayoutDirty||PaintDirty`（`SampleHost.cpp:537`）；`ForceLayout` 是整树 Measure+Arrange（`Widget.cpp:305-309`），基类 Measure 无 desired_ 缓存、每次递归重测全部子树（`:311-331`），且宿主每次 WM_PAINT 都 ForceLayout（`SampleHost.cpp:304`、`JmarkHost.cpp:437-438`）——任何树都没有增量路径，每帧全量是常态。
+   **✅ 2026-12 部分完成**：`HostOptions::borderless / titleBarHeightDip / titleBarDragTest` + `WM_NCCALCSIZE`（客户区=整窗）、`WM_NCHITTEST`（缩放边 / 拖动区 / 自绘按钮分区）、`WM_GETMINMAXINFO`（工作区最大化 + 最小尺寸）、DWM 圆角已进 `samples/shared/SampleHost.*`，示例见 `samples/showcase`。**✅ 2026-12 已升级为框架服务（P0-1）**：上述全部迁入 `wui::AppWindow`（`platform/AppWindow.h` + `AppWindowWin32.cpp`），`WindowDesc` 承载窗口属性、`AppHooks` 承载应用钩子，`SampleHost.*` 只剩 WAML 交付；同时新增 `placementPath` 记忆（文本文件、屏外矩形校验），`samples/showcase` 已启用。**仍缺**：双击等系统代管之外的手势、多显示器首屏 DPI（初始 scale 仍取 `GetDpiForSystem`）。
+2. **框架级生产渲染后端**：~~生产 `HwndPaintContext` 只在 `samples/shared/SampleHost.cpp:116-277`~~ ✅ 2026-12 起在 `render/D2DRender.h`（`wui::HwndPaintContext`，含 opacity/transform 栈与 brush/format 缓存），`framework/render` 的软件 WIC 快照目标仍保留给无头工具。"框架交付布局/组合/抽象，能跑窗口的代码在示例目录里"这一根源已消除：窗口宿主与生产后端都在 `framework` 内。
+3. **布局队列 / 增量布局**：失效只有两档、无脏区域、无布局队列；出帧靠宿主 WM_TIMER 轮询 `LayoutDirty||PaintDirty`（`platform/AppWindowWin32.cpp`）；`ForceLayout` 是整树 Measure+Arrange（`Widget.cpp:305-309`），基类 Measure 无 desired_ 缓存、每次递归重测全部子树（`:311-331`），且宿主每次 WM_PAINT 都 ForceLayout（`AppWindowWin32.cpp`、`JmarkHost.cpp:437-438`）——任何树都没有增量路径，每帧全量是常态。
+   **✅ 2026-12 完成（Measure + Arrange 级）**：`Widget::LayoutEpoch` + 每控件 `measuredAt_/dirtiedAt_` + `MeasureCached()`，以及 `arrangedAt_/arrangedRect_` + `ArrangeCached()`；`ForceLayout` 在"约束不变且无 measure 失效"时 Measure 侧 O(1)，Arrange 侧则在矩形与 epoch 都未变时整棵子树跳过，失效后只重走受影响路径（新增两条用例分别锁定测量与排列）。**仍缺**：脏区域/局部重绘、显式布局队列（失效仍靠向上置位 + 宿主整帧判定）。
 4. **大文本基础设施**：分块/rope/gap buffer、行索引、增量编辑、修订号、O(log n) 定位；`TextBox` 的 `Text` slot 是单个 `std::wstring`（`Types.cpp:264-268`，`Controls.cpp:1410-1420`），无法承载 100 MB。
 5. **富文本 span / styled runs**：`DrawText` 每次调用只有单一颜色（`Core.h:284-285`），没有 glyph run、Inline/span 类，也没有逐字符着色；`RichEditBox` 被明确列为 P2；TextBlock 的 TextWrapping/TextTrimming 是控件层自行模拟（`Types.cpp:172-173`），不是 PaintCtx 契约。
+   **✅ 2026-12 部分完成（只读）**：`wui::RichText` + `wui::Run` 提供多 span 段落（字重/颜色/等宽/行内代码底色、跨 span 一次换行、超长 token 按字符断行）。**仍缺**：PaintCtx 级的 `DrawTextLayout(spans, flags{Trim,Wrap})`、逐字符着色、编辑态与撤销。
 6. **撤销/重做服务**：`TextBox::OnKeyDown`（`Controls.cpp:1425-1535`）无 Ctrl+Z/Y，框架内无 `UndoStack` 类型——有意的"示例自行实现"。
 7. **语法高亮框架**：无 tokenizer/highlighter，无语言注册与 span 缓存（`framework/src` 搜 `Syntax|Highlight` 无命中）。
 8. **Markdown / HTML / 数学解析**：第三方只有 lunasvg / plutovg；无 Markdown/HTML/公式库。
 9. **流程图/图布局**：`Chart`/`ChartPlot`（`core/Chart.h`）面向数据图表与降采样，没有节点-边布局（LR/TB）、subgraph 或语义角色皮肤。
 10. **完整虚拟化 + 双视口同步**：`ListBox` 仅纵向、**固定 ItemHeight**（`Controls.h:949-965` 注释明言 "a variable-height row breaks that arithmetic"）、无行复用池（`:953-954`）、无横向虚拟化、sticky 仅 AutoScroll=ToEnd（`:1055-1057`）、无跨视口锚定；`ScrollViewer` 仅单子项垂直滚动；无 Fenwick 行高索引、无 `RenderedWindow` 纯函数。
+    **✅ 2026-12 完成（纵向 + 抽象层）**：`core/Virtualization.h` 抽出 `IItemExtentProvider` / `ItemWindow` / `Virtualizer`（前缀和 + 二分，`Compute` 带 overscan 语义、`MaxOffset/ClampOffset/IndexAt` 齐备，`SetExtent` 支持单行更新），`VariableList` 改为消费它；`ListBox`/`VariableList` 都加了**行复用池**（滚出视口的行只换 DataContext + 重新挂绑定，不再重建模板子树，用例以指针同一性断言）。**仍缺**：控件级横向列表（算法层与轴向无关但 `VariableList`/`ListBox` 仍只做纵向）、跨视口锚定。
 11. **可扩展主题**：`ThemeKind` 仅 `{Light,Dark}`，`Token` 恰好 12 个固定语义色（`Core.h:65,112-127`）；palette 是 12 元素定长数组（`:143-150`）；无注册机制、无合并字典/主题字典（`Waml.h:64-75`）。
 12. **设置/会话持久化服务**：platform 层只有 `FileDialog`、`Image`、`Resources`，无 settings/recent/draft 存储、无 placement 服务。
 13. **编辑器级 IME 语义**："组字占位推开后随文字、候选窗跟随软换行"这类文档编辑器语义仍需控件重写；真实 OS 投递未被自动化验证（Werfs README 提供 `ImeProbe` 手工验证）。
 14. **附件/资源目录管理**：图片落盘到 assets、CF_DIB→PNG、相对路径解析需应用自己接 Win32/WIC（Werfs 只有解码，缺编码与落盘策略）。
 15. **Splitter / SplitView / StatusBar 控件**：`README.md:268` 与 `CODE_PLAN.md:1193,1241` 明确列为 P1 待做。
+    **✅ 2026-12 部分完成**：`wui::Splitter`（`Value` 双向，配合 `Grid.ColumnDefinitions` 绑定即分栏）。**仍缺**：`SplitView`（抽屉）、`StatusBar`（分段状态栏封装）。
 16. **无障碍 / 完整键盘导航**：`KeyTab` 定义但宿主从不消费（`Core.h:34`，SampleHost 无分支）；`TabIndex` 注册后 flags=0 且全框架无读者（`Types.cpp:235`）；`AutomationRole` 仅 TextBlock 有（`Types.cpp:169`）；无 UIA/MSAA provider、无焦点栈/roving focus。
 17. **指针/键盘语义扩展**：窗口类无 `CS_DBLCLKS`，无双击、无 `WM_POINTER`/触控（`SampleHost.cpp:998`）；滚轮 `GET_WHEEL_DELTA_WPARAM/WHEEL_DELTA` 整数除丢小数 delta、1 notch 硬编码 3 行（`:639-640`）；`VirtualKey` 词汇表仅 14 个语义键（`Core.h:26-41`），A-Z/F1-12/标点控件拿不到语义枚举。
 18. **线程模型 / dispatcher**：COM STA + 无锁 ObservableProperty/Event + 无封送设施（`D2DRender.cpp:34,370`；Mvvm 全层），跨线程必须宿主自行封送，框架无任何线程原语。
@@ -334,13 +346,19 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 | 编号 | 缺口 | 框架证据 | 消费者证据 | 建议 API 形态 |
 |---|---|---|---|---|
 | P0-1 | 无框架级 Win32Host/AppWindow，宿主全靠复制 | `SampleHost.cpp:874-1062`（RunInternal 整条） | `JmarkHost.cpp:313-415,668-930` | `wui::AppWindow::Create(WindowDesc)`：宿主下沉为 framework/platform 对象，HostOptions → WindowDesc |
+| | **✅ 已完成（2026-12）** | 新增 `framework/src/platform/AppWindow.h` + `AppWindowWin32.cpp`：`WindowDesc`（标题/图标/DIP 尺寸/最小尺寸/borderless/titleBarHeightDip/titleBarDragTest/placementPath）+ `AppHooks`（paletteProvider/themeProperty/onFrame/onRootCreated/onClosing/onFilesDropped/accelerators）；窗口类、D2D target、DPI、指针/键盘/滚轮/中键/拖放/IME 分发、16 ms 帧泵、NCCALCSIZE/NCHITTEST/GETMINMAXINFO/DWM 圆角全在其中，状态由 `Impl`（pimpl）持有 + `GWLP_USERDATA` 回取，因此**不再是单例**；`Placement` 走文本文件并做屏外可见性校验 | `samples/shared/SampleHost.*` 只剩 WAML 交付与自测日志（≈250 行 → 窗口部分归零）；新增 framework 源文件仅落在 `wui_render_d2d`（与 `D2DRender.cpp` 同库），Earthvo/Vokonote 各加一行、Jmark 靠 GLOB 自动纳入，三者均零代码改动 |
 | P0-2 | 框架无生产渲染后端（仅软件 WIC 快照） | `D2DRender.cpp:139-149` | `JmarkHost.cpp:152-266`（自写 D2DPaintContext） | `CreateHwndPaintContext(HWND, palette)` 入 framework/render |
+| | **✅ 已完成（2026-12）** | `framework/src/render/D2DRender.h/.cpp` 新增 `wui::HwndPaintContext`：完整 `PaintCtx` 实现（含 opacity/transform 栈、圆角、椭圆、线、位图圆形裁剪、文本 + 缓存），宿主只保留 `Attach(target, dwrite)` / `SetPalette` / `SetDpi` / `ClearCaches`；`SampleHost` 的私有副本已删除 | 下游只需 `Attach(g.target, g.dwrite)`，不再复制 115 行 |
 | P0-3 | IME 端到端在 sample，重抄必漂移 | `SampleHost.cpp:786-841,439-454` | `JmarkHost.cpp:880-917`（丢 WM_IME_NOTIFY/重入 scope） | 随 P0-1 下沉为 AppWindow 内建 IME 管线，widget 侧 `SetComposition` 契约不变 |
+| | **✅ 已完成（2026-12，先于 P0-1）** | `platform/TextInputWin32.cpp` 新增 `wui::ImePipeline` + `IImeHost`（`core/TextInput.h`）：四段状态机、结果串优先、`WM_IME_NOTIFY` 候选窗重定位、`ImeScope` 重入保护全部随实现走；SampleHost 只剩 4 行消息路由 | 下游只实现 `IImeHost::ImeFocus()`（返回 shared_ptr，处理中可自毁），无需再抄状态机 |
 | P0-4 | 虚拟化锁死固定行高 | `Controls.h:959-965` | `md/Layout.h:10-33`（Jmark 自研 Fenwick） | `IVirtualizer` + `IItemExtentProvider(HeightOf(index))`，内部 Fenwick/前缀和 |
+| | **✅ 已完成（2026-12）** | `core/Virtualization.h`：`IItemExtentProvider`（`ItemExtent(index)`）+ `ItemWindow` + `Virtualizer`（前缀和、`OffsetOf/IndexAt/Compute/MaxOffset/ClampOffset/SetExtent`，`Compute` 的 overscan 以 DIP 计并定义"部分可见即保留"）；`VariableList` 已改为消费它，`ListBox`/`VariableList` 均有行复用池（复用只换 DataContext，不再重建模板） | 控件级横向列表仍未落地（`Virtualizer` 本身与轴向无关）；锚定/行尺寸缓存未做 |
 | P0-5 | 每帧全树 Measure+Arrange，Measure 无缓存 | `Widget.cpp:305-331`；`SampleHost.cpp:304` | `JmarkHost.cpp:437-438` | 布局队列：仅遍历 `layoutDirty_` 子树 + desired_ 缓存（入参不变短路） |
+| | **✅ 已完成（2026-12，Measure + Arrange 级）** | `Widget::LayoutEpoch` + `measuredAt_/dirtiedAt_` + `MeasureCached()`，以及 `arrangedAt_/arrangedRect_` + `ArrangeCached()`（全部容器子布局调用点已切换）：空闲帧两阶段都 O(1)，失效后只重走受影响路径；模型驱动控件用 `LayoutCacheUsable()` 兜住"模型改了但控件没失效"。三条用例锁定契约（测量、排列、虚拟列表行复用） | **仍缺**：脏区域/局部重绘与显式布局队列（失效仍是向上置位 + 宿主整帧判定） |
 | P1-6 | DrawText 单 run 单色，无 trim/wrap/span | `Core.h:284-285` | `Widgets.cpp:1110,2229`（自绘富文本） | `DrawTextLayout(spans, flags{Trim,Wrap})` 或 TextLayout 对象 |
 | P1-7 | TextBox 单 wstring，无 undo | `Controls.h:553-643` | `AppState.h:111-129`（自研 undo） | `IUndoStack` 注入 TextBox / `EditBuffer` 抽象（光标、选择、事务） |
 | P1-8 | 窗口 chrome 契约缺失 | `SampleHost.cpp:1026` | `JmarkHost.cpp:705-743,631-635`；`Widgets.h:20-52` | `WindowChrome{borderless, captionHit, cornerPreference, minSize}` |
+| | **✅ 已完成（2026-12，随 P0-1）** | `wui::AppWindow` 的 `WindowDesc{borderless, titleBarHeightDip, titleBarDragTest, minWidthDip/minHeightDip, placementPath}` 即 `WindowChrome` 的落地形态：NCCALCSIZE/NCHITTEST/GETMINMAXINFO/DWM 圆角 + placement 记忆全在框架（`samples/showcase` 为用例） | 仍无独立的 `WindowChrome` 值类型（chrome 属性与窗口属性同在一个 `WindowDesc` 里）、无多显示器首屏 DPI 修正 |
 | P1-9 | 主题 12 固定 Token、无多主题字典 | `Core.h:112-150`；`Waml.h:64-75` | `Theme.cpp:25-59,124-144` | `RegisterPalette(name, palette)` + 可合并、运行期切换的 `ThemeDictionary` |
 | P1-10 | TabIndex 注册无遍历、无 roving focus | `Types.cpp:235`（零读者） | `Widgets.h:267-296`（FindBar 双输入框手工切焦点） | `FocusManager::Next()/Prev()` + 宿主 WM_KEYDOWN 默认 Tab 分支 |
 | P1-11 | 单 overlay 槽，无浮层栈 | `Core.h:302-304`；`Widget.cpp:534-547` | `JmarkHost.cpp:469-479,512-514` | `OverlayStack::Push/Pop(layer)`，z 序 + Esc 逐层弹出 |
@@ -362,3 +380,16 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 4. **Werfs 侧补关键扩展点**（对应 7.1 P0-1..P0-5）：`wui::AppWindow`（无边框/chrome/IME 管线/placement 下沉）、`CreateHwndPaintContext` 入框架、可变行高虚拟化（Fenwick）、布局队列 + desired_ 缓存；同时提供**纯代码（非 WAML）控件组合路径**（布局面板 + DataTemplate 糖），否则下游仍无法使用 `TabView`/`TreeView`。性能测量口径注意：帧泵输入→显示恒多一帧（`SampleHost.cpp:499,507-539`），"逐键 ≤2 ms"须单独计首键响应，不能只看帧间隔。
 5. **回流控件**：先删除 `ConfirmDialog` 改用 `MakeDialogLayer`，再做 `FindReplaceBar`/`StatusBar`/`SplitPanel`，再 `TabView`/`TreeView` 增强，最后 `CodeEditor`（依赖 4）。
 6. **内核组件上移**：`TextBuffer`/`LineIndex`/`RowHeightIndex`/`RenderedWindow`/`Highlight` 进入 Werfs core，作为通用文本编辑基础设施。
+
+> **执行记录（2026-12）**：第 4 步已启动 —— P0-2 完成（`wui::HwndPaintContext` 入 `framework/render`）；**P0-3 完成**（`wui::ImePipeline` + `IImeHost` 入 `core/TextInput.h` / `platform/TextInputWin32.cpp`，IME 状态机连同重入保护一起下沉）；**P0-5 完成 Measure + Arrange 两级**（`LayoutEpoch`/`MeasureCached`/`ArrangeCached`，空闲帧布局两阶段 O(1)、失效后只重测/重排受影响路径，三条用例锁定）；**P0-1 完成**（`wui::AppWindow` 入 `platform/AppWindow.h` / `AppWindowWin32.cpp`：`WindowDesc` + `AppHooks` 拆分、pimpl 去单例、placement 记忆；`samples/shared/SampleHost.*` 退化为只做 WAML 交付的薄 shim，Earthvo/Vokonote/Rocpaint 的源列表各加一行 `platform/AppWindowWin32.cpp`、Jmark 靠 GLOB 自动纳入，四者应用代码零改动）；**P0-4 完成抽象层与行复用池**（`core/Virtualization.h`：`IItemExtentProvider` + `ItemWindow` + `Virtualizer`；`ListBox`/`VariableList` 复用滚出视口的行，不再重建模板）；P1-8 完成（无边框 chrome 契约 + placement）；框架版本升至 **0.22.0.0**；下一步：控件级横向列表（算法层已就绪）、脏区域/布局队列、以及 P0-4 的跨视口锚定。
+>
+> 本轮全量自测（`build.ps1 all` + `waml_tests` + 9 个示例 `--selftest` + `waml_probe` 门禁）暴露并修复了两个真实缺陷：
+> 1. **两向写入早于解析**：虚拟化列表在首帧布局里 `PublishState` 写 `RealizedCount` 时，绑定链尚未解析（`source_` 为 null），被计入 binding error，使 `list` 示例自测长期为红。修法：`Binding::OnSlotChanged` 在写回前用 target 的 `EffectiveDataContext()` 补一次解析，仍失败才报错（`Binding.cpp`）。
+> 2. **自测不可诊断**：`SELFTEST FAIL: bindings or target` 不说明是哪条绑定。修法：`SampleHost` 在 `--selftest` 下安装 `IBindingDiagnostics` sink 打印每条错误，并在结尾打印运行时错误数。
+>
+> 下游验收（Rocpaint / Earthvo / Vokonote / Jmark 全部重新编译）又暴露了两个宿主级缺陷，一并修复：
+> 3. **白底按钮的悬停不可见**：`Button::OnPaint` 的悬停反馈只有"提亮"（`×1.08+0.02`），在 `CardBackground = #FFFFFF` 上乘法饱和成同一个值，鼠标移上去毫无变化——自绘标题栏的窗口按钮因此"没有 hover"。修法：亮面（luma > 0.85）改为轻微压暗 `×0.94`，暗面维持提亮（`core/Controls.cpp`）；实测背景 254→236。
+> 4. **指针进入标题条后 hover 卡住**：无边框窗口的拖动区在 `WM_NCHITTEST` 返回 `HTCAPTION`，指针从按钮移到标题条时消息切换为 `WM_NCMOUSEMOVE`，`WM_MOUSELEAVE` 不再到达，按钮一直保持高亮。修法：`AppWindow` 在 `WM_NCMOUSEMOVE` 清空 hover 并复位 mouse tracking（消息仍转发给 `DefWindowProc`，拖动语义不变）。
+> 5. **样例标题栏三个图标不等大 / 不居中**：`—`/`□`/`✕` 来自不同 Unicode 块，同一字号下墨迹实测 26×2 / 12×12 / 18×19 px，且三个墨迹中心相对按钮中心分别偏移 +1.0 / +3.75 / +0.75 DIP（后端 `DrawText` 已垂直居中段落，差的只是各字形墨迹在行盒里的位置）。修法：按实测给每个按钮单独定字号（10 / 22 / 15.5）统一尺寸、用 `Padding` 底部补偿统一中心，三个图标最终 20×1 / 20×20 / 22×20 px 且中心偏差 ≤0.25 DIP（`samples/showcase/Showcase.waml`）。
+>
+> 同时给 `TabView` 补上 **`TabStyle` 皮肤**（`Card` 原样式 / `Segmented` 胶囊 / `Obsidian` 选中页与内容连成一体）与**标签悬停追踪**（`OnPointerMove/OnPointerLeave` + `hoverTab_`），示例用 `samples/showcase` 底栏一个按钮循环切换，验证皮肤、悬停与 `AffectsRender` 重绘都走同一套声明式路径。
