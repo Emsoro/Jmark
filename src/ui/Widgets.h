@@ -476,6 +476,12 @@ public:
     void OnPaint(wui::PaintCtx&, const wui::ThemePalette&) override {}
     wui::Size Measure(const wui::Size& available) override;
     void Arrange(const wui::Rect& rect) override;
+    // This root places its regions from AppState (sidebar open, find strip, mode,
+    // split ratio), none of which is a widget property -- so nothing in the tree is
+    // invalidated when the model changes. Opting out of the layout cache is what makes
+    // those toggles repaint AND re-arrange on the same frame; the children still use
+    // their own arrangement caches, so an idle frame stays cheap.
+    bool LayoutCacheUsable() const override { return false; }
     bool IsCaptionPoint(float x, float y) const;
 
 private:
