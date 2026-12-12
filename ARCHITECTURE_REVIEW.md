@@ -190,42 +190,44 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 
 > 判据：①脱离 Markdown 语义仍有用；② API 可泛化；③回流成本/收益合理。
 > "前置条件"指 Werfs 需要先补的能力。
+> **状态**：✅ 已落地（Werfs 0.22，2026-12）· 🟡 部分落地 · ⬜ 未开始。当前 **6 项完成 / 1 项部分 / 10 项未开始**。
 
-| 优先级 | Jmark 现有组件 | 建议的 Werfs 形态 | 复用价值 | 前置条件 / 风险 |
+| 优先级 | 状态 | Jmark 现有组件 → Werfs 形态 | 复用价值 | 前置条件 / 风险 |
 |---|---|---|---|---|
-| 高 | `TextBuffer`（`md/Buffer.h`）+ 行索引 | `wui::TextBuffer` / `wui::LineIndex`（core，headless） | 日志查看器、IDE、任何大文本编辑都可用；现有 API 已泛型 | 去掉 `jrim` 命名空间；明确编码/修订策略；补单测 |
-| 高 | `RowFenwick` + `RenderedWindow`（`md/Layout.h`） | `wui::RowHeightIndex` + `RenderedWindow()`（core） | 虚拟列表/日志/表格滚动共用；已是纯函数 | 需支持区间批量更新（配合 P0-1）；定义 overdraw/focus 语义 |
-| 高 | `SourceEditorWidget`（虚拟行 + 词法 span + 撤销 + IME） | `wui::CodeEditor` / `TextView`（富文本编辑控件） | 最大件：任何代码/日志/文档编辑都需要 | **必须**先给 Werfs 增加富文本 span 绘制与撤销服务；否则只能保持应用私有 |
-| 高 | `JmarkHost` 无边框窗口 + `RootWidget::IsCaptionPoint` | `wui::AppWindow` / `WindowChrome`（platform，把 SampleHost 提升为框架服务） | 任何自绘窗口应用都需要标题栏、Aero Snap、DPI 命中分区、16 ms 帧泵、IME 分发、窗口位置记忆 | 需先抽象 `ICaptionProvider`/`IContextMenuProvider`，去掉 host 对具体 widget 的 `dynamic_cast`；Werfs SampleHost 无 `WM_NCCALCSIZE/NCHITTEST`，还需补 IME 重入保护与 overlay 捕获契约 |
-| 中高 | `Highlight`（`md/Highlight.h`） | `wui::ISyntaxHighlighter` + `SyntaxSpan` + 语言注册表 | 编辑器/代码查看器通用；现已有干净的 `Tok/TokKind/Lang` 抽象 | 依赖 `CodeEditor` 的 span 能力；需定义语言扩展点 |
-| 中高 | `Theme`（7 套 + 语义色） | `wui::ThemeRegistry`（可注册 palette + token） | 任意应用可换肤；目前 Werfs 仅 `ThemeKind{Light,Dark}` + 12 固定 Token | 扩展 `ThemePalette`/`Token` 为可注册；语法色/图表角色色需新 token |
-| 中 | `TabBarWidget` | 升级现有 `TabView`（`Controls.h:1235-1299`） | Werfs 已有超集雏形（动态宽度、关闭请求、dirty） | 补 hover 关闭、右键关闭其他/右侧、宽度自适应收窄 |
-| | **✅ 完成（2026-12）** | `TabView` 已补**悬停追踪**（`OnPointerMove/OnPointerLeave` + `hoverTab_`）、**`TabStyle` 皮肤**（`Card` 原样式 / `Segmented` 胶囊 / `Obsidian` 复刻 Jmark 标签条几何：9 DIP 上圆角 + 8 DIP 左右外翻圆角 + 1px 开口描边，选中页与内容区同色，`×`/`+` 用线段画法且 `×` 仅在选中/悬停时出现）、**右键菜单**（关闭 / 关闭其他 / 关闭右侧 / 关闭全部，批量三项是页面绑定的命令，`samples/showcase` 已接）、**宽度自适应收窄**（不够宽时按比例缩到 64 DIP 下限，标题用 `TrimToWidth` 省略）；框架新增 `Widget::OnContextMenuRequest` + `AppWindow` 的 `WM_CONTEXTMENU` 派发 + `PopupMenuItem::invoke` 支撑无 `ICommand` 的框架内部菜单项 | 仍缺：标签拖拽重排/拖出成窗、多行标签、右键菜单的键盘等价（Shift+F10 走 `DefWindowProc` 不派发） |
-| 中 | `SidebarWidget`（文件树 + 大纲） | 升级现有 `TreeView`（`Controls.h:1117-1183`）：新增 `FileTreeView` / `OutlineView` | 文件系统浏览通用 | 需要 md 过滤、双分区、文件系统变更刷新、右键命令 |
-| 中 | `FindBarWidget`（查找/替换/正则/标记） | `wui::FindReplaceBar`（由 `TextBox`+`CheckBox`+`Button` 组合） | 文档/编辑器通用；可消除第三套 IME 实现 | 依赖增量 `TextBuffer::Find`；正则语义需统一 |
-| | **✅ 完成（2026-12）** | `wui::FindReplaceBar`：**构造函数里**用 `CreateWidget`/`BindWidgetType` 组合 2 个 `TextBox`（真实输入框，IME/选区/剪贴板/`EnterCommand` 全部复用）、3 个 `ToggleButton`（Aa / W / .*）、5 个 `Button`（‹ › 替换 全部 ✕）与 1 个状态 `TextBlock`；`Query`/`Replacement`/`MatchCase`/`WholeWord`/`UseRegex` 双向镜像（子控件通知经 `ISlotObserver` 中继回写，`syncing_` 断回声），`StatusText`/`StatusForeground`/`ReplaceText`/`ReplaceAllText`（可本地化）由页面驱动，`FindNextCommand`/`FindPreviousCommand`/`ReplaceCommand`/`ReplaceAllCommand`/`CloseCommand` 为意图槽（查找策略完全留在应用侧），`ShowReplace` 折叠替换行、`IsReadOnly` 只禁用替换按钮；Esc 从输入框**冒泡**到条（宿主只把按键发给焦点控件，故输入框子类把未消费键转发给父），Enter 走 `EnterCommand` 保持焦点循环命中。顺带证明 §6.3 所说"纯代码组合路径"可用——**没有新增 .cpp**，也没有第二套文本编辑实现 | 仍缺：标记（mark）语义、命中高亮（依赖 `TextBox` 的 span 能力） |
-| 中（实为"去重"） | `ConfirmDialog` | 直接复用 `MakeDialogLayer`（`Overlay.h:83-97`，3 按钮 + Esc→cancel）或 `ContentDialog`（`Controls.h:1594`） | 框架已有安全默认语义，无需自绘；`ConfirmDialog` 已是 `OverlayLayer` 子类（`Widgets.h:302`），换框架层即可删除约 85 行实现（含声明约 117 行） | 仅需确认 window-space 锚点/遮罩样式与现有 UI 一致 |
-| 中 | `SplitterWidget` | `wui::SplitPanel` / `GridSplitter`（Werfs 有 `Grid`，无可拖分隔条） | 双栏布局通用 | 需要与 `Grid`/`ScrollViewer` 协同的锚定同步 |
-| 中 | `StatusBarWidget` | `wui::StatusBar` | 通用分段状态栏 | 低风险，主要是绘制封装 |
-| | **✅ 完成（2026-12）** | `wui::StatusBar`：子项按声明顺序从左流式排布，`HorizontalAlignment="Right"` 的子项作为一个**右组**从右边缘反向打包（先给右组所需宽度，左组用剩余预算），因此窄窗口下被压缩的是左侧文字而不是右侧计数；任一子项宽度不足时**收窄**而非换行（`Arrange` 给左边界、右侧裁掉），配合 `TextTrimming="CharacterEllipsis"` 自然省略；`Background`/`BorderBrush`/`BorderThickness`（Thickness，方便 `"0,1,0,0"` 单边发丝线）/`Padding`/`Spacing`，`ShowSeparators`+`SeparatorBrush` 在相邻段之间的空隙中点画 1px 竖线（零宽段与"右组在前、左组在后"的声明顺序都会跳过）；`SegmentBounds(i)` 暴露段矩形便于测试与锚定 flyout。`samples/showcase` 底栏已从 `Border`+`Grid` 换成它 | — |
-| 中 | `TableData` + `Parse/Serialize`（`md/Table.h`） | `wui::TableModel` / `DataTable`（model 层） | 表格编辑通用；Markdown 序列化留应用侧 | 分清"通用数据模型"与"Markdown 方言序列化"边界 |
-| 中 | `MathRender`（LaTeX 子集 → 绘制） | `wui::MathView` | 任何文档控件可显示公式 | 需把输出改为与 PaintCtx 解耦的绘制指令（便于测试/缓存） |
-| 中 | `Mermaid`（图解析 + LR/TB 布局 + 主题色） | 扩展 Werfs `Chart` 为 `DiagramView` / 图布局组件 | 流程图/关系图通用 | Werfs `Chart` 面向数据图表，非节点-边布局；需新增布局算法 |
-| 中 | `Persist`（mini JSON + settings/recent/draft） | `wui::SettingsService`（platform） | 任何应用都要设置/最近文件/草稿 | 建议改用成熟 JSON 库或明确转义/兼容策略 |
-| 低 | 剪贴板 DIB → PNG + assets 目录（编排 `main.cpp:783-860`；CF_DIB→PNG 编码本体在宿主 `JmarkHost.cpp:58-145`） | `wui::ClipboardImage` / `ImageIO` 服务（platform） | 富文本编辑器通用 | Werfs 已有 `Bitmap`/WIC 解码（`platform/Image.h:43`），缺编码与落盘策略 |
+| 高 | ⬜ | `TextBuffer`（`md/Buffer.h`）+ 行索引 → `wui::TextBuffer` / `wui::LineIndex`（core，headless） | 日志查看器、IDE、任何大文本编辑都可用；现有 API 已泛型 | 去掉 `jrim` 命名空间；明确编码/修订策略；补单测 |
+| 高 | ✅ | `RowFenwick` + `RenderedWindow`（`md/Layout.h`）→ `wui::Virtualizer` + `wui::VariableList`（core） | 虚拟列表/日志/表格滚动共用；已是纯函数 | 已落地；仍缺跨视口锚定与横向列表 |
+| 高 | 🟡 | `SourceEditorWidget`（虚拟行 + 词法 span + 撤销 + IME）→ `wui::CodeEditor` / `TextView` | 最大件：任何代码/日志/文档编辑都需要 | 只读一半已由 `wui::RichText`+`Run` 承接；编辑态/撤销/词法高亮仍缺 span 与撤销服务 |
+| 高 | ✅ | `JmarkHost` 无边框窗口 + `RootWidget::IsCaptionPoint` → `wui::AppWindow`（platform） | 任何自绘窗口应用都需要标题栏、Aero Snap、DPI 命中分区、16 ms 帧泵、IME 分发、窗口位置记忆 | 已落地；示例宿主退化为薄 shim |
+| 中高 | ⬜ | `Highlight`（`md/Highlight.h`）→ `wui::ISyntaxHighlighter` + `SyntaxSpan` + 语言注册表 | 编辑器/代码查看器通用；现已有干净的 `Tok/TokKind/Lang` 抽象 | 依赖 `CodeEditor` 的 span 能力；需定义语言扩展点 |
+| 中高 | ⬜ | `Theme`（7 套 + 语义色）→ `wui::ThemeRegistry`（可注册 palette + token） | 任意应用可换肤；目前 Werfs 仅 `ThemeKind{Light,Dark}` + 12 固定 Token | 扩展 `ThemePalette`/`Token` 为可注册；语法色/图表角色色需新 token |
+| 中 | ✅ | `TabBarWidget` → 升级现有 `TabView` | Werfs 已有超集雏形（动态宽度、关闭请求、dirty） | 已补 `TabStyle` 三皮肤、悬停 `×`、右键菜单、宽度收窄；仍缺拖拽重排/多行标签 |
+| 中 | ⬜ | `SidebarWidget`（文件树 + 大纲）→ 升级现有 `TreeView`：`FileTreeView` / `OutlineView` | 文件系统浏览通用 | 需要 md 过滤、双分区、文件系统变更刷新、右键命令 |
+| 中 | ✅ | `FindBarWidget`（查找/替换/正则/标记）→ `wui::FindReplaceBar`（由 `TextBox`+`ToggleButton`+`Button` 组合） | 文档/编辑器通用；可消除第三套 IME 实现 | 已落地；仍缺标记（mark）语义与命中高亮（依赖 `TextBox` 的 span） |
+| 中（实为"去重"） | ⬜ | `ConfirmDialog` → 直接复用 `MakeDialogLayer`（`Overlay.h:83-97`）或 `ContentDialog` | 框架已有安全默认语义，无需自绘；可删约 117 行 | **应用侧**待替换；需确认 window-space 锚点/遮罩样式一致 |
+| 中 | ✅ | `SplitterWidget` → `wui::Splitter` | 双栏布局通用 | 已落地（`Value` 双向 + 窗口坐标增量） |
+| 中 | ✅ | `StatusBarWidget` → `wui::StatusBar` | 通用分段状态栏 | 已落地；演示在 `samples/editor` |
+| 中 | ⬜ | `TableData` + `Parse/Serialize`（`md/Table.h`）→ `wui::TableModel` / `DataTable`（model 层） | 表格编辑通用；Markdown 序列化留应用侧 | 分清"通用数据模型"与"Markdown 方言序列化"边界 |
+| 中 | ⬜ | `MathRender`（LaTeX 子集 → 绘制）→ `wui::MathView` | 任何文档控件可显示公式 | 需把输出改为与 PaintCtx 解耦的绘制指令（便于测试/缓存） |
+| 中 | ⬜ | `Mermaid`（图解析 + LR/TB 布局 + 主题色）→ 扩展 `Chart` 为 `DiagramView` | 流程图/关系图通用 | `Chart` 面向数据图表，非节点-边布局；需新增布局算法 |
+| 中 | ⬜ | `Persist`（mini JSON + settings/recent/draft）→ `wui::SettingsService`（platform） | 任何应用都要设置/最近文件/草稿 | 建议改用成熟 JSON 库或明确转义/兼容策略 |
+| 低 | ⬜ | 剪贴板 DIB → PNG + assets 目录 → `wui::ClipboardImage` / `ImageIO`（platform） | 富文本编辑器通用 | Werfs 已有解码，缺编码与落盘策略 |
 
-> **回流进度（2026-12，Werfs 0.14.4 → 0.22）**：本表已有 7 项落地（含 `TabView` 增强），可据此收缩后续排期。
-> - `SplitterWidget` → **`wui::Splitter`**（`core/Controls.h`）：`Value` 双向，拖动写一个数，页面把 `Grid.ColumnDefinitions` 绑到同一属性即可分栏；拖动增量按窗口坐标算，避免分隔条自身移动后拖动卡死。
-> - `RowFenwick` + `RenderedWindow` → **`wui::VariableList`** + **`wui::Virtualizer`**（`core/Virtualization.h`）：`IItemExtentProvider` 提供行高（模型 `RowHeight`），`Virtualizer` 维护前缀和并提供 `OffsetOf/IndexAt/Compute/MaxOffset`（含 overscan 语义），与轴向无关（X/Y 同一套数学）；控件层仍只有纵向列表。
-> - `SourceEditorWidget` 的**只读**一半 → **`wui::RichText` + `Run`**：多 span 绘制 + 一次换行（粗体/颜色/等宽/行内代码底色）；编辑态、撤销、词法高亮仍未进框架。
-> - `JmarkHost` 无边框外壳 + `IsCaptionPoint` → **`wui::AppWindow`**（`platform/AppWindow.h` / `AppWindowWin32.cpp`，2026-12 完成 P0-1）：`WindowDesc{borderless,titleBarHeightDip,titleBarDragTest,minWidthDip,minHeightDip,placementPath}` + `AppHooks`，`WM_NCCALCSIZE`、`WM_NCHITTEST`（缩放边/拖动区/自绘按钮分区）、`WM_GETMINMAXINFO`、DWM 圆角、placement 记忆齐备；`samples/shared/SampleHost.*` 已退化为薄 shim（只做 WAML 交付与自测日志），Earthvo/Vokonote 零改动。
-> - `TabBarWidget` → **`TabView` 增强**：`TabStyle` 三皮肤、悬停 `×`、右键菜单（关闭/关闭其他/右侧/全部）、宽度自适应收窄 + 标题省略。
-> - `StatusBarWidget` → **`wui::StatusBar`**：左右分组打包（右侧从右边缘反向分配）、放不下即收窄（配 `TextTrimming` 省略）、可选分隔线；`SegmentBounds(i)` 供锚定与测试。
-> - `FindBarWidget` → **`wui::FindReplaceBar`**：纯代码组合 `TextBox`/`ToggleButton`/`Button`，双向输入 + 意图命令槽，Esc 经输入框冒泡关闭；Jmark 侧只需把 `RefreshFindMatches`/`FindNext` 接到命令上。
+### 5.0 已落地清单（Werfs 0.22，2026-12）
+
+> 上表 ✅ 六项的具体落点与能力边界。由后往前看即可知道每项"回流到什么程度"。
+
+- **`wui::VariableList` + `wui::Virtualizer`**（`core/Virtualization.h`）← `RowFenwick` + `RenderedWindow`：`IItemExtentProvider` 提供行高（模型 `RowHeight`），`Virtualizer` 维护前缀和并提供 `OffsetOf/IndexAt/Compute/MaxOffset`（含 overscan 语义），与轴向无关（X/Y 同一套数学）；控件层仍只有纵向列表。
+- **`wui::AppWindow`**（`platform/AppWindow.h` / `AppWindowWin32.cpp`）← `JmarkHost` 无边框外壳：`WindowDesc{borderless,titleBarHeightDip,titleBarDragTest,minWidthDip,minHeightDip,placementPath}` + `AppHooks`；`WM_NCCALCSIZE`、`WM_NCHITTEST`（缩放边/拖动区/自绘按钮分区）、`WM_GETMINMAXINFO`、DWM 圆角、placement 记忆齐备；`samples/shared/SampleHost.*` 已退化为薄 shim（只做 WAML 交付与自测日志）。
+- **`wui::Splitter`**（`core/Controls.h`）← `SplitterWidget`：`Value` 双向，拖动写一个数，页面把 `Grid.ColumnDefinitions` 绑到同一属性即可分栏；拖动增量按窗口坐标算，避免分隔条自身移动后拖动卡死。
+- **`TabView` 增强** ← `TabBarWidget`：`TabStyle` 三皮肤（`Card` 原样式 / `Segmented` 胶囊 / `Obsidian` 复刻 Jmark 标签条几何）、悬停 `×`（仅在选中/悬停时出现）、右键菜单（关闭 / 关闭其他 / 关闭右侧 / 关闭全部，批量三项是页面命令）、宽度自适应收窄 + `TrimToWidth` 标题省略。为此新增三条框架契约：`Widget::OnContextMenuRequest`、`AppWindow` 的 `WM_CONTEXTMENU` 派发、`PopupMenuItem::invoke`。
+- **`wui::StatusBar`** ← `StatusBarWidget`：子项按声明顺序从左流式排布，`HorizontalAlignment="Right"` 的子项作为右组从右边缘反向打包（先给右组所需宽度，左组用剩余预算），窄窗口**先压缩左侧文字**；段宽不足时收窄而非换行（配 `TextTrimming` 自然省略）；`BorderThickness` 用 Thickness（单边发丝线），`ShowSeparators` + `SeparatorBrush` 在相邻段空隙中点画 1px 竖线，`SegmentBounds(i)` 暴露段矩形。
+- **`wui::FindReplaceBar`** ← `FindBarWidget`：**构造函数里**用 `CreateWidget`/`BindWidgetType` 组合 2 个 `TextBox`（真实输入框，IME/选区/剪贴板/`EnterCommand` 全复用）、3 个 `ToggleButton`（Aa / W / .*）、5 个 `Button` 与 1 个状态 `TextBlock`；`Query`/`Replacement`/`MatchCase`/`WholeWord`/`UseRegex` 双向镜像（子控件通知经 `ISlotObserver` 中继回写，`syncing_` 断回声），`StatusText`/`StatusForeground`/`ReplaceText`/`ReplaceAllText`（可本地化）由页面驱动，`FindNext`/`FindPrevious`/`Replace`/`ReplaceAll`/`Close` 为意图命令槽（查找策略完全留在应用侧），`ShowReplace` 折叠替换行、`IsReadOnly` 只禁用替换；Esc 经输入框冒泡关闭，Enter 走 `EnterCommand` 保持焦点。**没有新增 .cpp，也没有第二套文本编辑实现**；演示在 `samples/editor`（真实查找/替换 + 命中计数 + 行号）。
+- 🟡 **`wui::RichText` + `Run`** ← `SourceEditorWidget` 的**只读**一半：多 span 绘制 + 一次换行（粗体/颜色/等宽/行内代码底色）；编辑态、撤销、词法高亮仍未进框架，所以 `CodeEditor` 仍是最大缺口。
 
 ### 5.1 按"可直接沉淀程度"分级（读码复核）
 
-- **最佳、可近乎原样上移**：`RowFenwick` + `RenderedWindow`（纯 std、无依赖、纯函数，先修正 8 B/行注释与边界语义）。Werfs 的 `ListBox` 已有**固定行高垂直虚拟化**，正好缺可变行高与"行高前缀和 + 纯视窗函数"——这是 Jmark 回馈框架最自然的切入点之一。
+- **✅ 已沉淀**：`RowFenwick` + `RenderedWindow` → `Virtualizer`/`VariableList`（纯 std、无依赖、纯函数，是最自然的切入点，已验证）；无边框外壳 → `AppWindow`；`SplitterWidget`/`StatusBarWidget`/`FindBarWidget`/`TabBarWidget` → 四个控件级回流。
+- **🟡 部分沉淀**：`SourceEditorWidget` 的只读一半 → `RichText`；编辑态、撤销、词法高亮仍待 `CodeEditor`。
 - **强候选，需泛化**：`Highlight`（纯 `std::wstring → vector<Tok>`，需外置语言定义、统一多行状态协议与 token 分类、加缓存）。
 - **修好性能后再上移**：`TextBuffer`（抽象本身通用，但必须先解决全量 chunk 深拷贝、UTF-8 切分、BOM/EOL 策略与 revision/通知缺失）。
 - **解耦后可上移**：`TableData` + 五个编辑函数（去掉 `Table.cpp:6` 的 `Core.h` 依赖，并替换其中的 `wui::Utf8ToWide`（`:12` 起），修复转义管道/左对齐丢失）；Markdown 序列化保留应用侧。
@@ -383,7 +385,7 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 2. **抽 `jrim_core` + 加单测/基准**——把已正确的纯内核固化，防止后续重构回退；直接接 Werfs 无头基建（`RecordingPaintContext`/`Interact` 无头驱动），golden 断言以绘制调用流为主、像素哈希为辅（快照与窗口渲染像素不保证一致，见 6.3）。
 3. **拆 `AppState` 与巨型文件**——引入 ViewModel 与命令路由，降低耦合。
 4. **Werfs 侧补关键扩展点**（对应 7.1 P0-1..P0-5）：`wui::AppWindow`（无边框/chrome/IME 管线/placement 下沉）、`CreateHwndPaintContext` 入框架、可变行高虚拟化（Fenwick）、布局队列 + desired_ 缓存；同时提供**纯代码（非 WAML）控件组合路径**（布局面板 + DataTemplate 糖），否则下游仍无法使用 `TabView`/`TreeView`。性能测量口径注意：帧泵输入→显示恒多一帧（`SampleHost.cpp:499,507-539`），"逐键 ≤2 ms"须单独计首键响应，不能只看帧间隔。
-5. **回流控件**：先删除 `ConfirmDialog` 改用 `MakeDialogLayer`，再做 `FindReplaceBar`/`StatusBar`/`SplitPanel`，再 `TabView`/`TreeView` 增强，最后 `CodeEditor`（依赖 4）。
+5. **回流控件**：✅ `Splitter` / `StatusBar` / `FindReplaceBar` 与 `TabView` 增强已落地（§5 标 ✅ 的 6 项）；**待做** `ConfirmDialog` → `MakeDialogLayer`（应用侧去重）、`TreeView` 增强（文件树/大纲）、`CodeEditor`（依赖第 4 步的 span 与撤销服务）。
 6. **内核组件上移**：`TextBuffer`/`LineIndex`/`RowHeightIndex`/`RenderedWindow`/`Highlight` 进入 Werfs core，作为通用文本编辑基础设施。
 
 > **执行记录（2026-12）**：第 4 步已启动 —— P0-2 完成（`wui::HwndPaintContext` 入 `framework/render`）；**P0-3 完成**（`wui::ImePipeline` + `IImeHost` 入 `core/TextInput.h` / `platform/TextInputWin32.cpp`，IME 状态机连同重入保护一起下沉）；**P0-5 完成 Measure + Arrange 两级**（`LayoutEpoch`/`MeasureCached`/`ArrangeCached`，空闲帧布局两阶段 O(1)、失效后只重测/重排受影响路径，三条用例锁定）；**P0-1 完成**（`wui::AppWindow` 入 `platform/AppWindow.h` / `AppWindowWin32.cpp`：`WindowDesc` + `AppHooks` 拆分、pimpl 去单例、placement 记忆；`samples/shared/SampleHost.*` 退化为只做 WAML 交付的薄 shim，Earthvo/Vokonote/Rocpaint 的源列表各加一行 `platform/AppWindowWin32.cpp`、Jmark 靠 GLOB 自动纳入，四者应用代码零改动）；**P0-4 完成抽象层与行复用池**（`core/Virtualization.h`：`IItemExtentProvider` + `ItemWindow` + `Virtualizer`；`ListBox`/`VariableList` 复用滚出视口的行，不再重建模板）；P1-8 完成（无边框 chrome 契约 + placement）；框架版本升至 **0.22.0.0**；下一步：控件级横向列表（算法层已就绪）、脏区域/布局队列、以及 P0-4 的跨视口锚定。
