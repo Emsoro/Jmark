@@ -110,7 +110,7 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 
 9. **分层泄漏**。`MathRender.h:9,16` 与 `Mermaid.h:10,65` 直接 include Werfs `Core.h`，API 参数是 `wui::PaintCtx` / `wui::Color`；`Theme.h:6,19` 同理。所谓"md 内核"并非全部 headless，公式/图表模块无法脱离 Werfs 做纯逻辑测试。
 
-10. **零 C++ 测试**。仓库没有 gtest/Catch2/CMake test target；`tools/run-regression.ps1` 是"构建 + 启动 + 人工清单"（注释里逐条人工检查），没有对首屏 500 ms / 逐键 2 ms 的自动断言。关键纯函数（`TextBuffer::Edit`、`RowFenwick`、`RenderedWindow`、`Parser`、`Table`）无覆盖率。
+10. **零 C++ 测试**。仓库没有 gtest/Catch2/CMake test target；`tools/run-regression.ps1` 是"构建 + 启动 + 人工清单"（注释里逐条人工检查），没有对首屏 500 ms / 逐键 2 ms 的自动断言。关键纯函数（`TextBuffer::Edit`、`RowFenwick`、`RenderedWindow`、`Parser`、`Table`）无覆盖率。 ✅ **已修复（2026-12-12）**：新增无头测试目标 `JmarkTests`（`tests/Tests.cpp`，自带极简 `TEST/CHECK` 头，无外部依赖）与 `build.ps1 -Tests`，**29 项全绿**，覆盖 `TextBuffer`（行索引、跨 4 KiB 分块、编辑后 chunk 共享、快照/恢复、UTF-8 游标与 `AlignDown`）、`Parser`（十种块、预算、表格跨度）、`RowFenwick`+`RenderedWindow`、表格往返与增删行列、代码高亮、公式转写；界面侧用与宿主相同的调用驱动 `RootWidget` 布局、标签页、侧栏、编辑器（输入/回车/退格/撤销/全选复制/输入法提交/鼠标定位）、查找替换、标题栏回调；渲染侧把预览真实绘制进 `RecordingPaintContext` 并断言标题/粗体/表格/公式的绘制操作。**仍未做**：首屏 500 ms / 逐键 2 ms 的性能断言与 `tools/run-regression.ps1` 的人工清单自动化。
 
 11. **主题实现存在 dead code**。`Theme.cpp:57-59` 定义的 `kObsidian`（Dracula 配色）从未被使用：`MakeThemePalette()` 在 `:124-125` 对 `Theme::Dark` 直接 `return wui::DarkPalette()`。结果"曜石"主题实际上是 Werfs 默认深色，与注释及 `Mermaid` 的 `DiagramDesignDarkStyle()` 语义色可能不一致。
 
@@ -152,6 +152,9 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 
 ## 4. 待改进清单（按优先级）
 
+> **方向修正（2026-12-12）**：原先第 10 条提出"抽出纯内核库 `jrim_core`、不链接 Werfs"，这个目标与后期路线冲突——后期路线是**优先复用 Werfs 框架、避免重复造轮子**。因此本节条目按新口径解释为：能交给 Werfs 的能力一律回流/改用框架实现（`TextBuffer`、`Highlight`、`ThemeRegistry`、`Navigation`（FileTreeView/OutlineView）、`StatusBar`、`FindReplaceBar`、`TabView` 皮肤、`MakeDialogLayer`、`AppWindow`/`ImePipeline`），Jmark 侧只保留 Markdown 语义与编辑器交互这类真正属于本产品的逻辑；测试也走"逻辑放进框架 → 由 `waml_tests` 覆盖"，而不是另起一套内核库和测试工程。
+> 状态标记：✅ 已落地 · 🟡 部分完成 · ⬜ 未开始。
+
 ### P0 — 先修性能与正确性
 
 1. **改造 `Buffer::Edit`**：只重建 `ci..cj` 区间的 chunk，直接复用前后 chunk 的 `shared_ptr`/不可变对象（或拷贝时按引用计数共享），并把 `Reindex()` 改为对 `starts_`/`nlBefore` 的增量更新。这是"逐键 ≤2 ms"的**前置条件**，优先于其他优化。 ✅ **已修复（2026-12-11）**：chunk 变为 `shared_ptr<Chunk>` 共享（构造后不可变），`Edit()` 只重建受影响区间并增量更新 `starts_`/`nlBefore_`，EOF 追加走独立快路径。
@@ -162,27 +165,27 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
    - 查找使用 `TextBuffer::Find` 的分块扫描 + 增量结果（先修掉"匹配串 >≈8 KiB 找不到"和仅 ASCII 折叠的限制），正则场景限制在可见/已加载区间并给出"继续查找"语义。 ✅ **已修复（2026-12-11）**：`DocSnapshot` 持有 chunk 共享的 `BufferSnapshot`；自动保存/另存为按 chunk 流式写出；查找改为 64 KiB 窗口流式扫描（普通查找大小写语义不变，正则带重叠窗口），不再整体物化。
 4. **原子保存**：写临时文件 → `FlushFileBuffers` → `rename` 覆盖；错误统一走 `ConfirmDialog`。 ✅ **已修复（2026-12-11）**：新增 `WriteTextAtomic()`（临时文件 → 写入校验 + Flush → `rename` 覆盖，失败清理并返回 false）；错误提示仍沿用现有路径。
 5. **查找偏移失效**：`EditAt` 后按 edit 的 offset/长度增量修正 `findMatches`，或标记脏并在下一次 `FindNext` 时重建。 ✅ **已修复（2026-12-11）**：`AdjustFindAfterEdit()` 在 `EditAt/Undo/Redo` 中平移后段命中、丢弃重叠命中并同步 `findHit/findPos`。
-6. **字节/UTF-8 边界**：改用带校验的 UTF-8 游标，避免 `Slice` 切出半个码点；`nlBefore` 升为 `size_t`；去掉 `At()` 的合成 `'\n'`，让越界显式失败。
-7. **行内解析回流到 md 层**：把 `Segment`/`ParseInline` 升级为 `Model.h` 中的 inline span 模型并纳入 revision 缓存，消除视图层领域逻辑。
+6. **字节/UTF-8 边界**：改用带校验的 UTF-8 游标，避免 `Slice` 切出半个码点；`nlBefore` 升为 `size_t`；去掉 `At()` 的合成 `'\n'`，让越界显式失败。 ✅ **已修复（2026-12-12）**：`At()` 越界/越块一律返回 `'\0'`（不再伪造 `'\n'`）；`nlBefore_` 与快照里的 `nlBefore` 由 `uint32_t` 改为 `size_t`（`LineStart` 目标与比较器同步）；新增 `TextBuffer::AlignDown()`，复制选区与剪贴板取文都先对齐到码点边界，`Slice()` 不会再吐出截断的 UTF-8 尾部。严格的非法序列校验（拒绝错误编码）仍不在范围内。
+7. **行内解析回流到 md 层**：把 `Segment`/`ParseInline` 升级为 `Model.h` 中的 inline span 模型并纳入 revision 缓存，消除视图层领域逻辑。 ⬜ **未开始**：`Segment`/`ParseInline` 仍在 `Widgets.cpp`（解析与 DWrite 绘制耦合在一起），按新口径应由 Werfs 补齐富文本 span 能力后由 Jmark 消费，而不是在 Jmark 内部再造一套 span 模型。
 
 ### P1 — 结构性重构
 
-8. **拆分 `AppState`** 为三个对象：
-   - `Document`（buffer / doc / parser / rows / undo / find 索引）；
-   - `EditorViewModel`（caret / selection / mode / scroll / table 上下文 / find UI，使用 `ObservableProperty`）；
-   - `Workspace`（tabs / recent / settings / window placement）。
-   控件只依赖自己需要的切片，用 Binding 或最小 invalidation 协议替代全局读写。
-9. **拆分文件**：`Widgets.cpp` 按控件拆为 `TitleBar.cpp`、`SourceEditor.cpp`、`Preview.cpp`、`TabBar.cpp`、`Sidebar.cpp`、`FindBar.cpp`、`StatusBar.cpp`；`main.cpp` 拆出 `Application`、`CommandRouter`、`FileService`、`ImageAttachmentService`、`TabController`、`SessionRestore`。
-10. **抽出纯内核库** `jrim_core`（Buffer/Model/Parser/Highlight/Table/Layout），不链接 Werfs；加 gtest/Catch2 单测 + 100 MB 性能基准断言（首屏、逐键、滚动、内存峰值），把 `tools/run-regression.ps1` 的人工清单逐步自动化。
-11. **统一滚动/焦点/命中逻辑**：把 `ScrollGeomFor`/`PaintScrollbar`、hover/pressed 状态机抽成公共基类或工具，消除 11 份重复实现；给 host 增加 `ICaptionProvider`/`IContextMenuProvider` 接口，去掉对具体 widget 的 `dynamic_cast`。
+8. **拆分 `AppState`** 为三个对象（`Document` / `EditorViewModel` / `Workspace`），控件只依赖所需切片，用 `ObservableProperty` + Binding 替代全局读写。 ⬜ **未开始**：当前 `AppState` 仍是单一全局状态，`state_->` 在 `Widgets.cpp` 中是主要耦合来源。
+9. **拆分文件**：`Widgets.cpp` 按控件拆分、`main.cpp` 拆出 `Application`/`CommandRouter`/`FileService` 等。 ⬜ **未开始**：拆分与第 12 条的"控件换用 Werfs 实现"重叠，计划随替换一起进行（被替换掉的自研控件不再需要拆文件）。
+10. **【目标已修正】优先复用 Werfs 框架，不再抽独立内核库**。原目标"抽出纯内核库 `jrim_core`（Buffer/Model/Parser/Highlight/Table/Layout）、不链接 Werfs"取消，改为：
+    - **已回流到 Werfs、Jmark 应直接使用**：`wui::TextBuffer`（分块文本 + 行索引）、`wui::Highlight`（`KeywordHighlighter`/`LanguageRegistry`）、`wui::ThemeRegistry`（具名主题 + 可注册 palette）、`wui::FileTreeView`/`wui::OutlineView`（目录与大纲）、`wui::StatusBar`、`wui::FindReplaceBar`、`wui::TabView` 的 `TabStyle` 皮肤、`wui::MakeDialogLayer`、`wui::AppWindow` + `ImePipeline`；
+    - **Jmark 只保留**：Markdown 解析（段落/标题/列表/表格/公式/Mermaid）、编辑器交互（光标、选区、表格内编辑、分屏同步）、文档持久化策略；
+    - **测试策略随之一致**：能力下沉到框架后由 Werfs 的 `tests/Tests.cpp`（当前 311 项）覆盖；Jmark 自身保留一份无头套件 `tests/Tests.cpp`（当前 29 项，`JmarkTests` / `build.ps1 -Tests`），只测"Jmark 特有"的部分——文档内核、控件交互场景、Markdown 渲染，不再另建 `jrim_core` + gtest/Catch2 工程。
+    - 🟡 **进行中**：`ConfirmDialog` → `MakeDialogLayer`（本次完成，见第 12 条）；其余控件的替换尚未开始。
+11. **统一滚动/焦点/命中逻辑**：把 `ScrollGeomFor`/`PaintScrollbar`、hover/pressed 状态机抽成公共基类或工具；给 host 增加 `ICaptionProvider`/`IContextMenuProvider` 接口，去掉对具体 widget 的 `dynamic_cast`。 ⬜ **未开始**：按新口径，滚动条与命中测试应优先落到 Werfs 控件里（换用 `ScrollViewer`/`TreeView` 后这部分重复代码自然消失），host 侧的 `dynamic_cast` 用框架的 `OnContextMenuRequest` 等契约替代。
 
 ### P2 — 框架回流与体验
 
-12. 用 Werfs `TabView` / `TreeView` / `MakeDialogLayer` / `ContentDialog` / `TextBox` 替换自研控件，或把 Jmark 的 Obsidian 交互**回流**为 Werfs 控件能力（见第 5 节）。**优先删除 `ConfirmDialog` 并改用 `MakeDialogLayer`**，同时修正 Esc→cancel 的安全语义。
-13. **对齐 SampleHost 的 IME/overlay 契约**：补 `ImeMessageScope` 重入保护、`WM_IME_NOTIFY` 候选窗重定位、overlay 捕获释放、初始 `SetDpi`；修复平台服务裸指针与 `instance_` 的生命周期。
-14. 修复 Dark 主题分支，把 7 套主题做成 Werfs 可注册的 palette/token，公式与 Mermaid 语义色也走 token。
-15. 编码探测（GBK/BOM）、辅助平面 emoji 支持、长行省略号策略、`imageCache_`/`glyphWidths_` LRU 淘汰、后台解析线程 + 取消机制。
-16. 补齐 CommonMark/GFM 长尾脚注、HTML 清洗等（若产品需要），并在 README 明确能力边界。
+12. 用 Werfs `TabView` / `TreeView` / `MakeDialogLayer` / `ContentDialog` / `TextBox` 替换自研控件，或把 Jmark 的 Obsidian 交互**回流**为 Werfs 控件能力（见第 5 节）。**优先删除 `ConfirmDialog` 并改用 `MakeDialogLayer`**，同时修正 Esc→cancel 的安全语义。 🟡 **部分完成（2026-12-12）**：`ConfirmDialog` 已删除，`JmarkHost::ShowConfirm` 改为 `wui::MakeDialogLayer` + `PrepareDialogLayerSizing`（第一个按钮为 accent、最后一个为 cancel，Esc 报告 cancel 索引，与原有 `result != 0` 语义一致，已实测「恢复未保存的内容」弹窗）。剩余：`TabBarWidget`→`TabView`（Obsidian 皮肤已回流）、`SidebarWidget`→`FileTreeView`/`OutlineView`、`FindBarWidget`→`FindReplaceBar`+`TextBox`、`StatusBarWidget`→`StatusBar`。唯一保留的自绘 overlay 是「关于」卡片（`AboutLayer`）：它以应用 Logo 为主体，框架对话框只画文字，没有可用的插图位；除此之外的弹窗一律走框架。
+13. **对齐 SampleHost 的 IME/overlay 契约**：补 `ImeMessageScope` 重入保护、`WM_IME_NOTIFY` 候选窗重定位、overlay 捕获释放、初始 `SetDpi`；修复平台服务裸指针与 `instance_` 的生命周期。 🟡 **大部分已在框架侧落地（2026-12）**：Jmark 现在通过 `wui::CreateWin32TextInputService` + `TextInputSystem` 走框架的 IME 管线（重入保护与候选窗定位由框架负责）。Jmark 仍保留自己的 borderless host，因此 `JmarkHost::instance_` 与平台服务的裸指针生命周期问题仍在，未改成 `wui::AppWindow`。
+14. 修复 Dark 主题分支，把 7 套主题做成 Werfs 可注册的 palette/token，公式与 Mermaid 语义色也走 token。 🟡 **框架侧已完成（2026-12）**：`wui::ThemeRegistry` 内置 Light/Dark + 七套配色（Paper/Mint/Neon/Bloom/Lilac/Mocha/Luxury），可用 `Register` 覆盖或新增，`AppWindow::SetThemeId` 按名切换。**Jmark 侧尚未切换**：仍由 `src/ui/Theme.cpp` 自己拼 `wui::ThemePalette`（`Theme::Dark` 直接返回 `wui::DarkPalette()`），公式/Mermaid 语义色也还没走 token。
+15. 编码探测（GBK/BOM）、辅助平面 emoji 支持、长行省略号策略、`imageCache_`/`glyphWidths_` LRU 淘汰、后台解析线程 + 取消机制。 🟡 **进行中（2026-12-12）**：长行省略号已落地（`Ellipsize()`，大纲/目录行单行省略）；`glyphWidths_` 加 4096 项上限并整体丢弃、`imageCache_` 改为 32 张上限的先进先出淘汰（`imageOrder_`），不再随文档无限增长。**未做**：GBK/BOM 编码探测、辅助平面 emoji 宽度与裁剪、后台解析线程 + 取消。
+16. 补齐 CommonMark/GFM 长尾脚注、HTML 清洗等（若产品需要），并在 README 明确能力边界。 ✅ **README 已补（2026-12-12）**：新增「能力边界」一节，逐项列明支持/不支持的语法与输入形态（含 `$…$` 公式、` ```mermaid `、表格、任务列表，以及脚注/HTML/参考式链接等未支持项），后续补语法前先对齐该清单。
 
 ---
 

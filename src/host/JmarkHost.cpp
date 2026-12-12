@@ -493,6 +493,7 @@ wui::OverlayLayer* JmarkHost::CurrentOverlay() {
         root_->SetOverlay(nullptr);
         menu_.reset();
         confirm_.reset();
+        about_.reset();
         return nullptr;
     }
     return layer;
@@ -501,11 +502,13 @@ wui::OverlayLayer* JmarkHost::CurrentOverlay() {
 void JmarkHost::PrepareOverlay() {
     if (!root_) return;
     if (auto* layer = CurrentOverlay()) {
+        const wui::Size available{root_->Bounds().w, root_->Bounds().h};
         if (confirm_.get() == layer) {
-            confirm_->SetBounds(root_->Bounds());
+            wui::PrepareDialogLayerSizing(layer, available);
+        } else if (about_.get() == layer) {
+            about_->SetBounds(root_->Bounds());
         } else {
-            wui::PrepareMenuLayerSizing(layer,
-                wui::Size{root_->Bounds().w, root_->Bounds().h});
+            wui::PrepareMenuLayerSizing(layer, available);
         }
     }
 }
@@ -538,10 +541,33 @@ void JmarkHost::ShowConfirm(const std::wstring& title, const std::wstring& messa
                             std::function<void(int)> onResult) {
     if (!root_) return;
     menu_.reset();
-    confirm_ = std::make_unique<ConfirmDialog>(title, message, buttons, std::move(onResult));
+    // The first button is the accent one and the last is the quiet one, so Escape
+    // reports the cancel index exactly like the dialog this replaced did.
+    std::vector<wui::DialogButton> dialogButtons;
+    dialogButtons.reserve(buttons.size());
+    for (size_t i = 0; i < buttons.size(); ++i) {
+        wui::DialogButton button;
+        button.text = buttons[i];
+        button.result = static_cast<int>(i);
+        button.isDefault = i == 0;
+        button.isCancel = i + 1 == buttons.size();
+        dialogButtons.push_back(std::move(button));
+    }
+    confirm_ = wui::MakeDialogLayer(title, message, std::move(dialogButtons),
+                                    std::move(onResult), nullptr);
     const auto b = root_->Bounds();
-    confirm_->SetBounds(b);
+    wui::PrepareDialogLayerSizing(confirm_.get(), wui::Size{b.w, b.h});
     root_->SetOverlay(confirm_.get());
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void JmarkHost::ShowAbout(const std::wstring& version) {
+    if (!root_) return;
+    menu_.reset();
+    confirm_.reset();
+    about_ = std::make_unique<AboutLayer>(version);
+    about_->SetBounds(root_->Bounds());
+    root_->SetOverlay(about_.get());
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 

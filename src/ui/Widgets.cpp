@@ -332,24 +332,6 @@ std::wstring Ellipsize(const std::wstring& text, float size, int weight,
     return text.substr(0, cut(lo)) + ellipsis;
 }
 
-// Tab labels have a fixed cell budget: a title wider than the budget is clipped
-// and finished with an ellipsis. Full-width CJK glyphs count as two half-width
-// cells, everything else as one.
-std::wstring FitTabTitle(const std::wstring& title, int maxCells) {
-    int cells = 0;
-    std::wstring out;
-    out.reserve(title.size());
-    for (wchar_t ch : title) {
-        cells += ch > 0x2E80 ? 2 : 1;
-        if (cells > maxCells) {
-            out += L"…";
-            break;
-        }
-        out.push_back(ch);
-    }
-    return out;
-}
-
 // A heading block can linger for one frame after its marker is deleted. Validate
 // against the current buffer before applying heading typography.
 size_t SkipIndent(const std::string& line) {
@@ -974,6 +956,9 @@ float SourceEditorWidget::SourceCharWidth(wchar_t ch) const {
     const float w = MeasureText(std::wstring(1, ch) + L"a", kMonoSize, wui::WeightNormal,
                                 kMono) - kTail;
     const float advance = w > 0.0f ? w : 0.0f;
+    // A long CJK/emoji document can touch thousands of code points; the cache is
+    // a speed-up, not state, so it is dropped wholesale rather than grown forever.
+    if (glyphWidths_.size() >= kMaxGlyphWidths) glyphWidths_.clear();
     glyphWidths_[ch] = advance;
     return advance;
 }
@@ -1477,7 +1462,9 @@ bool SourceEditorWidget::OnKeyDown(int vk, int modifiers) {
             if (state_->selAnchor != static_cast<size_t>(-1)) {
                 const size_t a = std::min(caret, state_->selAnchor);
                 const size_t b = std::max(caret, state_->selAnchor);
-                const std::wstring text = Widen(state_->buffer.Slice(a, b - a));
+                const size_t ca = state_->buffer.AlignDown(a);
+                const size_t cbEnd = state_->buffer.AlignDown(b);
+                const std::wstring text = Widen(state_->buffer.Slice(ca, cbEnd - ca));
                 if (auto* cb = wui::ClipboardSystem::Get()) cb->SetText(text);
                 if (vk == 'X') {
                     state_->EditAt(a, b - a, "");
@@ -1648,7 +1635,14 @@ std::shared_ptr<const wui::Bitmap> PreviewWidget::LoadPreviewImage(const std::st
     if (found != imageCache_.end()) return found->second;
     std::shared_ptr<const wui::Bitmap> bitmap;
     if (auto* images = wui::ImageService()) bitmap = images->Load(key);
+    // Oldest-first eviction: a document that references dozens of screenshots must
+    // not pin every decoded bitmap for as long as the tab stays open.
+    while (imageOrder_.size() >= kMaxCachedImages) {
+        imageCache_.erase(imageOrder_.front());
+        imageOrder_.pop_front();
+    }
     imageCache_[key] = bitmap;
+    imageOrder_.push_back(key);
     return bitmap;
 }
 
@@ -2980,90 +2974,106 @@ void FindBarWidget::CommitComposition(const std::wstring& text) {
 
 void FindBarWidget::CancelComposition() { composition_.clear(); }
 
-ConfirmDialog::ConfirmDialog(const std::wstring& title, const std::wstring& message,
-                             const std::vector<std::wstring>& buttons, Result onResult)
-    : title_(title), message_(message), buttons_(buttons), onResult_(std::move(onResult)) {}
+// ===========================================================================
+// AboutLayer
+// ===========================================================================
+AboutLayer::AboutLayer(std::wstring version) : version_(std::move(version)) {}
 
-wui::Rect ConfirmDialog::ButtonAt(size_t index) const {
-    const float panelW = 460.0f;
-    const float panelH = 176.0f;
-    const float panelX = bounds_.x + (bounds_.w - panelW) * 0.5f;
-    const float panelY = bounds_.y + (bounds_.h - panelH) * 0.5f;
-    const float w = 82.0f;
-    const float gap = 10.0f;
-    const float total = static_cast<float>(buttons_.size()) * w +
-                        (static_cast<float>(buttons_.size()) - 1.0f) * gap;
-    const float x = panelX + panelW - 24.0f - total;
-    const float y = panelY + panelH - 50.0f;
-    return wui::Rect{x + static_cast<float>(index) * (w + gap), y, w, 32.0f};
+wui::Rect AboutLayer::Card() const {
+    constexpr float w = 460.0f;
+    constexpr float h = 318.0f;
+    return wui::Rect{bounds_.x + (bounds_.w - w) * 0.5f, bounds_.y + (bounds_.h - h) * 0.5f, w,
+                     h};
 }
 
-int ConfirmDialog::Hit(const wui::Point& p) const {
-    for (size_t i = 0; i < buttons_.size(); ++i) {
-        if (ButtonAt(i).Contains(p)) return static_cast<int>(i);
-    }
-    return -1;
+wui::Rect AboutLayer::ButtonRect() const {
+    const wui::Rect card = Card();
+    return wui::Rect{card.Right() - 24.0f - 88.0f, card.Bottom() - 24.0f - 32.0f, 88.0f, 32.0f};
 }
 
-void ConfirmDialog::Dismiss(int result) {
-    if (!active_) return;
-    active_ = false;
-    if (onResult_) onResult_(result);
-}
-
-bool ConfirmDialog::OnPointerDown(const wui::Point& p) {
-    pressed_ = Hit(p);
+bool AboutLayer::OnPointerDown(const wui::Point& p) {
+    pressedButton_ = ButtonRect().Contains(p);
     return true; // modal: swallow every press
 }
 
-void ConfirmDialog::OnPointerUp(const wui::Point& p) {
-    const int down = pressed_;
-    pressed_ = -1;
-    const int up = Hit(p);
-    if (down >= 0 && down == up) Dismiss(up);
+void AboutLayer::OnPointerUp(const wui::Point& p) {
+    const bool wasPressed = pressedButton_;
+    pressedButton_ = false;
+    if (wasPressed && ButtonRect().Contains(p)) active_ = false;
 }
 
-void ConfirmDialog::OnPointerMove(const wui::Point& p) {
-    const int next = Hit(p);
-    if (next != hovered_) { hovered_ = next; }
+void AboutLayer::OnPointerMove(const wui::Point& p) {
+    hoverButton_ = ButtonRect().Contains(p);
 }
 
-bool ConfirmDialog::OnKeyDown(int vk, int modifiers) {
-    (void)modifiers;
-    if (vk == VK_ESCAPE) { Dismiss(static_cast<int>(buttons_.size()) - 1); return true; }
-    if (vk == VK_RETURN) { Dismiss(0); return true; }
-    return true; // modal: swallow all keys
+bool AboutLayer::OnKeyDown(int vk, int /*modifiers*/) {
+    if (vk == VK_ESCAPE || vk == VK_RETURN) active_ = false;
+    return true; // modal: swallow every key
 }
 
-void ConfirmDialog::Paint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
+void AboutLayer::Paint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
     (void)palette;
-    ctx.FillRect(bounds_, Token(wui::Token::ControlFill));
-    const wui::Rect panel{bounds_.x + (bounds_.w - 460.0f) * 0.5f,
-                          bounds_.y + (bounds_.h - 176.0f) * 0.5f, 460.0f, 176.0f};
-    ctx.FillRoundRect(panel, 10.0f, Token(wui::Token::CardBackground));
-    ctx.StrokeRect(panel, Token(wui::Token::CardBorder), 1.0f, 10.0f);
-    ctx.DrawText(title_, wui::Rect{panel.x + 24, panel.y + 18, panel.w - 48, 26},
-                 Token(wui::Token::TextPrimary), 15.0f, wui::WeightSemiBold,
-                 wui::TextAlign::Left, kUi);
-    ctx.DrawText(message_, wui::Rect{panel.x + 24, panel.y + 52, panel.w - 48, 52},
-                 Token(wui::Token::TextSecondary), 12.5f, wui::WeightNormal,
-                 wui::TextAlign::Left, kUi);
-    for (size_t i = 0; i < buttons_.size(); ++i) {
-        const wui::Rect r = ButtonAt(i);
-        const bool hover = hovered_ == static_cast<int>(i) || pressed_ == static_cast<int>(i);
-        if (i == 0) {
-            ctx.FillRoundRect(r, 6.0f, Token(hover ? wui::Token::TextSecondary
-                                                   : wui::Token::Accent));
-            ctx.DrawText(buttons_[i], r, Token(wui::Token::TextOnAccent), 12.5f,
-                         wui::WeightSemiBold, wui::TextAlign::Center, kUi);
-        } else {
-            ctx.FillRoundRect(r, 6.0f, Token(hover ? wui::Token::ControlFill
-                                                   : wui::Token::CardBackground));
-            ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 6.0f);
-            ctx.DrawText(buttons_[i], r, Token(wui::Token::TextPrimary), 12.5f,
-                         wui::WeightNormal, wui::TextAlign::Center, kUi);
-        }
+    const auto token = [&palette](wui::Token t) { return palette.colors[static_cast<int>(t)]; };
+
+    // Scrim: the card floats over the document instead of replacing it.
+    ctx.FillRect(bounds_, Fixed(0.0f, 0.0f, 0.0f, 0.32f));
+    const wui::Rect card = Card();
+    ctx.FillRoundRect(card, 12.0f, token(wui::Token::CardBackground));
+    ctx.StrokeRect(card, token(wui::Token::CardBorder), 1.0f, 12.0f);
+
+    if (!logoTried_) {
+        logo_ = LoadEmbeddedBitmap(kTitleIconResource);
+        logoTried_ = true;
     }
+    const wui::Rect logo{card.x + 26.0f, card.y + 24.0f, 46.0f, 46.0f};
+    if (logo_) {
+        ctx.DrawBitmap(logo_.get(), logo, nullptr);
+    } else {
+        // No resource (a stripped build): keep the block so the layout stays aligned.
+        ctx.FillRoundRect(logo, 8.0f, token(wui::Token::Accent));
+    }
+
+    const float textX = logo.Right() + 16.0f;
+    const wui::Color primary = token(wui::Token::TextPrimary);
+    const wui::Color secondary = token(wui::Token::TextSecondary);
+    ctx.DrawText(L"Jmark", wui::Rect{textX, logo.y - 2.0f, 240.0f, 30.0f}, primary, 21.0f,
+                 wui::WeightSemiBold, wui::TextAlign::Left, kUi);
+    ctx.DrawText(L"版本 " + version_, wui::Rect{textX, logo.y + 28.0f, 240.0f, 18.0f}, secondary,
+                 12.0f, wui::WeightNormal, wui::TextAlign::Left, kUi);
+
+    const float rule = card.y + 88.0f;
+    ctx.DrawLine(wui::Point{card.x + 26.0f, rule}, wui::Point{card.Right() - 26.0f, rule},
+                 token(wui::Token::CardBorder), 1.0f);
+
+    const wchar_t* lines[] = {
+        L"原生 Markdown 编辑器：C++20 / Win32 / Direct2D，无 WebView 依赖。",
+        L"界面与渲染基于 Werfs 框架（wui::Widget + WAML + MVVM）。",
+        L"",
+        L"· 大文件不整体物化：4 KiB 分块 + 行索引",
+        L"· 源码 / 分屏 / 即时三视图，目录 + 大纲",
+        L"· 中文输入法、表格编辑、公式与 Mermaid",
+        L"· 配置与草稿在 %USERPROFILE%\\.jmark",
+    };
+    const float textW = card.w - 52.0f;
+    float y = rule + 12.0f;
+    for (const wchar_t* line : lines) {
+        if (*line != L'\0') {
+            // Each line is fitted to the card: the description must never wrap, or the
+            // second visual line lands on top of the next entry.
+            ctx.DrawText(Ellipsize(line, 12.5f, wui::WeightNormal, kUi, textW),
+                         wui::Rect{card.x + 26.0f, y, textW, 19.0f}, secondary, 12.5f,
+                         wui::WeightNormal, wui::TextAlign::Left, kUi);
+        }
+        y += 21.0f;
+    }
+
+    const wui::Rect button = ButtonRect();
+    const bool hot = hoverButton_ || pressedButton_;
+    ctx.FillRoundRect(button, 6.0f, token(hot ? wui::Token::ControlFillHover
+                                              : wui::Token::Accent));
+    ctx.DrawText(L"确定", button,
+                 token(hot ? wui::Token::TextPrimary : wui::Token::TextOnAccent), 12.5f,
+                 wui::WeightSemiBold, wui::TextAlign::Center, kUi);
 }
 
 WelcomeWidget::WelcomeWidget(std::shared_ptr<AppState> state) : state_(std::move(state)) {}
@@ -3382,15 +3392,22 @@ void TabBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette)
             // only then do they get a background and a close affordance.
             ctx.FillRoundRect(r, kTabTopRadius, Token(wui::Token::ControlFillHover));
         }
-        const float cell = MeasureText(L"中", 12.5f, wui::WeightNormal, kUi);
-        const int halfCells =
-            std::max(4, static_cast<int>((r.w - 34.0f) / std::max(1.0f, cell) * 2.0f) - 2);
-        std::wstring label = FitTabTitle(tabs_[i].title, halfCells);
+        // The label must stay on ONE line: DrawText wraps by default, and the old
+        // cell-count estimate (every ASCII glyph = half a CJK cell) was wide of the
+        // mark for upper-case names, so a long tab title wrapped and its second line
+        // painted an ellipsis under the first. Fit against the real measured width and
+        // clip the run as a backstop.
+        const int labelWeight = active ? wui::WeightSemiBold : wui::WeightNormal;
+        const float labelW = std::max(0.0f, r.w - 34.0f);
+        const float dotW = tabs_[i].dirty ? MeasureText(L" •", 12.5f, labelWeight, kUi) : 0.0f;
+        std::wstring label =
+            Ellipsize(tabs_[i].title, 12.5f, labelWeight, kUi, std::max(0.0f, labelW - dotW));
         if (tabs_[i].dirty) label += L" •";
-        ctx.DrawText(label, wui::Rect{r.x + 8.0f, r.y, r.w - 34.0f, r.h},
+        ctx.PushClip(r);
+        ctx.DrawText(label, wui::Rect{r.x + 8.0f, r.y, labelW, r.h},
                      Token(active ? wui::Token::TextPrimary : wui::Token::TextSecondary),
-                     12.5f, active ? wui::WeightSemiBold : wui::WeightNormal,
-                     wui::TextAlign::Left, kUi);
+                     12.5f, labelWeight, wui::TextAlign::Left, kUi);
+        ctx.PopClip();
         if (active || hot) {
             const wui::Color ink = Token(active ? wui::Token::TextPrimary
                                                 : wui::Token::TextSecondary);

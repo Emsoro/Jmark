@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.1.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.2.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -89,3 +89,28 @@ target_include_directories(Jmark PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
 target_link_libraries(Jmark PRIVATE wui_framework)
+
+# Headless unit tests: the document kernel, the widgets that own user input, and a
+# preview paint into Werfs' RecordingPaintContext. No window, no DWrite, no message
+# loop, so the suite runs in CI and on a machine with no interactive session.
+# main.cpp (wWinMain) and the Win32 host are deliberately not linked.
+add_executable(JmarkTests
+    tests/Tests.cpp
+    src/md/Buffer.cpp
+    src/md/Parser.cpp
+    src/md/Highlight.cpp
+    src/md/MathRender.cpp
+    src/md/Mermaid.cpp
+    src/md/Table.cpp
+    src/md/Layout.cpp
+    src/ui/AppState.cpp
+    src/ui/Theme.cpp
+    src/ui/Widgets.cpp)
+target_include_directories(JmarkTests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/app"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
+target_link_libraries(JmarkTests PRIVATE wui_framework)

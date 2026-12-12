@@ -27,6 +27,28 @@
 
 namespace {
 
+// The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
+// VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
+constexpr wchar_t kAppVersion[] = L"2.2.0";
+
+constexpr wchar_t kMarkdownSyntaxHelp[] =
+    L"标题        # 一级    ## 二级    ### 三级（最多六级）\n"
+    L"强调        **粗体**    *斜体*    ~~删除线~~    `行内代码`\n"
+    L"列表        - 项目        1. 有序项        - [ ] 待办 / - [x] 已完成\n"
+    L"引用        > 引用文字（可嵌套多层）\n"
+    L"代码块      ```语言 换行写代码 换行 ```\n"
+    L"            语言可选 cpp / java / go / python / javascript / rust / sql / json，\n"
+    L"            写了语言就会按关键字着色\n"
+    L"表格        | 表头 | 表头 |\n"
+    L"            | --- | --- |\n"
+    L"            | 数据 | 数据 |\n"
+    L"分割线      --- 或 ***\n"
+    L"链接/图片   [文字](https://…)    ![说明](图片路径或 https://…)\n"
+    L"数学公式    $E=mc^2$ 行内         $$ 单独成块 $$\n"
+    L"Mermaid     ```mermaid 换行 flowchart TD 等 换行 ```\n"
+    L"\n"
+    L"编辑表格时可从「编辑」菜单插入/删除行列；Ctrl+F 打开查找替换。\n";
+
 std::wstring StartupPath() {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -589,9 +611,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                          menuItem(themeLabel.c_str(), nullptr, Command::Theme)};
                 break;
             }
-            case 3: // 帮助
-                items = {menuItem(L"快捷键与帮助", nullptr, Command::Help)};
+            case 3: { // 帮助
+                wui::PopupMenuItem syntax;
+                syntax.text = L"Markdown 输入语法";
+                syntax.command = command([&host]() {
+                    MessageBoxW(host->Window(), kMarkdownSyntaxHelp, L"Markdown 输入语法",
+                                MB_OK | MB_ICONINFORMATION);
+                });
+                wui::PopupMenuItem about;
+                about.text = L"关于 Jmark";
+                about.command = command([&host]() { host->ShowAbout(kAppVersion); });
+                items = {menuItem(L"快捷键与帮助", nullptr, Command::Help), syntax, about};
                 break;
+            }
             case 4: // 表格
                 items = {menuItem(L"在上方插入行", nullptr, Command::RowAbove),
                          menuItem(L"在下方插入行", nullptr, Command::RowBelow),
@@ -749,7 +781,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         const size_t b = std::max(anchor, state->caret);
         if (a == b) return;
         if (auto* cb = wui::ClipboardSystem::Get()) {
-            cb->SetText(wui::Utf8ToWide(state->buffer.Slice(a, b - a)));
+            // Snapped to code-point boundaries: a caret that landed mid-sequence
+            // would otherwise put a truncated UTF-8 tail on the clipboard.
+            const size_t ca = state->buffer.AlignDown(a);
+            const size_t cbEnd = state->buffer.AlignDown(b);
+            cb->SetText(wui::Utf8ToWide(state->buffer.Slice(ca, cbEnd - ca)));
         }
         if (cut) state->EditAt(a, b - a, "");
     };

@@ -22,7 +22,7 @@
 
 namespace jrim {
 
-class ConfirmDialog;
+class AboutLayer;
 
 // Clipboard image support for pasting screenshots into documents: the image is
 // decoded from CF_DIB and encoded as PNG through WIC.
@@ -54,6 +54,8 @@ public:
     void ShowConfirm(const std::wstring& title, const std::wstring& message,
                      const std::vector<std::wstring>& buttons,
                      std::function<void(int)> onResult);
+    // Modal About card: logo + "Jmark" + version + description.
+    void ShowAbout(const std::wstring& version);
 
     void Minimize();
     void ToggleMaximize();
@@ -93,7 +95,13 @@ private:
     bool initMax_ = false;
     bool hasPlacement_ = false;
     std::unique_ptr<wui::OverlayLayer> menu_;
-    std::unique_ptr<ConfirmDialog> confirm_;
+    // Modal confirmation card. It is the framework's dialog layer (wui::MakeDialogLayer),
+    // not a Jmark-drawn overlay: the card, its button row and the Escape→cancel rule
+    // are the same widgets every other Werfs consumer gets.
+    std::unique_ptr<wui::OverlayLayer> confirm_;
+    // About card. Unlike the confirm prompt this one is Jmark-drawn: the card is
+    // built around the app logo, which the framework dialog cannot show.
+    std::unique_ptr<AboutLayer> about_;
     std::weak_ptr<wui::Widget> hovered_;
     std::weak_ptr<wui::Widget> pressed_;
     std::weak_ptr<wui::Widget> focused_;

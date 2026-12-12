@@ -26,7 +26,7 @@ struct Chunk {
 struct BufferSnapshot {
     std::vector<std::shared_ptr<Chunk>> chunks;
     std::vector<uint64_t> starts;    // byte offset of each chunk
-    std::vector<uint32_t> nlBefore;  // newlines in all preceding chunks
+    std::vector<size_t> nlBefore;    // newlines in all preceding chunks
     size_t size = 0;
     size_t charCount = 0;
     size_t lineCount = 1;
@@ -50,9 +50,15 @@ public:
 
     std::string Slice(size_t off, size_t len) const;
     std::string Line(size_t line) const;      // excludes the trailing '\n'
+    // Returns '\0' for an offset outside the buffer; it never synthesises a
+    // newline, so a bogus caller fails visibly instead of silently reading text.
     char At(size_t off) const;
     size_t PrevCodePoint(size_t off) const;
     size_t NextCodePoint(size_t off) const;
+    // Snaps an offset down to the start of its UTF-8 sequence. Display and clipboard
+    // paths go through this so a caret that landed mid-sequence can never make
+    // Slice() emit a truncated code point.
+    size_t AlignDown(size_t off) const;
 
     // Case-insensitive (ASCII) search across chunk boundaries. Returns npos when
     // no match exists at or after `from`; never materialises the whole buffer.
@@ -83,7 +89,7 @@ private:
 
     std::vector<std::shared_ptr<Chunk>> chunks_;
     std::vector<uint64_t> starts_;   // byte offset of each chunk
-    std::vector<uint32_t> nlBefore_; // newlines in all preceding chunks
+    std::vector<size_t> nlBefore_;   // newlines in all preceding chunks
     size_t size_ = 0;
     size_t charCount_ = 0;
     size_t lineCount_ = 1;

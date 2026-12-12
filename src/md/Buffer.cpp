@@ -80,15 +80,15 @@ void TextBuffer::Reindex() {
     starts_.resize(chunks_.size());
     nlBefore_.resize(chunks_.size());
     uint64_t start = 0;
-    uint32_t nl = 0;
+    size_t nl = 0;
     for (size_t i = 0; i < chunks_.size(); ++i) {
         starts_[i] = start;
         nlBefore_[i] = nl;
         start += chunks_[i]->bytes.size();
-        nl += static_cast<uint32_t>(chunks_[i]->nl.size());
+        nl += chunks_[i]->nl.size();
     }
     size_ = static_cast<size_t>(start);
-    lineCount_ = static_cast<size_t>(nl) + 1;
+    lineCount_ = nl + 1;
 }
 
 std::shared_ptr<const BufferSnapshot> TextBuffer::Snapshot() const {
@@ -141,7 +141,17 @@ char TextBuffer::At(size_t off) const {
     if (off >= size_ || chunks_.empty()) return '\0';
     const size_t ci = ChunkOf(off);
     const size_t rel = off - static_cast<size_t>(starts_[ci]);
-    return rel < chunks_[ci]->bytes.size() ? chunks_[ci]->bytes[rel] : '\n';
+    if (rel >= chunks_[ci]->bytes.size()) return '\0';
+    return chunks_[ci]->bytes[rel];
+}
+
+size_t TextBuffer::AlignDown(size_t off) const {
+    off = std::min(off, size_);
+    while (off > 0 && off < size_ &&
+           (static_cast<unsigned char>(At(off)) & 0xC0) == 0x80) {
+        --off;
+    }
+    return off;
 }
 
 size_t TextBuffer::PrevCodePoint(size_t off) const {
@@ -193,13 +203,13 @@ size_t TextBuffer::LineStart(size_t line) const {
     if (chunks_.empty()) return 0;
     if (line == 0) return 0;
     // Find the chunk containing newline number (line-1).
-    const uint32_t target = static_cast<uint32_t>(line - 1);
+    const size_t target = line - 1;
     auto it = std::upper_bound(nlBefore_.begin(), nlBefore_.end(), target,
-        [](uint32_t value, uint32_t base) { return value < base; });
+        [](size_t value, size_t base) { return value < base; });
     if (it == nlBefore_.begin() || it > nlBefore_.end()) return size_;
     size_t ci = static_cast<size_t>(it - nlBefore_.begin() - 1);
     if (ci >= chunks_.size()) return size_;
-    const uint32_t within = target - nlBefore_[ci];
+    const size_t within = target - nlBefore_[ci];
     const auto& nl = chunks_[ci]->nl;
     if (within < nl.size()) {
         return static_cast<size_t>(starts_[ci]) + nl[within] + 1;
@@ -275,7 +285,7 @@ void TextBuffer::AppendChunks(const std::string& text) {
         SplitInto(text, p, std::min(p + kChunkBytes, text.size()), built);
     }
     uint64_t start = size_;
-    uint32_t nl = static_cast<uint32_t>(lineCount_ - 1);
+    size_t nl = lineCount_ - 1;
     chunks_.reserve(chunks_.size() + built.size());
     starts_.reserve(starts_.size() + built.size());
     nlBefore_.reserve(nlBefore_.size() + built.size());
@@ -283,7 +293,7 @@ void TextBuffer::AppendChunks(const std::string& text) {
         starts_.push_back(start);
         nlBefore_.push_back(nl);
         start += c.bytes.size();
-        nl += static_cast<uint32_t>(c.nl.size());
+        nl += c.nl.size();
         chunks_.push_back(std::make_shared<Chunk>(std::move(c)));
     }
     size_ += text.size();
@@ -343,7 +353,7 @@ size_t TextBuffer::Edit(size_t off, size_t removeLen, const std::string& insert)
     const size_t tailCount = chunks_.size() - cj - 1;
     std::vector<std::shared_ptr<Chunk>> nextChunks;
     std::vector<uint64_t> nextStarts;
-    std::vector<uint32_t> nextNl;
+    std::vector<size_t> nextNl;
     nextChunks.reserve(ci + middle.size() + tailCount + 1);
     nextStarts.reserve(ci + middle.size() + tailCount + 1);
     nextNl.reserve(ci + middle.size() + tailCount + 1);
@@ -355,12 +365,12 @@ size_t TextBuffer::Edit(size_t off, size_t removeLen, const std::string& insert)
         nextNl.push_back(nlBefore_[i]);
     }
     uint64_t start = cStart;   // `replacement` starts at chunk ci's first byte
-    uint32_t nl = nlBefore_[ci];
+    size_t nl = nlBefore_[ci];
     for (auto& c : middle) {
         nextStarts.push_back(start);
         nextNl.push_back(nl);
         start += c.bytes.size();
-        nl += static_cast<uint32_t>(c.nl.size());
+        nl += c.nl.size();
         nextChunks.push_back(std::make_shared<Chunk>(std::move(c)));
     }
     // Suffix chunks keep their identity; only their absolute offsets shift.
@@ -369,7 +379,7 @@ size_t TextBuffer::Edit(size_t off, size_t removeLen, const std::string& insert)
         nextStarts.push_back(start);
         nextNl.push_back(nl);
         start += chunks_[i]->bytes.size();
-        nl += static_cast<uint32_t>(chunks_[i]->nl.size());
+        nl += chunks_[i]->nl.size();
     }
 
     // An empty replacement with no tail and no prefix leaves no chunk at all.

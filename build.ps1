@@ -3,6 +3,7 @@
 param(
     [switch]$Debug,
     [switch]$Clean,
+    [switch]$Tests,
     [string]$WERFS_ROOT = ""
 )
 
@@ -48,3 +49,14 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 
 $exe = Join-Path $buildDir "Jmark.exe"
 Write-Host "Built: $exe"
+
+# -Tests also runs the headless suite: document kernel, widget interactions and a
+# markdown render pass. It needs no window and no input device, so it is CI-safe.
+if ($Tests) {
+    $testExe = Join-Path $buildDir "JmarkTests.exe"
+    if (-not (Test-Path $testExe)) { throw "Test binary missing: $testExe" }
+    Write-Host "Running $testExe"
+    & $testExe
+    if ($LASTEXITCODE -ne 0) { throw "Tests failed with exit code $LASTEXITCODE" }
+    Write-Host "Tests passed"
+}

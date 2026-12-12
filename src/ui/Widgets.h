@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string>
@@ -129,7 +130,10 @@ private:
 
     std::shared_ptr<AppState> state_;
     mutable std::vector<WrapRow> wrapRows_;
+    // Advance widths are pure metrics; the map is dropped wholesale once it grows
+    // past a bound instead of tracking recency.
     mutable std::unordered_map<wchar_t, float> glyphWidths_;
+    static constexpr size_t kMaxGlyphWidths = 4096;
     mutable float wrapWidth_ = -1.0f;
     mutable unsigned long long wrapRevision_ = ~0ULL;
     mutable size_t wrapBufferSize_ = 0;
@@ -222,7 +226,12 @@ private:
     void SyncCaretView();
 
     std::shared_ptr<AppState> state_;
+    // Images are cached by path, but a document that scrolls through hundreds of
+    // them would otherwise hold every decoded bitmap until the tab closes. The
+    // deque keeps insertion order so the oldest entry can be dropped.
     std::unordered_map<std::string, std::shared_ptr<const wui::Bitmap>> imageCache_;
+    std::deque<std::string> imageOrder_;
+    static constexpr size_t kMaxCachedImages = 32;
     std::vector<LayoutCache> cache_;
     std::vector<Hot> hots_;
     Hot hover_{};
@@ -310,15 +319,13 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Modal confirm dialog, hosted on the Werfs overlay layer. Used instead of a
-// native MessageBox so the two prompts match the editor's own visual language.
+// About card: logo, product name, version, then the description. It is an overlay
+// layer rather than wui::MakeDialogLayer because the framework dialog draws text
+// only, and this card IS its logo. Escape / Enter / 确定 close it.
 // ---------------------------------------------------------------------------
-class ConfirmDialog final : public wui::OverlayLayer {
+class AboutLayer final : public wui::OverlayLayer {
 public:
-    using Result = std::function<void(int)>; // 0 = yes / 1 = no / 2 = cancel
-
-    ConfirmDialog(const std::wstring& title, const std::wstring& message,
-                  const std::vector<std::wstring>& buttons, Result onResult);
+    explicit AboutLayer(std::wstring version);
 
     wui::Rect Bounds() const override { return bounds_; }
     void SetBounds(const wui::Rect& bounds) { bounds_ = bounds; }
@@ -330,20 +337,17 @@ public:
     bool Active() const override { return active_; }
     bool LightDismiss() const override { return false; }
 
-    void Dismiss(int result);
-
 private:
-    wui::Rect ButtonAt(size_t index) const;
-    int Hit(const wui::Point& p) const;
+    wui::Rect Card() const;
+    wui::Rect ButtonRect() const;
 
-    std::wstring title_;
-    std::wstring message_;
-    std::vector<std::wstring> buttons_;
-    Result onResult_;
+    std::wstring version_;
     wui::Rect bounds_{};
     bool active_ = true;
-    int pressed_ = -1;
-    int hovered_ = -1;
+    bool hoverButton_ = false;
+    bool pressedButton_ = false;
+    std::shared_ptr<const wui::Bitmap> logo_;
+    bool logoTried_ = false;
 };
 
 // ---------------------------------------------------------------------------
