@@ -190,18 +190,18 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 
 > 判据：①脱离 Markdown 语义仍有用；② API 可泛化；③回流成本/收益合理。
 > "前置条件"指 Werfs 需要先补的能力。
-> **状态**：✅ 已落地（Werfs 0.22，2026-12）· 🟡 部分落地 · ⬜ 未开始。当前 **6 项完成 / 1 项部分 / 10 项未开始**。
+> **状态**：✅ 已落地（Werfs 0.22，2026-12）· 🟡 部分落地 · ⬜ 未开始。当前 **10 项完成 / 1 项部分 / 6 项未开始**。
 
 | 优先级 | 状态 | Jmark 现有组件 → Werfs 形态 | 复用价值 | 前置条件 / 风险 |
 |---|---|---|---|---|
-| 高 | ⬜ | `TextBuffer`（`md/Buffer.h`）+ 行索引 → `wui::TextBuffer` / `wui::LineIndex`（core，headless） | 日志查看器、IDE、任何大文本编辑都可用；现有 API 已泛型 | 去掉 `jrim` 命名空间；明确编码/修订策略；补单测 |
+| 高 | ✅ | `TextBuffer`（`md/Buffer.h`）+ 行索引 → `wui::TextBuffer`（core，headless） | 日志查看器、IDE、任何大文本编辑都可用；现有 API 已泛型 | 已落地：4 KiB 分块 + O(log n) 行索引 + `TextSnapshot` 共享 chunk；仍缺增量 `Find` 的正则语义 |
 | 高 | ✅ | `RowFenwick` + `RenderedWindow`（`md/Layout.h`）→ `wui::Virtualizer` + `wui::VariableList`（core） | 虚拟列表/日志/表格滚动共用；已是纯函数 | 已落地；仍缺跨视口锚定与横向列表 |
 | 高 | 🟡 | `SourceEditorWidget`（虚拟行 + 词法 span + 撤销 + IME）→ `wui::CodeEditor` / `TextView` | 最大件：任何代码/日志/文档编辑都需要 | 只读一半已由 `wui::RichText`+`Run` 承接；编辑态/撤销/词法高亮仍缺 span 与撤销服务 |
 | 高 | ✅ | `JmarkHost` 无边框窗口 + `RootWidget::IsCaptionPoint` → `wui::AppWindow`（platform） | 任何自绘窗口应用都需要标题栏、Aero Snap、DPI 命中分区、16 ms 帧泵、IME 分发、窗口位置记忆 | 已落地；示例宿主退化为薄 shim |
-| 中高 | ⬜ | `Highlight`（`md/Highlight.h`）→ `wui::ISyntaxHighlighter` + `SyntaxSpan` + 语言注册表 | 编辑器/代码查看器通用；现已有干净的 `Tok/TokKind/Lang` 抽象 | 依赖 `CodeEditor` 的 span 能力；需定义语言扩展点 |
-| 中高 | ⬜ | `Theme`（7 套 + 语义色）→ `wui::ThemeRegistry`（可注册 palette + token） | 任意应用可换肤；目前 Werfs 仅 `ThemeKind{Light,Dark}` + 12 固定 Token | 扩展 `ThemePalette`/`Token` 为可注册；语法色/图表角色色需新 token |
+| 中高 | ✅ | `Highlight`（`md/Highlight.h`）→ `wui::ISyntaxHighlighter` + `SyntaxSpan` + `LanguageRegistry` | 编辑器/代码查看器通用；现已有干净的 `Tok/TokKind/Lang` 抽象 | 已落地：词法规则保留、语言变数据（`KeywordSet` 或自定义 highlighter 按 id/扩展名注册）；仍缺词法缓存 |
+| 中高 | ✅ | `Theme`（7 套 + 语义色）→ `wui::ThemeRegistry`（具名主题表 + 可注册 palette） | 任意应用可换肤；不只是 `ThemeKind{Light,Dark}` | 已落地：Light/Dark + 七套 Jmark 配色（Paper/Mint/Neon/Bloom/Lilac/Mocha/Obsidian），`Register` 可覆盖内置项与自带名字，`AppWindow::SetThemeId` 按名切换并同步 dark 标志；token 仍是 12 个固定语义色 |
 | 中 | ✅ | `TabBarWidget` → 升级现有 `TabView` | Werfs 已有超集雏形（动态宽度、关闭请求、dirty） | 已补 `TabStyle` 三皮肤、悬停 `×`、右键菜单、宽度收窄；仍缺拖拽重排/多行标签 |
-| 中 | ⬜ | `SidebarWidget`（文件树 + 大纲）→ 升级现有 `TreeView`：`FileTreeView` / `OutlineView` | 文件系统浏览通用 | 需要 md 过滤、双分区、文件系统变更刷新、右键命令 |
+| 中 | ✅ | `SidebarWidget`（文件树 + 大纲）→ 新增 `FileTreeView` / `OutlineView`（模型 + 可注入 `IFileSystem`） | 文件系统浏览通用 | 已落地为两个独立导航控件（未改 `TreeView` 本身）：扩展名过滤、懒展开、`OnOpen`/`OnContextMenuRequest`、行内省略与滚动；仍缺文件系统变更监听与拖放 |
 | 中 | ✅ | `FindBarWidget`（查找/替换/正则/标记）→ `wui::FindReplaceBar`（由 `TextBox`+`ToggleButton`+`Button` 组合） | 文档/编辑器通用；可消除第三套 IME 实现 | 已落地；仍缺标记（mark）语义与命中高亮（依赖 `TextBox` 的 span） |
 | 中（实为"去重"） | ⬜ | `ConfirmDialog` → 直接复用 `MakeDialogLayer`（`Overlay.h:83-97`）或 `ContentDialog` | 框架已有安全默认语义，无需自绘；可删约 117 行 | **应用侧**待替换；需确认 window-space 锚点/遮罩样式一致 |
 | 中 | ✅ | `SplitterWidget` → `wui::Splitter` | 双栏布局通用 | 已落地（`Value` 双向 + 窗口坐标增量） |
@@ -223,13 +223,16 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 - **`wui::StatusBar`** ← `StatusBarWidget`：子项按声明顺序从左流式排布，`HorizontalAlignment="Right"` 的子项作为右组从右边缘反向打包（先给右组所需宽度，左组用剩余预算），窄窗口**先压缩左侧文字**；段宽不足时收窄而非换行（配 `TextTrimming` 自然省略）；`BorderThickness` 用 Thickness（单边发丝线），`ShowSeparators` + `SeparatorBrush` 在相邻段空隙中点画 1px 竖线，`SegmentBounds(i)` 暴露段矩形。
 - **`wui::FindReplaceBar`** ← `FindBarWidget`：**构造函数里**用 `CreateWidget`/`BindWidgetType` 组合 2 个 `TextBox`（真实输入框，IME/选区/剪贴板/`EnterCommand` 全复用）、3 个 `ToggleButton`（Aa / W / .*）、5 个 `Button` 与 1 个状态 `TextBlock`；`Query`/`Replacement`/`MatchCase`/`WholeWord`/`UseRegex` 双向镜像（子控件通知经 `ISlotObserver` 中继回写，`syncing_` 断回声），`StatusText`/`StatusForeground`/`ReplaceText`/`ReplaceAllText`（可本地化）由页面驱动，`FindNext`/`FindPrevious`/`Replace`/`ReplaceAll`/`Close` 为意图命令槽（查找策略完全留在应用侧），`ShowReplace` 折叠替换行、`IsReadOnly` 只禁用替换；Esc 经输入框冒泡关闭，Enter 走 `EnterCommand` 保持焦点。**没有新增 .cpp，也没有第二套文本编辑实现**；演示在 `samples/editor`（真实查找/替换 + 命中计数 + 行号）。
 - 🟡 **`wui::RichText` + `Run`** ← `SourceEditorWidget` 的**只读**一半：多 span 绘制 + 一次换行（粗体/颜色/等宽/行内代码底色）；编辑态、撤销、词法高亮仍未进框架，所以 `CodeEditor` 仍是最大缺口。
+- **`wui::TextBuffer`**（`core/TextBuffer.{h,cpp}`）← `md/Buffer.h/.cpp`：4 KiB 分块、每块换行偏移 + 前缀计数，`Edit()` 只重建受影响 chunk（前后 chunk 共享 `shared_ptr`），EOF 追加走独立快路径，`TextSnapshot` 是 O(#chunks) 的指针拷贝；行索引即 `LineCount/LineStart/LineEnd/LineOf`。用例用 300 次随机编辑与参考字符串逐字节对齐，并抽查每个行首、跨 4 KiB 边界的 `Find`、UTF-8 码点导航与快照隔离。
+- **`wui::ThemeRegistry`**（`core/Theme.{h,cpp}`）← `Theme`（7 套）：具名主题表，内置 Light/Dark + Paper/Mint/Neon/Bloom/Lilac/Mocha/Obsidian（Obsidian 为 dark）；`Register` 覆盖同 id 条目（可换名字/配色），`SetCurrent/Cycle/Current` 提供当前主题，`AppWindow` 在未注入 `paletteProvider` 时按注册表取色，并新增 `SetThemeId(id)` 按名切换（同步 dark 标志）。`ColorFromRgb`/`PaletteFromHex` 让消费程序用旧 CSS 表的写法声明自己的主题。
+- **`wui::LanguageRegistry` + `ISyntaxHighlighter`**（`core/Highlight.{h,cpp}`）← `Highlight`：词法规则保留（注释/字符串/数字/单词/调用名），语言变数据——`KeywordHighlighter` 吃一份 `KeywordSet`（关键字/类型/`#` 注释/大小写敏感），按 id 与扩展名注册（内置 cpp/java/go/python/javascript/rust/sql/json）；`HighlightState` 携带跨行块注释状态，接口按行返回 `SyntaxSpan`，因此可以只算可见行。
+- **`wui::FileTreeView` + `wui::OutlineView`**（`core/Navigation.{h,cpp}`）← `SidebarWidget`：`FileTreeModel` 只展开已打开目录（扁平行表，上限 2000 行），`IFileSystem` 可注入（默认走 `std::filesystem`，测试用假目录树）；`FileTreeView` 负责 24 DIP 夹具、目录折叠箭头、悬停/选中、滚轮、键盘上下与回车、行内省略，并回报 `OnOpen`/`OnContextMenuRequest`。`OutlineView` 吃 `OutlineEntry{text, level, line}`，按层级缩进，点击回报行号。
 
 ### 5.1 按"可直接沉淀程度"分级（读码复核）
 
-- **✅ 已沉淀**：`RowFenwick` + `RenderedWindow` → `Virtualizer`/`VariableList`（纯 std、无依赖、纯函数，是最自然的切入点，已验证）；无边框外壳 → `AppWindow`；`SplitterWidget`/`StatusBarWidget`/`FindBarWidget`/`TabBarWidget` → 四个控件级回流。
+- **✅ 已沉淀**：`RowFenwick` + `RenderedWindow` → `Virtualizer`/`VariableList`（纯 std、无依赖、纯函数，是最自然的切入点，已验证）；无边框外壳 → `AppWindow`；`SplitterWidget`/`StatusBarWidget`/`FindBarWidget`/`TabBarWidget` → 控件级回流；`TextBuffer`/`Highlight`/`Theme` 三个 core 服务 + `FileTreeView`/`OutlineView` 两个导航控件。
 - **🟡 部分沉淀**：`SourceEditorWidget` 的只读一半 → `RichText`；编辑态、撤销、词法高亮仍待 `CodeEditor`。
-- **强候选，需泛化**：`Highlight`（纯 `std::wstring → vector<Tok>`，需外置语言定义、统一多行状态协议与 token 分类、加缓存）。
-- **修好性能后再上移**：`TextBuffer`（抽象本身通用，但必须先解决全量 chunk 深拷贝、UTF-8 切分、BOM/EOL 策略与 revision/通知缺失）。
+- **修好性能后再上移**：`TextBuffer` 已按此路线落地（P0-1 的 chunk 复用先修完，再整体搬进 core）；后续只剩增量正则查找与 BOM/EOL 策略。
 - **解耦后可上移**：`TableData` + 五个编辑函数（去掉 `Table.cpp:6` 的 `Core.h` 依赖，并替换其中的 `wui::Utf8ToWide`（`:12` 起），修复转义管道/左对齐丢失）；Markdown 序列化保留应用侧。
 - **只能部分拆分上移**：`MathRender`（`MathToDisplay` 是纯转写，但与 `PaintMath` 同头而被 `Core.h` 污染）、`Mermaid`（解析/布局思路通用，但耦合 `wui::Color`/`Utf8ToWide`，且子集过窄）。
 - **不建议作为框架组件**：`Parser`/`Model`（与 Markdown 块语义和 `TextBuffer` 强绑定，但"预算式增量扫描 + 行→块映射 + revision"的**模式**值得写入 Werfs 文档）、`Demo`（应用数据）。
@@ -386,7 +389,7 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 3. **拆 `AppState` 与巨型文件**——引入 ViewModel 与命令路由，降低耦合。
 4. **Werfs 侧补关键扩展点**（对应 7.1 P0-1..P0-5）：`wui::AppWindow`（无边框/chrome/IME 管线/placement 下沉）、`CreateHwndPaintContext` 入框架、可变行高虚拟化（Fenwick）、布局队列 + desired_ 缓存；同时提供**纯代码（非 WAML）控件组合路径**（布局面板 + DataTemplate 糖），否则下游仍无法使用 `TabView`/`TreeView`。性能测量口径注意：帧泵输入→显示恒多一帧（`SampleHost.cpp:499,507-539`），"逐键 ≤2 ms"须单独计首键响应，不能只看帧间隔。
 5. **回流控件**：✅ `Splitter` / `StatusBar` / `FindReplaceBar` 与 `TabView` 增强已落地（§5 标 ✅ 的 6 项）；**待做** `ConfirmDialog` → `MakeDialogLayer`（应用侧去重）、`TreeView` 增强（文件树/大纲）、`CodeEditor`（依赖第 4 步的 span 与撤销服务）。
-6. **内核组件上移**：`TextBuffer`/`LineIndex`/`RowHeightIndex`/`RenderedWindow`/`Highlight` 进入 Werfs core，作为通用文本编辑基础设施。
+6. **内核组件上移**：✅ `TextBuffer`/行索引、`ThemeRegistry`、`ISyntaxHighlighter`/`LanguageRegistry` 已进 Werfs core（§5 标 ✅）；`RowHeightIndex`/`RenderedWindow` 之前已由 `Virtualizer` 承接；剩下 `Highlight` 的词法缓存与 `CodeEditor` 的 span/撤销。
 
 > **执行记录（2026-12）**：第 4 步已启动 —— P0-2 完成（`wui::HwndPaintContext` 入 `framework/render`）；**P0-3 完成**（`wui::ImePipeline` + `IImeHost` 入 `core/TextInput.h` / `platform/TextInputWin32.cpp`，IME 状态机连同重入保护一起下沉）；**P0-5 完成 Measure + Arrange 两级**（`LayoutEpoch`/`MeasureCached`/`ArrangeCached`，空闲帧布局两阶段 O(1)、失效后只重测/重排受影响路径，三条用例锁定）；**P0-1 完成**（`wui::AppWindow` 入 `platform/AppWindow.h` / `AppWindowWin32.cpp`：`WindowDesc` + `AppHooks` 拆分、pimpl 去单例、placement 记忆；`samples/shared/SampleHost.*` 退化为只做 WAML 交付的薄 shim，Earthvo/Vokonote/Rocpaint 的源列表各加一行 `platform/AppWindowWin32.cpp`、Jmark 靠 GLOB 自动纳入，四者应用代码零改动）；**P0-4 完成抽象层与行复用池**（`core/Virtualization.h`：`IItemExtentProvider` + `ItemWindow` + `Virtualizer`；`ListBox`/`VariableList` 复用滚出视口的行，不再重建模板）；P1-8 完成（无边框 chrome 契约 + placement）；框架版本升至 **0.22.0.0**；下一步：控件级横向列表（算法层已就绪）、脏区域/布局队列、以及 P0-4 的跨视口锚定。
 >
@@ -411,5 +414,12 @@ Jmark 是一个**用 Werfs 做渲染画布、但绕过 Werfs 应用框架**的�
 > 把演示接到 `samples/editor` 时又暴露并修掉两个真实缺陷：
 > 1. **`TabView` 只有一份内容子树时，第 2 个标签起整页空白**：`Arrange` 对"非选中标签"分支也调用同一个子项的 `ArrangeCached({0,0,0,0})`，把刚摆好的共享内容又清成空矩形。修法：把"只有一个可见子项"识别为**共享内容**（`TabContentAt` 任意索引都返回它），布局时只对选中的那一份给内容区矩形，其余不碰；用例 `tabview: one content child serves every tab, not only the first` 锁定。
 > 2. **`FindReplaceBar` 的 Esc 从不冒泡**：查询框只覆盖了无修饰键的 `OnKeyDown`，而宿主派发的是带 `modifiers` 的重载（`TextBox` 自己覆盖的就是它），所以真实按键路径根本到不了转发逻辑；测试直接调无修饰键版本才"绿"了。修法：覆盖带修饰键的重载（两个入口都汇入它），测试同时断言两条路径。
+>
+> **P2 回流（Werfs 侧，第 3 批：四个 core/控件缺口）**：按 §5 的 ⬜ 项补齐 `TextBuffer`、`Highlight`、`Theme`、`SidebarWidget` 四项，全部落在**新 TU**（`core/TextBuffer.cpp`、`Theme.cpp`、`Highlight.cpp`、`Navigation.cpp`）并同步五处构建清单（Werfs `build.ps1`/`CMakeLists.txt`、Earthvo/Vokonote `CMakeLists.txt`、Rocpaint `build.ps1`；Jmark 走 GLOB 免改）。
+> - `wui::TextBuffer`：4 KiB 分块 + O(log n) 行索引 + `TextSnapshot` 共享 chunk，`Edit` 只重建受影响块；用例用 300 次随机编辑与参考字符串对拍，并覆盖行首抽查、跨块 `Find`、UTF-8 码点、快照隔离。
+> - `wui::ThemeRegistry`：具名主题表 = Light/Dark + 七套 Jmark 配色；`Register` 可覆盖同 id（消费程序自带主题与名字），`AppWindow` 未注入 `paletteProvider` 时按注册表取色，并新增 `SetThemeId(id)`（同步 dark 标志）。
+> - `wui::LanguageRegistry` + `ISyntaxHighlighter`：词法规则保留、语言变数据（`KeywordSet` 或自定义 highlighter，按 id/扩展名注册；内置 8 种），`HighlightState` 跨行携带块注释状态，按行返回 `SyntaxSpan`。
+> - `wui::FileTreeView` + `wui::OutlineView`：`FileTreeModel`（扁平行表 + 懒展开 + 扩展名过滤 + 可注入 `IFileSystem`）与两个 24 DIP 夹具的导航控件（折叠箭头、悬停/选中、滚轮、键盘、行内省略），`OutlineView` 吃 `OutlineEntry{text, level, line}` 并回报行号。
+> - 验证：`waml_tests` **311/311**（新增 9 条），`waml_probe` OK，9 个示例 `--selftest` 全绿，Jmark / Vokonote / Earthvo / Rocpaint 重建通过。
 >
 > **回归修复（P0-5 布局缓存 × 模型驱动根布局）**：`Widget::ArrangeCached` 之前只把 `LayoutCacheUsable()` 用在 Measure 上，于是"布局直接读模型状态"的根控件被每帧重新测量、却拿回**过期排列**——Jmark 的 `RootWidget` 正是按 `sidebarOpen/findOpen/mode/splitRatio` 摆放区域，症状是点击左侧目录开关（或打开查找条）后状态已改、界面不动。修法：`ArrangeCached` 同样尊重 `LayoutCacheUsable()`（`Widget.h:124-130` 注释里它本就是"模型状态不经过 Invalidate 时"的逃逸阀），`RootWidget` 覆写为 `false`（子控件仍走各自的排列缓存，空闲帧成本不变）；新增用例 `layout: a model-driven control is re-arranged even when the epoch is clean` 锁定契约。验证：`waml_tests` **301/301**、9 示例 `--selftest`、`waml_probe`、四下游重建通过，并用 GUI 实测目录侧栏收/开各一次。
