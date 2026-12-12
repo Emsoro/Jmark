@@ -300,6 +300,38 @@ float UiLineHeight(float size) {
     return size * 1.35f;
 }
 
+// Single-line fit for a fixed-pitch row: cut to `maxWidth` and finish with an
+// ellipsis.
+//
+// DrawText draws inside a RECT, and the DWrite format it uses wraps by default --
+// so a long heading in a 26 DIP row wrapped onto a second line and painted over the
+// row below instead of being clipped. Every fixed-pitch list here (file tree,
+// outline) has that shape, so the fit happens once, before painting.
+std::wstring Ellipsize(const std::wstring& text, float size, int weight,
+                       const std::wstring& family, float maxWidth) {
+    if (maxWidth <= 0.0f) return std::wstring();
+    if (MeasureText(text, size, weight, family) <= maxWidth) return text;
+    const std::wstring ellipsis = L"…";
+    if (MeasureText(ellipsis, size, weight, family) > maxWidth) return std::wstring();
+    // Never cut between a high and a low surrogate: half an emoji renders as the
+    // replacement box, which looks like a font problem rather than a truncation.
+    const auto cut = [&text](size_t at) {
+        if (at > 0 && at < text.size() && text[at - 1] >= 0xD800 && text[at - 1] <= 0xDBFF) --at;
+        return at;
+    };
+    size_t lo = 0;
+    size_t hi = text.size();
+    while (lo < hi) {
+        const size_t mid = (lo + hi + 1) / 2;
+        if (MeasureText(text.substr(0, cut(mid)) + ellipsis, size, weight, family) <= maxWidth) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return text.substr(0, cut(lo)) + ellipsis;
+}
+
 // Tab labels have a fixed cell budget: a title wider than the budget is clipped
 // and finished with an ellipsis. Full-width CJK glyphs count as two half-width
 // cells, everything else as one.
@@ -3599,11 +3631,22 @@ void SidebarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                          wui::Rect{x, y, 14.0f, 26.0f}, Token(wui::Token::TextDisabled),
                          12.0f, wui::WeightNormal, wui::TextAlign::Center, kUi);
         }
-        ctx.DrawText(label, wui::Rect{x + (marker ? 16.0f : 0.0f), y,
-                                      b.w - (x - b.x) - 18.0f, 26.0f},
+        const float textX = x + (marker ? 16.0f : 0.0f);
+        const float textW = std::max(0.0f, b.w - (textX - b.x) - 10.0f);
+        // One line, ellipsised. Rows are a fixed 26 DIP pitch, so a label that was
+        // allowed to wrap painted its second line over the row below (this is what
+        // made a long outline heading look like it was overlapping its neighbour).
+        const std::wstring shown =
+            Ellipsize(label, 12.0f, wui::WeightNormal, kUi, textW);
+        ctx.DrawText(shown, wui::Rect{textX, y, textW, 26.0f},
                      Token(wui::Token::TextSecondary), 12.0f, wui::WeightNormal,
                      wui::TextAlign::Left, kUi);
     };
+
+    // Rows are painted in a fixed pitch and the last one may start above the bottom
+    // edge: clip to the list region so a half row is cut by the panel instead of
+    // bleeding into whatever is painted next.
+    ctx.PushClip(wui::Rect{b.x, b.y + 30.0f, b.w, std::max(0.0f, b.h - 30.0f)});
 
     if (state_->sidebarPage == 0) {
         const float maxScroll = std::max(0.0f, static_cast<float>(items_.size()) * 26.0f -
@@ -3627,13 +3670,24 @@ void SidebarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         for (const Block& block : state_->doc.blocks) {
             if (block.kind != BlockKind::Heading) continue;
             const float y = b.y + 36.0f + static_cast<float>(row) * 26.0f - scroll_;
-            drawRow(Widen(state_->buffer.Slice(block.contentStart,
-                  block.end > block.contentStart ? block.end - block.contentStart : 0)),
-                    std::min(block.level, 5), y, hover_ == static_cast<int>(100 + row),
-                    false, false, false);
+            // A block's range ends at the START of the next line, so this slice
+            // carries the trailing newline. Drawn into a one-line row that is a
+            // second (empty) line -- and one more reason a long heading wrapped
+            // instead of being ellipsised.
+            std::wstring label = Widen(state_->buffer.Slice(
+                block.contentStart,
+                block.end > block.contentStart ? block.end - block.contentStart : 0));
+            while (!label.empty() &&
+                   (label.back() == L'\n' || label.back() == L'\r' ||
+                    label.back() == L' ' || label.back() == L'\t')) {
+                label.pop_back();
+            }
+            drawRow(label, std::min(block.level, 5), y,
+                    hover_ == static_cast<int>(100 + row), false, false, false);
             ++row;
         }
     }
+    ctx.PopClip();
 }
 
 RootWidget::RootWidget(std::shared_ptr<AppState> state, std::shared_ptr<TitleBarWidget> title,
