@@ -29,7 +29,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.2.0";
+constexpr wchar_t kAppVersion[] = L"2.2.2.0";
 
 constexpr wchar_t kMarkdownSyntaxHelp[] =
     L"标题        # 一级    ## 二级    ### 三级（最多六级）\n"
@@ -313,7 +313,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                     L"Ctrl+F 查找  F3/Shift+F3 下一个/上一个\n"
                     L"主题循环：宣纸 / 薄荷 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 曜石\n"
                     L"编辑内容会自动保存到原文件；未命名文档保存在本地草稿中。\n"
-                    L"标题栏分屏图标可切换到分屏模式；文件/编辑/视图菜单包含全部命令；"
+                    L"标题栏分屏图标在源码 / 即时 / 分栏三种模式间循环切换；文件/编辑/视图菜单包含全部命令；"
                     L"支持拖拽 md 文件到窗口打开。",
                     L"Jmark 快捷键", MB_OK | MB_ICONINFORMATION);
                 break;
@@ -543,14 +543,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         else host->CloseWindow();
     });
     title->SetModeButtonHandler([&]() {
-        // Cycle 分屏 → 源码 → 即时 so the button always has a visible effect.
-        switch (state->mode) {
-            case Mode::Split: state->mode = Mode::Source; break;
-            case Mode::Source: state->mode = Mode::Preview; break;
-            default: state->mode = Mode::Split; break;
-        }
-        state->showWelcome = false;
-        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        // Cycle through the three views: source -> preview -> split -> source.
+        run(state->mode == Mode::Source  ? Command::ModePreview
+            : state->mode == Mode::Preview ? Command::ModeSplit
+                                           : Command::ModeSource);
         if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
     });
 

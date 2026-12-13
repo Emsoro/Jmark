@@ -59,7 +59,7 @@ const std::wstring kMono = L"Consolas";
 const std::wstring kUi = L"Segoe UI";
 const std::wstring kMath = L"Cambria Math";
 
-// 20 = 即时渲染, 21 = 分栏切换; both sit left of the window buttons.
+// 21 = 分栏按钮; it sits left of the window buttons.
 float ModeButtonX(float windowWidth) {
     return windowWidth - kWindowButtonsSpan - kModeButtonW - kModeButtonGap;
 }
@@ -596,6 +596,11 @@ size_t TableSpanForOffset(const std::vector<TableCellSpan>& spans, size_t offset
 struct Segment {
     std::wstring text;
     unsigned flags = 0;  // 1 bold, 2 italic, 4 strike, 8 code, 16 link, 32 highlight
+    // Per rendered character: the source byte range it came from. The paint path
+    // ignores these; they exist so hit-testing can map a painted word back to the
+    // buffer after ParseInline has consumed the markup.
+    std::vector<size_t> src;
+    std::vector<size_t> srcEnd;
 };
 
 bool MatchAhead(const std::string& s, size_t i, const char* token) {
@@ -606,47 +611,80 @@ bool MatchAhead(const std::string& s, size_t i, const char* token) {
 // Small inline parser: delimiters are consumed, only the rendered text is kept.
 std::vector<Segment> ParseInline(const std::string& s) {
     std::vector<Segment> out;
-    auto append = [&](std::wstring text, unsigned flags) {
-        if (text.empty()) return;
-        if (!out.empty() && out.back().flags == flags) out.back().text += text;
-        else out.push_back({std::move(text), flags});
+    auto append = [&](Segment seg) {
+        if (seg.text.empty()) return;
+        if (!out.empty() && out.back().flags == seg.flags) {
+            Segment& back = out.back();
+            back.text += seg.text;
+            back.src.insert(back.src.end(), seg.src.begin(), seg.src.end());
+            back.srcEnd.insert(back.srcEnd.end(), seg.srcEnd.begin(), seg.srcEnd.end());
+            return;
+        }
+        out.push_back(std::move(seg));
+    };
+    // Visible text of a marked-up span, one source range per character.
+    auto marked = [&](size_t begin, size_t end, unsigned flags) {
+        Segment seg;
+        seg.flags = flags;
+        size_t i = begin;
+        while (i < end) {
+            size_t next = i;
+            wchar_t ch = 0;
+            if (!NextUtf8(s, next, ch) || next > end) { i = i + 1; continue; }
+            seg.text.push_back(ch);
+            seg.src.push_back(i);
+            seg.srcEnd.push_back(next);
+            i = next;
+        }
+        return seg;
+    };
+    // Rewritten text (math, image badge) has no per-character source: point every
+    // glyph at the construct it replaced.
+    auto synth = [&](std::wstring text, unsigned flags, size_t at) {
+        Segment seg;
+        seg.text = std::move(text);
+        seg.flags = flags;
+        seg.src.assign(seg.text.size(), at);
+        seg.srcEnd.assign(seg.text.size(), at);
+        return seg;
     };
     size_t i = 0;
-    std::wstring plain;
-    auto flush = [&]() { append(plain, 0); plain.clear(); };
+    Segment plain;
+    auto flush = [&]() { append(std::move(plain)); plain = Segment{}; };
     while (i < s.size()) {
         if (MatchAhead(s, i, "**")) {
             const size_t end = s.find("**", i + 2);
             if (end != std::string::npos) {
-                flush(); append(Widen(s.substr(i + 2, end - i - 2)), 1);
+                flush(); append(marked(i + 2, end, 1));
                 i = end + 2; continue;
             }
         }
         if (MatchAhead(s, i, "~~")) {
             const size_t end = s.find("~~", i + 2);
             if (end != std::string::npos) {
-                flush(); append(Widen(s.substr(i + 2, end - i - 2)), 4);
+                flush(); append(marked(i + 2, end, 4));
                 i = end + 2; continue;
             }
         }
         if (MatchAhead(s, i, "==")) {
             const size_t end = s.find("==", i + 2);
             if (end != std::string::npos) {
-                flush(); append(Widen(s.substr(i + 2, end - i - 2)), 32);
+                flush(); append(marked(i + 2, end, 32));
                 i = end + 2; continue;
             }
         }
         if (s[i] == '`') {
             const size_t end = s.find('`', i + 1);
             if (end != std::string::npos) {
-                flush(); append(Widen(s.substr(i + 1, end - i - 1)), 8);
+                flush(); append(marked(i + 1, end, 8));
                 i = end + 1; continue;
             }
         }
         if (s[i] == '$') {
             const size_t end = s.find('$', i + 1);
             if (end != std::string::npos && end > i + 1) {
-                flush(); append(MathToDisplay(Widen(s.substr(i + 1, end - i - 1))), 0);
+                flush();
+                append(synth(MathToDisplay(Widen(s.substr(i + 1, end - i - 1))), 0, i));
                 i = end + 1; continue;
             }
         }
@@ -655,7 +693,8 @@ std::vector<Segment> ParseInline(const std::string& s) {
             const size_t paren = close == std::string::npos ? std::string::npos : s.find('(', close);
             const size_t end = paren == std::string::npos ? std::string::npos : s.find(')', paren);
             if (end != std::string::npos) {
-                flush(); append(L"[图] " + Widen(s.substr(i + 2, close - i - 2)), 16);
+                flush();
+                append(synth(L"[图] " + Widen(s.substr(i + 2, close - i - 2)), 16, i));
                 i = end + 1; continue;
             }
         }
@@ -664,7 +703,7 @@ std::vector<Segment> ParseInline(const std::string& s) {
             const size_t paren = close == std::string::npos ? std::string::npos : s.find('(', close);
             const size_t end = paren == std::string::npos ? std::string::npos : s.find(')', paren);
             if (end != std::string::npos) {
-                flush(); append(Widen(s.substr(i + 1, close - i - 1)), 16);
+                flush(); append(marked(i + 1, close, 16));
                 i = end + 1; continue;
             }
         }
@@ -672,13 +711,20 @@ std::vector<Segment> ParseInline(const std::string& s) {
             const char c = s[i];
             const size_t end = s.find(c, i + 1);
             if (end != std::string::npos && end > i + 1) {
-                flush(); append(Widen(s.substr(i + 1, end - i - 1)), 2);
+                flush(); append(marked(i + 1, end, 2));
                 i = end + 1; continue;
             }
         }
         wchar_t w = 0;
-        if (NextUtf8(s, i, w)) plain.push_back(w);
-        else break;
+        size_t next = i;
+        if (NextUtf8(s, next, w)) {
+            plain.text.push_back(w);
+            plain.src.push_back(i);
+            plain.srcEnd.push_back(next);
+            i = next;
+        } else {
+            break;
+        }
     }
     flush();
     return out;
@@ -1687,6 +1733,99 @@ float PreviewWidget::TextWidth() const {
     return column - 36.0f;
 }
 
+// Replays the painter's inline layout: same markup scan (ParseInline), same
+// per-run fonts and the same word/character break rule as DrawSegments. Each
+// returned Word carries the source byte range, the column it was painted at and
+// the visual row it landed on, so hit-testing never has to guess the wrap again.
+std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
+    const std::string& source, size_t base, float width, float fontSize, int weight) {
+    std::vector<EditRow::Word> words;
+    if (source.empty() || width <= 0.0f) return words;
+    int visual = 0;
+    float x = 0.0f;
+    for (const Segment& seg : ParseInline(source)) {
+        const int runWeight = (seg.flags & 1) ? wui::WeightSemiBold : weight;
+        const std::wstring& family = (seg.flags & 8) ? kMono : kUi;
+        size_t i = 0;
+        while (i < seg.text.size()) {
+            size_t j = i;
+            const bool cjk = seg.text[i] > 0x2E80;
+            while (j < seg.text.size()) {
+                const wchar_t c = seg.text[j];
+                // Whitespace ends (and joins) the word, so wrapping never splits one.
+                if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n') { ++j; break; }
+                if (cjk != (c > 0x2E80)) break;
+                ++j;
+            }
+            const float advance = MeasureText(
+                seg.text.substr(i, j - i), fontSize, runWeight, family);
+            if (x + advance > width && x > 0.0f) {
+                x = 0.0f;
+                ++visual;
+            }
+            EditRow::Word word;
+            word.begin = base + seg.src[i];
+            word.end = base + seg.srcEnd[j - 1];
+            word.x0 = x;
+            word.x1 = x + advance;
+            word.visual = visual;
+            words.push_back(word);
+            x += advance;
+            i = j;
+        }
+    }
+    return words;
+}
+
+std::vector<std::pair<size_t, float>> PreviewWidget::WordBoundaries(
+    const EditRow& row, const EditRow::Word& word) const {
+    std::vector<std::pair<size_t, float>> out;
+    const std::string text = state_->buffer.Slice(word.begin, word.end - word.begin);
+    std::vector<size_t> offsets;   // byte offset of each glyph, relative to the word
+    std::vector<float> advances;   // that glyph's advance when measured on its own
+    float total = 0.0f;
+    size_t i = 0;
+    while (i < text.size()) {
+        const size_t before = i;
+        wchar_t ch = 0;
+        if (!NextUtf8(text, i, ch)) break;
+        const float advance = MeasureText(std::wstring(1, ch), row.fontSize, row.weight,
+                                          kUi);
+        offsets.push_back(before);
+        advances.push_back(advance);
+        total += advance;
+    }
+    if (total <= 0.0f) {
+        out.push_back({0, row.textLeft + word.x0});
+        out.push_back({text.size(), row.textLeft + word.x1});
+        return out;
+    }
+    // Scale the glyph-by-glyph widths onto the advance the painter actually gave
+    // the whole word, so the boundaries match the painted glyphs.
+    const float scale = std::max(word.x1 - word.x0, 1.0f) / total;
+    float x = word.x0;
+    out.push_back({0, row.textLeft + x});
+    for (size_t k = 0; k < advances.size(); ++k) {
+        x += advances[k] * scale;
+        const size_t offset = k + 1 < offsets.size() ? offsets[k + 1] : text.size();
+        out.push_back({offset, row.textLeft + x});
+    }
+    return out;
+}
+
+float PreviewWidget::WordColumn(const EditRow& row, const EditRow::Word& word,
+                                size_t offset) const {
+    if (offset <= word.begin) return row.textLeft + word.x0;
+    if (offset >= word.end) return row.textLeft + word.x1;
+    const size_t rel = offset - word.begin;
+    float column = row.textLeft + word.x0;
+    for (const auto& boundary : WordBoundaries(row, word)) {
+        if (boundary.first > rel) break;
+        column = boundary.second;
+    }
+    return column;
+}
+
 size_t PreviewWidget::CaretFromPoint(const wui::Point& p) const {
     const EditRow* hit = nullptr;
     for (const auto& row : editRows_) {
@@ -1700,22 +1839,66 @@ size_t PreviewWidget::CaretFromPoint(const wui::Point& p) const {
     const size_t lineStart = state_->buffer.LineStart(hit->line);
     const size_t start = std::min(hit->contentStart, end);
     const float target = p.x - hit->textLeft;
-    if (target <= 0.0f) {
-        // Clicking a leading marker (#, -, >, 1.) puts the caret before it.
-        return start > lineStart ? lineStart : start;
+    if (!hit->words.empty()) {
+        // Which visual row the pointer is on. A wrapped paragraph packs several rows
+        // into one EditRow, so the column is resolved inside that row only. The row's
+        // height also carries a little bottom padding; a click there belongs to the
+        // last visual row instead of falling off the end of the block.
+        const float pitch = std::max(1.0f, hit->pitch);
+        int visual = p.y > hit->top
+            ? static_cast<int>((p.y - hit->top) / pitch) : 0;
+        int maxVisual = 0;
+        for (const auto& w : hit->words) maxVisual = std::max(maxVisual, w.visual);
+        visual = std::clamp(visual, 0, maxVisual);
+        const EditRow::Word* firstOnRow = nullptr;
+        const EditRow::Word* lastOnRow = nullptr;
+        const EditRow::Word* under = nullptr;
+        for (const auto& w : hit->words) {
+            if (w.visual != visual) continue;
+            if (!firstOnRow) firstOnRow = &w;
+            lastOnRow = &w;
+            if (target >= w.x0 && target < w.x1) { under = &w; break; }
+        }
+        if (!firstOnRow) return hit->words.back().end;
+        if (target <= firstOnRow->x0) {
+            // Clicking a leading marker (#, -, >, 1.) puts the caret before it; a click
+            // left of a continuation row belongs to that row's first character.
+            if (visual == 0 && firstOnRow->begin > lineStart) return lineStart;
+            return firstOnRow->begin;
+        }
+        if (!under) return lastOnRow->end;
+        // Inside a word, snap to the glyph boundary nearest the pointer. The same
+        // boundary table paints the highlight edges, so the caret and the band agree,
+        // and rounding to the nearest edge keeps a drag from growing about a glyph
+        // faster than the pointer moves.
+        size_t best = 0;
+        float bestDistance = std::numeric_limits<float>::max();
+        for (const auto& boundary : WordBoundaries(*hit, *under)) {
+            const float distance =
+                std::abs((boundary.second - hit->textLeft) - target);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = boundary.first;
+            }
+        }
+        return under->begin + best;
     }
-    const std::string line = state_->buffer.Slice(start, end - start);
+    // Rows without painted words (math, images) keep the plain single-line mapping.
+    const size_t lineLen = end > start ? end - start : 0;
+    if (target <= 0.0f) return start > lineStart ? lineStart : start;
+    const std::string line = state_->buffer.Slice(start, lineLen);
     std::wstring prefix;
     size_t i = 0;
-    wchar_t ch = 0;
-    while (i < line.size() && NextUtf8(line, i, ch)) {
+    while (i < line.size()) {
         const size_t before = i;
+        wchar_t ch = 0;
+        if (!NextUtf8(line, i, ch)) break;
         prefix.push_back(ch);
         if (MeasureText(prefix, hit->fontSize, hit->weight, kUi) > target) {
             return start + before;
         }
     }
-    return end;
+    return start + lineLen;
 }
 
 size_t PreviewWidget::TableSourceLine(const Hot& cell) const {
@@ -1752,6 +1935,8 @@ void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float 
         e.weight = wui::WeightNormal;
         e.textLeft = TextLeft();
         e.contentStart = block.contentStart;
+        e.contentEnd = block.end;
+        e.kind = BlockKind::Table;
         editRows_.push_back(e);
         return;
     }
@@ -1768,6 +1953,8 @@ void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float 
             ? TextLeft() + kTableCellPadX
             : table_.colX[0] + kTableCellPadX;
         e.contentStart = state_->buffer.LineStart(line);
+        e.contentEnd = state_->buffer.LineEnd(line);
+        e.kind = BlockKind::Table;
         const auto spans = TableCellSpans(state_->buffer.Line(line));
         if (!spans.empty()) e.contentStart += spans[0].contentBegin;
         editRows_.push_back(e);
@@ -1818,6 +2005,32 @@ void PreviewWidget::SyncCaretView() {
     const size_t start = row ? std::min(row->contentStart, state_->caret)
                              : state_->buffer.LineStart(line);
     const size_t end = std::max(start, std::min(state_->caret, state_->buffer.LineEnd(line)));
+    // A wrapped paragraph paints several visual rows inside one EditRow. Take the
+    // caret's column and row from the painted words: measuring the whole prefix
+    // instead put the caret on the block's first row (too high) and pushed it right
+    // by every earlier row's text.
+    if (row && !row->words.empty()) {
+        const size_t caret = std::min(state_->caret, state_->buffer.Size());
+        int visual = 0;
+        float x = row->textLeft;
+        for (const auto& w : row->words) {
+            if (w.begin > caret) break;
+            visual = w.visual;
+            if (caret >= w.end) {
+                x = row->textLeft + w.x1;
+                continue;
+            }
+            // Same boundary table as the highlight, so the caret sits exactly on the
+            // band edge instead of a measured prefix's worth away from it.
+            x = WordColumn(*row, w, caret);
+            break;
+        }
+        caretX_ = x;
+        caretH_ = 20.0f;
+        caretY_ = row->top + std::max(1.0f, row->pitch) * static_cast<float>(visual) +
+                  1.0f;
+        return;
+    }
     const std::wstring prefix = Widen(state_->buffer.Slice(start, end - start));
     // Take the typography from the row that was actually painted: looking the
     // block up again can return a block the paint already replaced (the parser
@@ -1839,6 +2052,68 @@ void PreviewWidget::SyncCaretView() {
         caretY_ = row ? row->top + 2.0f
                       : Bounds().y + kPreviewTopPad + state_->rows.Prefix(line) -
                         state_->previewScroll + 2.0f;
+    }
+}
+
+void PreviewWidget::DrawSelectionRows(wui::PaintCtx& ctx,
+                                     const wui::ThemePalette& palette) const {
+    if (state_->selAnchor == static_cast<size_t>(-1) ||
+        state_->selAnchor == state_->caret) {
+        return;
+    }
+
+    // The selection colour is intentionally translucent so the painted text
+    // below remains readable; the rect is only a visual range marker.
+    const wui::Color base = palette.colors[static_cast<int>(wui::Token::Selection)];
+    const wui::Color highlight{base.r, base.g, base.b, 0.42f, wui::Token::None};
+    // A drag can run backwards (anchor after the caret), so the range is ordered
+    // first; comparing anchor > caret directly dropped every band on such a drag.
+    const size_t selLo = std::min(state_->selAnchor, state_->caret);
+    const size_t selHi = std::max(state_->selAnchor, state_->caret);
+
+    for (const auto& row : editRows_) {
+        if (row.kind == BlockKind::Table || row.kind == BlockKind::Math ||
+            row.kind == BlockKind::HorizontalRule) {
+            continue;
+        }
+        const float rowTop = row.top;
+        const float rowBottom = row.top + std::max(1.0f, row.height);
+        const size_t rowEnd = std::min(row.contentEnd, state_->buffer.Size());
+        const size_t from = std::min(rowEnd, std::max(selLo, row.contentStart));
+        const size_t to = std::min(rowEnd, selHi);
+        if (to <= from) continue;
+
+        if (row.words.empty()) {
+            // Blocks without painted words (math, images) keep one band for the line.
+            const std::wstring span = Widen(state_->buffer.Slice(from, to - from));
+            const float width = MeasureText(span, row.fontSize, row.weight, kUi);
+            if (width > 0.0f) {
+                const float band = std::min(rowBottom - rowTop, std::max(
+                    UiLineHeight(row.fontSize), row.pitch));
+                ctx.FillRect(wui::Rect{row.textLeft, rowTop, width, band}, highlight);
+            }
+            continue;
+        }
+
+        // One band per painted word, on the word's own visual row. The bands are
+        // taken straight from the layout that painted the text, so they cover every
+        // wrapped row (and only those rows) whatever the column width is.
+        const float pitch = std::max(1.0f, row.pitch);
+        for (const auto& w : row.words) {
+            const size_t sFrom = std::max(from, w.begin);
+            const size_t sTo = std::min(to, w.end);
+            if (sTo <= sFrom) continue;
+            // Partial words take their edge from the same boundary table as the
+            // caret, so the band ends exactly where the caret sits.
+            const float x0 = WordColumn(row, w, sFrom);
+            const float x1 = WordColumn(row, w, sTo);
+            if (x1 <= x0) continue;
+            const float vTop = rowTop + pitch * static_cast<float>(w.visual);
+            const float vBottom = std::min(rowBottom, vTop + std::max(pitch,
+                UiLineHeight(row.fontSize)));
+            if (vBottom <= vTop) continue;
+            ctx.FillRect(wui::Rect{x0, vTop, x1 - x0, vBottom - vTop}, highlight);
+        }
     }
 }
 
@@ -1941,25 +2216,28 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
         state_->tableBlock = cell.block;
         state_->tableRow = cell.row == 0 ? 0 : cell.row - 1;
         state_->tableCol = cell.col;
-        if (state_->mode == Mode::Preview) {
+        if (state_->mode == Mode::Preview || state_->mode == Mode::Split) {
             state_->caret = TableCellCaret(cell, p);
             state_->selAnchor = static_cast<size_t>(-1);
             SyncCaretView();
+            selecting_ = true;
         }
         Invalidate(wui::AffectsRender);
         return;
     }
-    if (state_->mode == Mode::Preview && p.x >= TextLeft() &&
-        p.x <= TextLeft() + TextWidth()) {
+    if ((state_->mode == Mode::Preview || state_->mode == Mode::Split) &&
+        p.x >= TextLeft() && p.x <= TextLeft() + TextWidth()) {
         state_->caret = CaretFromPoint(p);
         state_->selAnchor = static_cast<size_t>(-1);
         SyncCaretView();
+        selecting_ = true;
         Invalidate(wui::AffectsRender);
     }
 }
 
 void PreviewWidget::OnPointerUp(const wui::Point& p) {
     (void)p;
+    if (selecting_) { selecting_ = false; Invalidate(wui::AffectsRender); }
     if (scrolling_) { scrolling_ = false; Invalidate(wui::AffectsRender); }
 }
 
@@ -1969,6 +2247,27 @@ void PreviewWidget::OnPointerMove(const wui::Point& p) {
         const float travel = std::max(1.0f, Bounds().h - g.thumb.h);
         ApplyScroll(dragStartScroll_ + (p.y - dragStartY_) * g.max / travel);
         Invalidate(wui::AffectsRender);
+        return;
+    }
+    if (selecting_ && (state_->mode == Mode::Preview || state_->mode == Mode::Split)) {
+        if (state_->selAnchor == static_cast<size_t>(-1)) {
+            state_->selAnchor = state_->caret;
+        }
+        const size_t before = state_->caret;
+        if (p.x >= TextLeft() && p.x <= TextLeft() + TextWidth()) {
+            const Hot cell = TableCellAt(p.x, p.y);
+            state_->caret = cell.block != static_cast<size_t>(-1)
+                ? TableCellCaret(cell, p)
+                : CaretFromPoint(p);
+        } else {
+            // Extend to the nearest edge instead of freezing the drag once the
+            // pointer leaves the text column.
+            state_->caret = p.x < TextLeft() ? 0 : state_->buffer.Size();
+        }
+        if (state_->caret != before) {
+            SyncCaretView();
+            Invalidate(wui::AffectsRender);
+        }
         return;
     }
     Hot h = HitHelper(p.x, p.y);
@@ -2454,8 +2753,12 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         e.weight = wui::WeightNormal;
         e.textLeft = TextLeft();
         e.contentStart = state_->buffer.LineStart(row);
+        e.contentEnd = state_->buffer.LineEnd(row);
+        e.kind = BlockKind::Paragraph;
         if (block) {
             e.contentStart = block->contentStart;
+            e.contentEnd = block->end;
+            e.kind = block->kind;
             if (block->kind == BlockKind::Heading && HeadingStyleValid(*state_, *block)) {
                 e.fontSize = std::max<float>(20.0f, 30.0f - 2.0f * block->level);
                 e.weight = wui::WeightBold;
@@ -2505,11 +2808,35 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         if (block->kind == BlockKind::Table) {
             AddTableEditRows(*block, y, rowHeight);
         } else {
-            editRows_.push_back(editRowFor(row, block, y, rowHeight));
+            EditRow e = editRowFor(row, block, y, rowHeight);
+            // Record the painted word boxes, so hit-testing and the selection
+            // highlight work per visual row. The width has to be the one PaintBlock
+            // lays out with (it trims the column by the same side padding twice);
+            // using the full viewport width here predicted fewer rows than were
+            // painted, which left the last wrapped row without a highlight.
+            const bool wrappedKinds =
+                block->kind == BlockKind::Paragraph || block->kind == BlockKind::Bullet ||
+                block->kind == BlockKind::Ordered || block->kind == BlockKind::Task ||
+                block->kind == BlockKind::Quote;
+            if (wrappedKinds) {
+                const size_t end = std::min(e.contentEnd, state_->buffer.Size());
+                const size_t start = std::min(e.contentStart, end);
+                const float pad = TextLeft() - b.x;
+                const float avail =
+                    std::max(120.0f, (b.w - kScrollbarW) - pad * 2.0f);
+                const std::string line = state_->buffer.Slice(start, end - start);
+                e.words = LayoutWords(line, start, TextLeft() + avail - e.textLeft,
+                                      e.fontSize, e.weight);
+                e.pitch = 22.0f; // the text layout's fixed row pitch
+            }
+            editRows_.push_back(std::move(e));
         }
         if (measured > 0 && std::abs(measured - h) > 1.0f && row < state_->rows.Count()) {
             state_->rows.Update(row, measured);
         }
+    }
+    if (state_->mode == Mode::Preview || state_->mode == Mode::Split) {
+        DrawSelectionRows(ctx, palette);
     }
     if (state_->mode == Mode::Preview && Focused()) {
         SyncCaretView();

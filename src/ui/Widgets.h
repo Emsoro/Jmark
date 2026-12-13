@@ -201,12 +201,43 @@ private:
     struct EditRow {
         size_t line = 0;
         size_t contentStart = 0; // absolute offset after block marker
+        size_t contentEnd = 0;   // absolute offset one past the selectable text
+        BlockKind kind = BlockKind::Paragraph;
         float top = 0.0f;
         float height = 0.0f;
         float fontSize = 0.0f;
         int weight = 0;
         float textLeft = 0.0f;
+        // Where the renderer actually put each painted word: its source byte range,
+        // its column and which visual row it landed on. A wrapped paragraph packs
+        // several visual rows into one EditRow, so hit-testing and the highlight read
+        // this instead of guessing the wrap a second time (which drifted whenever the
+        // guess used a different column width than the painter).
+        struct Word {
+            size_t begin = 0;
+            size_t end = 0;
+            float x0 = 0.0f; // column offsets, relative to textLeft
+            float x1 = 0.0f;
+            int visual = 0;  // 0-based visual row inside the block
+        };
+        std::vector<Word> words;
+        float pitch = 22.0f; // painted distance between two visual rows
     };
+
+    // Replays the inline layout (same markup scan, fonts and break rule as the
+    // painter) and returns one Word per painted word. `base` is the buffer offset
+    // the source slice starts at, so every Word carries an absolute buffer range.
+    static std::vector<EditRow::Word> LayoutWords(const std::string& source, size_t base,
+                                                  float width, float fontSize, int weight);
+
+    // Glyph boundaries of a painted word, as (byte offset relative to the word,
+    // absolute column). Both hit-testing and the selection bands read this, so the
+    // caret and the highlight edge always land on the same pixel: measuring text
+    // shorter than the whole word can pick a different font fallback and advance.
+    std::vector<std::pair<size_t, float>> WordBoundaries(const EditRow& row,
+                                                         const EditRow::Word& word) const;
+    // Column of an arbitrary byte offset inside a painted word.
+    float WordColumn(const EditRow& row, const EditRow::Word& word, size_t offset) const;
 
     float PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
                      const Block& block, float y, float width);
@@ -224,6 +255,7 @@ private:
     size_t TableCellCaret(const Hot& cell, const wui::Point& p) const;
     void AddTableEditRows(const Block& block, float fallbackY, float fallbackHeight);
     void SyncCaretView();
+    void DrawSelectionRows(wui::PaintCtx& ctx, const wui::ThemePalette& palette) const;
 
     std::shared_ptr<AppState> state_;
     // Images are cached by path, but a document that scrolls through hundreds of
@@ -237,6 +269,7 @@ private:
     Hot hover_{};
     TableGeom table_{};
     bool scrolling_ = false;
+    bool selecting_ = false;
     float dragStartY_ = 0.0f;
     float dragStartScroll_ = 0.0f;
     std::vector<EditRow> editRows_;

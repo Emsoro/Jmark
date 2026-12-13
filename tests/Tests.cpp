@@ -85,6 +85,24 @@ private:
     std::wstring text_;
 } g_fakeClipboard;
 
+// Like the fake service, but any run shorter than a whole word measures 40% wider,
+// the way a glyph (or a short run) can land on a different font fallback than the
+// same glyph inside the full word.
+class NonAdditiveTextService final : public wui::ITextService {
+public:
+    wui::Size Measure(const std::wstring& text, float fontSize, int weight,
+                      const std::wstring&) override {
+        float units = 0;
+        for (wchar_t c : text) units += (c >= 0x2E80) ? 2.0f : 1.0f;
+        float w = units * fontSize * 0.55f;
+        if (text.size() < 5) w *= 1.4f;
+        return wui::Size{w, fontSize * 1.33f};
+    }
+    float LineHeight(float fontSize, const std::wstring&) override {
+        return fontSize * 1.33f;
+    }
+} g_nonAdditiveText;
+
 // Widget layout measures text, and Ctrl+C goes through the clipboard, so both
 // services have to be installed before any widget test runs.
 void InstallServices() {
@@ -117,6 +135,37 @@ const Block* FirstBlock(const AppState& state, BlockKind kind) {
 
 bool Contains(const std::string& haystack, const std::string& needle) {
     return haystack.find(needle) != std::string::npos;
+}
+
+// The recorder writes fills as "fill x y w h rgba(...)", one per line.
+std::vector<std::string> FillOps(const std::string& ops) {
+    std::vector<std::string> out;
+    size_t pos = 0;
+    while (pos < ops.size()) {
+        const size_t end = ops.find('\n', pos);
+        const std::string line =
+            ops.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        if (line.rfind("fill ", 0) == 0) out.push_back(line);
+        if (end == std::string::npos) break;
+        pos = end + 1;
+    }
+    return out;
+}
+
+// Bands that only appear once a selection exists, plus the tallest of them.
+void AddedFills(const std::string& plain, const std::string& selected, int* added,
+                float* tallest) {
+    const auto before = FillOps(plain);
+    const auto after = FillOps(selected);
+    *added = 0;
+    *tallest = 0.0f;
+    for (const auto& line : after) {
+        if (std::find(before.begin(), before.end(), line) != before.end()) continue;
+        ++*added;
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(line.c_str() + 5, "%f %f %f %f", &x, &y, &w, &h) != 4) continue;
+        *tallest = std::max(*tallest, h);
+    }
 }
 
 fs::path MakeTempDir(const char* tag) {
@@ -611,6 +660,429 @@ TEST("about card: logo header, version line and a single close button") {
     second.SetBounds(wui::Rect{0.0f, 0.0f, 1000.0f, 700.0f});
     CHECK(second.OnKeyDown(VK_RETURN, 0));
     CHECK(!second.Active());
+}
+
+TEST("preview: a wrapped paragraph selects the visual row it was clicked on") {
+    InstallServices();
+    // One long paragraph: at 14 px the fake metrics make it wrap into several rows,
+    // so row 2 of the paint is a continuation, not a new source line.
+    auto state = MakeState(
+        "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj "
+        "kkkk llll mmmm nnnn oooo pppp qqqq rrrr ssss tttt\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    {
+        wui::RecordingPaintContext recorder;
+        preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    }
+
+    // Text starts 10 DIP below the top; rows are painted on a 22 DIP pitch.
+    const float textTop = 10.0f;
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    // Click 20 DIP into the SECOND visual row of the paragraph.
+    preview.OnPointerDown(wui::Point{60.0f, textTop + 22.0f + 6.0f});
+    CHECK(state->buffer.LineOf(state->caret) == 0u);
+    // The caret must land on the continuation text of that row, not at the start of
+    // the paragraph (which is what per-source-line mapping produced).
+    CHECK(state->caret > 20u);
+
+    // And the highlight must be one band per visual row, never one tall block.
+    state->selAnchor = 0;
+    state->caret = state->buffer.Size();
+    wui::RecordingPaintContext plain;
+    wui::RecordingPaintContext selected;
+    state->selAnchor = static_cast<size_t>(-1);
+    preview.PaintTree(plain, MakeThemePalette(kDefaultTheme));
+    state->selAnchor = 0;
+    preview.PaintTree(selected, MakeThemePalette(kDefaultTheme));
+
+    // The recorder writes fills as "fill x y w h rgba(...)", one per line.
+    CHECK_EQ(state->selAnchor, (size_t)0);
+    CHECK(state->caret > 0u);
+    CHECK(plain.OpCount() > 0);
+    CHECK_NEAR(state->previewScroll, 0.0f, 1.0f);
+    int added = 0;
+    float tallest = 0.0f;
+    AddedFills(plain.Text(), selected.Text(), &added, &tallest);
+    CHECK(added >= 2);           // one band per wrapped visual row, never one block
+    CHECK(tallest <= 23.0f);     // and none of them spans several rows
+    CHECK(tallest >= 15.0f);     // a real band, not a 1 px sliver from a flat drag
+}
+
+TEST("preview: a short horizontal drag paints a full-height band") {
+    InstallServices();
+    auto state = MakeState("alpha beta gamma\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // Drag sideways inside the first text row: the pointer's y barely moves, so a
+    // highlight derived from the pointer's y range collapses into a 1 px sliver.
+    const float rowY = 10.0f + 6.0f;
+    preview.OnPointerDown(wui::Point{60.0f, rowY});
+    preview.OnPointerMove(wui::Point{100.0f, rowY});
+    CHECK(state->selAnchor != static_cast<size_t>(-1));
+    CHECK(state->caret > state->selAnchor);
+
+    wui::RecordingPaintContext plain;
+    wui::RecordingPaintContext selected;
+    const size_t anchor = state->selAnchor;
+    const size_t caret = state->caret;
+    state->selAnchor = static_cast<size_t>(-1);
+    preview.PaintTree(plain, MakeThemePalette(kDefaultTheme));
+    state->selAnchor = anchor;
+    state->caret = caret;
+    preview.PaintTree(selected, MakeThemePalette(kDefaultTheme));
+
+    int added = 0;
+    float tallest = 0.0f;
+    AddedFills(plain.Text(), selected.Text(), &added, &tallest);
+    CHECK(added >= 1);
+    CHECK(tallest >= 15.0f); // the band is a text row tall, not a sliver
+    CHECK(tallest <= 23.0f); // and never taller than one row
+}
+
+TEST("preview: a backwards selection paints the same bands as a forwards one") {
+    InstallServices();
+    std::string line;
+    for (int i = 0; i < 30; ++i) line += "测试 ";
+    auto state = MakeState(line + "\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // Same range, dragged right-to-left (anchor after the caret). Ordering the two
+    // ends wrongly made every band compare empty, so nothing was highlighted.
+    const auto bands = [&](size_t anchor, size_t caret) {
+        state->selAnchor = anchor;
+        state->caret = caret;
+        wui::RecordingPaintContext selected;
+        preview.PaintTree(selected, MakeThemePalette(kDefaultTheme));
+        wui::RecordingPaintContext plain;
+        const size_t keepAnchor = state->selAnchor;
+        const size_t keepCaret = state->caret;
+        state->selAnchor = static_cast<size_t>(-1);
+        preview.PaintTree(plain, MakeThemePalette(kDefaultTheme));
+        state->selAnchor = keepAnchor;
+        state->caret = keepCaret;
+        int added = 0;
+        float tallest = 0.0f;
+        AddedFills(plain.Text(), selected.Text(), &added, &tallest);
+        return std::pair<int, float>(added, tallest);
+    };
+
+    const auto forward = bands(0, state->buffer.Size() / 2);
+    const auto backward = bands(state->buffer.Size() / 2, 0);
+    CHECK(forward.first >= 2);
+    CHECK_EQ(backward.first, forward.first);
+    CHECK_NEAR(backward.second, forward.second, 0.5f);
+}
+
+TEST("preview: the caret inside a word tracks the pointer, not the fallback metrics") {
+    InstallServices();
+    wui::TextSystem::Set(&g_nonAdditiveText);
+    auto state = MakeState("一二三四五\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // The word is five glyphs wide and starts at textLeft (50). Clicking halfway
+    // into it must land mid-word: measuring prefixes made the caret run ahead of the
+    // pointer, so a short drag selected twice the characters it moved over.
+    state->selAnchor = static_cast<size_t>(-1);
+    state->caret = 0;
+    preview.OnPointerDown(wui::Point{50.0f + 77.0f * 0.5f, 10.0f + 6.0f});
+    CHECK_EQ(state->caret, (size_t)6); // two characters in, not one
+
+    InstallServices(); // back to the linear fake for the following tests
+}
+
+TEST("preview: the highlight edge lands on the caret, not a measured prefix away") {
+    InstallServices();
+    wui::TextSystem::Set(&g_nonAdditiveText);
+    auto state = MakeState("一二三四五\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    state->selAnchor = 0;
+    state->caret = 6; // two characters in: mid-word, so the edge is partial
+    wui::RecordingPaintContext selected;
+    preview.PaintTree(selected, MakeThemePalette(kDefaultTheme));
+    wui::RecordingPaintContext plain;
+    state->selAnchor = static_cast<size_t>(-1);
+    const size_t keepCaret = state->caret;
+    preview.PaintTree(plain, MakeThemePalette(kDefaultTheme));
+    state->selAnchor = 0;
+    state->caret = keepCaret;
+
+    const auto before = FillOps(plain.Text());
+    const auto after = FillOps(selected.Text());
+    float caretX = -1.0f;
+    float bandX0 = -1.0f, bandX1 = -1.0f;
+    // The caret is painted in both states, so it is read from the full recording.
+    for (const auto& op : after) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(op.c_str() + 5, "%f %f %f %f", &x, &y, &w, &h) != 4) continue;
+        if (w > 1.0f && w < 2.0f && h >= 18.0f && h <= 22.0f) caretX = x;
+    }
+    for (const auto& op : after) {
+        if (std::find(before.begin(), before.end(), op) != before.end()) continue;
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(op.c_str() + 5, "%f %f %f %f", &x, &y, &w, &h) != 4) continue;
+        if (h >= 20.0f && w > 3.0f) { bandX0 = x; bandX1 = x + w; }
+    }
+    CHECK(caretX > 0.0f);
+    CHECK(bandX0 > 0.0f);
+    CHECK_NEAR(bandX0, 50.0f, 1.0f);  // selection starts at the column edge
+    CHECK_NEAR(bandX1, caretX, 1.0f); // and ends exactly on the caret
+    CHECK_NEAR(bandX1 - bandX0, 30.8f, 1.5f); // two glyphs, painted width
+
+    InstallServices(); // back to the linear fake for the following tests
+}
+
+TEST("preview: a fully selected wrapped paragraph highlights every painted row") {
+    InstallServices();
+    // One source line of many short words: it wraps into several rows, and the
+    // highlight has to cover all of them. Predicting the wrap with a wider column
+    // than the painter used left the last rows unhighlighted.
+    std::string line;
+    for (int i = 0; i < 60; ++i) line += "测试 ";
+    auto state = MakeState(line + "\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    state->selAnchor = 0;
+    state->caret = state->buffer.Size();
+    wui::RecordingPaintContext plain;
+    wui::RecordingPaintContext selected;
+    state->selAnchor = static_cast<size_t>(-1);
+    preview.PaintTree(plain, MakeThemePalette(kDefaultTheme));
+    state->selAnchor = 0;
+    preview.PaintTree(selected, MakeThemePalette(kDefaultTheme));
+
+    // Text ops record their rect: `text "…" x y w h size=…`. Distinct rows with a
+    // non-empty string are the visual lines this paragraph was painted on (the
+    // empty ghost line after it paints an empty string).
+    const auto distinctY = [&](const std::string& ops) {
+        std::vector<int> ys;
+        size_t pos = 0;
+        while (pos < ops.size()) {
+            const size_t end = ops.find('\n', pos);
+            const std::string line = ops.substr(
+                pos, end == std::string::npos ? std::string::npos : end - pos);
+            if (line.rfind("text \"", 0) == 0) {
+                const size_t close = line.find_last_of('"');
+                const size_t open = line.find('"');
+                float x = 0, y = 0, w = 0, h = 0;
+                if (close > open + 1 && close != std::string::npos &&
+                    std::sscanf(line.c_str() + close + 1, "%f %f %f %f",
+                                &x, &y, &w, &h) == 4) {
+                    const int key = static_cast<int>(y);
+                    if (std::find(ys.begin(), ys.end(), key) == ys.end()) ys.push_back(key);
+                }
+            }
+            if (end == std::string::npos) break;
+            pos = end + 1;
+        }
+        return static_cast<int>(ys.size());
+    };
+
+    const int rows = distinctY(selected.Text());
+    CHECK(rows >= 3); // otherwise the fixture does not exercise wrapping
+
+    const auto before = FillOps(plain.Text());
+    const auto after = FillOps(selected.Text());
+    std::vector<int> bandRows;
+    float shortest = 1000.0f, tallest = 0.0f;
+    for (const auto& op : after) {
+        if (std::find(before.begin(), before.end(), op) != before.end()) continue;
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(op.c_str() + 5, "%f %f %f %f", &x, &y, &w, &h) != 4) continue;
+        const int key = static_cast<int>(y);
+        if (std::find(bandRows.begin(), bandRows.end(), key) == bandRows.end()) {
+            bandRows.push_back(key);
+        }
+        shortest = std::min(shortest, h);
+        tallest = std::max(tallest, h);
+        CHECK(x >= 40.0f);          // bands start inside the text column
+        CHECK(x + w <= 420.0f);     // and never run past the widget
+    }
+    CHECK_EQ(static_cast<int>(bandRows.size()), rows); // every visual row, no extras
+    CHECK(shortest >= 20.0f); // a whole text row tall, never a sliver
+    CHECK(tallest <= 23.0f);
+}
+
+TEST("preview: the caret follows the visual row it was placed on") {
+    InstallServices();
+    std::string line;
+    for (int i = 0; i < 60; ++i) line += "测试 ";
+    auto state = MakeState(line + "\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    preview.SetFocused(true);
+    state->selAnchor = static_cast<size_t>(-1);
+    state->caret = 0;
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // Click 6 DIP into the SECOND visual row of the paragraph.
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + 22.0f + 6.0f});
+    CHECK(state->buffer.LineOf(state->caret) == 0u);
+    CHECK(state->caret > 0u);
+
+    wui::RecordingPaintContext painted;
+    preview.PaintTree(painted, MakeThemePalette(kDefaultTheme));
+
+    // The caret is the only 1.5 DIP wide fill.
+    float cx = 0.0f, cy = 0.0f, ch = 0.0f;
+    bool found = false;
+    const std::string& ops = painted.Text();
+    size_t pos = 0;
+    while (pos < ops.size()) {
+        const size_t end = ops.find('\n', pos);
+        const std::string op =
+            ops.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        if (op.rfind("fill ", 0) == 0) {
+            float x = 0, y = 0, w = 0, h = 0;
+            if (std::sscanf(op.c_str() + 5, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+                std::fabs(w - 1.5f) < 0.01f) {
+                cx = x;
+                cy = y;
+                ch = h;
+                found = true;
+            }
+        }
+        if (end == std::string::npos) break;
+        pos = end + 1;
+    }
+    CHECK(found);
+    CHECK_NEAR(cy, 10.0f + 22.0f + 1.0f, 2.0f); // second visual row, not the first
+    CHECK(ch >= 18.0f && ch <= 22.0f);
+    CHECK(cx >= 45.0f);  // column of the click, not pushed right by the previous row
+    CHECK(cx <= 70.0f);
+}
+
+TEST("preview: a click in a row's bottom padding still selects that row") {
+    InstallServices();
+    std::string line;
+    for (int i = 0; i < 60; ++i) line += "测试 ";
+    auto state = MakeState(line + "\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    state->selAnchor = static_cast<size_t>(-1);
+    state->caret = 0;
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // The paragraph is 10 visual rows plus 6 DIP of bottom padding. A click in that
+    // padding used to fall past the last painted row and jump to the paragraph end,
+    // which read as "the last line cannot be clicked".
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + 22.0f * 10.0f + 3.0f});
+    CHECK(state->caret > 0u);
+    CHECK(state->caret < state->buffer.Size() - 30u); // last row's start, not the end
+    CHECK(state->caret > state->buffer.Size() / 2);   // and inside the last row
+}
+
+TEST("preview: every source line of a soft-wrapped document is selectable") {
+    InstallServices();
+    // 14 source lines with no blank line between them: one paragraph block per
+    // line. Word offsets used to be relative to the block, so from the second line
+    // on every click mapped back into the first line and nothing could be selected.
+    std::string doc;
+    for (int i = 0; i < 14; ++i) doc += "一二三四五67890一二三四五67890\n";
+    auto state = MakeState(doc);
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 900.0f, 700.0f});
+    preview.ForceLayout(wui::Size{900.0f, 700.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // Rows are 28 DIP tall in the fake metrics; the fifth line starts at 10 + 28*5.
+    const size_t line5 = state->buffer.LineStart(5);
+    const size_t line6 = state->buffer.LineStart(6);
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    preview.OnPointerDown(wui::Point{120.0f, 10.0f + 28.0f * 5.0f + 6.0f});
+    CHECK(state->caret >= line5);
+    CHECK(state->caret < line6);
+
+    // Dragging down over lines 3..5 must paint a band on every one of them.
+    state->selAnchor = state->buffer.LineStart(2);
+    state->caret = state->buffer.LineStart(5);
+    wui::RecordingPaintContext plain;
+    wui::RecordingPaintContext selected;
+    const size_t anchor = state->selAnchor;
+    const size_t caret = state->caret;
+    state->selAnchor = static_cast<size_t>(-1);
+    preview.PaintTree(plain, MakeThemePalette(kDefaultTheme));
+    state->selAnchor = anchor;
+    state->caret = caret;
+    preview.PaintTree(selected, MakeThemePalette(kDefaultTheme));
+
+    const auto before = FillOps(plain.Text());
+    const auto after = FillOps(selected.Text());
+    std::vector<int> bandRows;
+    for (const auto& op : after) {
+        if (std::find(before.begin(), before.end(), op) != before.end()) continue;
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(op.c_str() + 5, "%f %f %f %f", &x, &y, &w, &h) != 4) continue;
+        const int key = static_cast<int>(y);
+        if (std::find(bandRows.begin(), bandRows.end(), key) == bandRows.end()) {
+            bandRows.push_back(key);
+        }
+    }
+    CHECK_EQ(static_cast<int>(bandRows.size()), 3); // lines 3, 4 and 5
 }
 
 TEST("sidebar: header pills, collapse and opening a file") {
