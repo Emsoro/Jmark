@@ -223,13 +223,15 @@ private:
         };
         std::vector<Word> words;
         float pitch = 22.0f; // painted distance between two visual rows
+        bool mono = false;  // monospace code rows measure with kMono, not kUi
     };
 
     // Replays the inline layout (same markup scan, fonts and break rule as the
     // painter) and returns one Word per painted word. `base` is the buffer offset
     // the source slice starts at, so every Word carries an absolute buffer range.
-    static std::vector<EditRow::Word> LayoutWords(const std::string& source, size_t base,
-                                                  float width, float fontSize, int weight);
+    static std::vector<EditRow::Word> LayoutWords(
+        const std::string& source, size_t base, float width, float fontSize, int weight,
+        const std::unordered_map<std::string, size_t>* footnotes = nullptr);
 
     // Glyph boundaries of a painted word, as (byte offset relative to the word,
     // absolute column). Both hit-testing and the selection bands read this, so the
@@ -241,7 +243,8 @@ private:
     float WordColumn(const EditRow& row, const EditRow::Word& word, size_t offset) const;
 
     float PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
-                     const Block& block, float y, float width);
+                     const Block& block, float y, float width,
+                     const std::unordered_map<std::string, size_t>* footnotes = nullptr);
     Hot HitHelper(float x, float y) const;
     Hot TableCellAt(float x, float y) const;
     float ContentHeight() const;
@@ -255,6 +258,16 @@ private:
     size_t TableSourceLine(const Hot& cell) const;
     size_t TableCellCaret(const Hot& cell, const wui::Point& p) const;
     void AddTableEditRows(const Block& block, float fallbackY, float fallbackHeight);
+    // Fenced code (including Mermaid) and math blocks paint several source lines as
+    // one visual block. Give each source line its own EditRow so clicking, arrow keys
+    // and typing land on the line the user aimed at instead of the fence marker.
+    void AddVerbatimEditRows(const Block& block, float y, float height);
+    // Editable byte ranges (one per source line, markers excluded) for fenced
+    // code and math blocks.
+    std::vector<std::pair<size_t, size_t>> VerbatimSpans(const Block& block) const;
+    // A clicked math / Mermaid block shows its source above its rendering until
+    // another block is clicked.
+    bool IsVerbatimEditing(const Block& block) const;
     void SyncCaretView();
     void DrawSelectionRows(wui::PaintCtx& ctx, const wui::ThemePalette& palette) const;
 

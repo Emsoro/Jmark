@@ -308,6 +308,31 @@ bool Parser::ParseOne() {
         }
     }
 
+    // --- footnote definition -------------------------------------------------
+    // "[^label]: text" is collected as its own block. The ordinal shown in the
+    // preview comes from the order definitions appear in, so [^2] lands after
+    // [^1] without the author having to lay out the numbers by hand.
+    {
+        const size_t indent = LeadingSpaces(raw);
+        if (indent + 3 < raw.size() && raw[indent] == '[' && raw[indent + 1] == '^') {
+            const size_t close = raw.find(']', indent + 2);
+            if (close != std::string::npos && close > indent + 2 &&
+                close + 1 < raw.size() && raw[close + 1] == ':') {
+                Block b;
+                b.kind = BlockKind::Footnote;
+                b.label = raw.substr(indent + 2, close - indent - 2);
+                b.lineBegin = line; b.lineEnd = line + 1;
+                b.start = lineStart; b.end = after;
+                size_t p = close + 2;
+                while (p < raw.size() && (raw[p] == ' ' || raw[p] == '\t')) ++p;
+                b.contentStart = lineStart + p;
+                Mark(b);
+                ++doc_.scanLine;
+                return true;
+            }
+        }
+    }
+
     // --- paragraph -----------------------------------------------------------
     Block b;
     b.kind = BlockKind::Paragraph;

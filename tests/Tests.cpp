@@ -328,6 +328,19 @@ TEST("buffer: find is ascii-case-insensitive and chunk aware") {
 // 2. Document kernel — parser, layout, table, highlight, math
 // ===========================================================================
 
+TEST("parser: footnote definitions become labelled blocks") {
+    auto state = MakeState("正文[^a]。\n\n[^a]: 说明\n[^b]: 另一条\n");
+    CHECK(HasBlock(*state, BlockKind::Footnote));
+    const Block* first = FirstBlock(*state, BlockKind::Footnote);
+    CHECK(first != nullptr);
+    if (first) CHECK_EQ(first->label, std::string("a"));
+    size_t count = 0;
+    for (const auto& blk : state->doc.blocks) {
+        if (blk.kind == BlockKind::Footnote) ++count;
+    }
+    CHECK_EQ(count, 2u);
+}
+
 TEST("parser: every block kind is recognised") {
     auto state = MakeState(kSampleDoc);
     CHECK(HasBlock(*state, BlockKind::Heading));
@@ -1085,6 +1098,228 @@ TEST("preview: every source line of a soft-wrapped document is selectable") {
     CHECK_EQ(static_cast<int>(bandRows.size()), 3); // lines 3, 4 and 5
 }
 
+TEST("preview: clicking a fenced code block places the caret on that source line") {
+    InstallServices();
+    auto state = MakeState("```cpp\nint alpha = 1;\nint beta = 2;\n```\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // Content lines are painted at y+16+i*18, starting 10 DIP below the top.
+    // Click into the second code line, well below the (hidden) fence line.
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + 16.0f + 18.0f + 6.0f});
+    CHECK_EQ(state->buffer.LineOf(state->caret), (size_t)2);
+
+    // Typing must go into the code line, not into the ```cpp fence.
+    CHECK(preview.OnChar(L'x'));
+    CHECK(state->buffer.Line(0) == "```cpp");
+    CHECK(state->buffer.Line(2).find('x') != std::string::npos);
+}
+
+TEST("preview: clicking a mermaid block places the caret on that source line") {
+    InstallServices();
+    auto state = MakeState("```mermaid\ngraph TD\n  A --> B\n```\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // The diagram covers the whole block; its second source line gets the lower
+    // band. Use the height the paint measured, not a guessed diagram size.
+    const float blockH = state->rows.Get(0);
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + blockH * 0.8f});
+    CHECK_EQ(state->buffer.LineOf(state->caret), (size_t)2);
+    CHECK(preview.OnChar(L'x'));
+    CHECK(state->buffer.Line(0) == "```mermaid");
+    CHECK(state->buffer.Line(2).find('x') != std::string::npos);
+}
+
+TEST("preview: clicking a math block places the caret on that source line") {
+    InstallServices();
+    auto state = MakeState("$$\nx = 1\ny = 2\n$$\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // Two formula source lines share the painted formula area; the lower band is
+    // the second one. Derive the click from the measured height, not a constant.
+    const float blockH = state->rows.Get(0);
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + blockH * 0.75f});
+    CHECK_EQ(state->buffer.LineOf(state->caret), (size_t)2);
+    CHECK(preview.OnChar(L'x'));
+    CHECK(state->buffer.Line(0) == "$$");
+    CHECK(state->buffer.Line(2).find('x') != std::string::npos);
+}
+
+TEST("preview: a single-line math block stays editable between its $$ markers") {
+    InstallServices();
+    auto state = MakeState("$$S = \\pi r^2$$\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+
+    // Click well to the right: the caret must stop before the closing "$$", not
+    // land after the marker where typing would silently end the formula.
+    preview.OnPointerDown(wui::Point{300.0f, 10.0f + 20.0f});
+    CHECK_EQ(state->caret, (size_t)13); // before the closing "$$" at byte 13
+    CHECK(preview.OnChar(L'x'));
+    CHECK(state->buffer.Line(0) == "$$S = \\pi r^2x$$");
+}
+
+TEST("split preview: typing edits the document when the preview has focus") {
+    InstallServices();
+    auto state = MakeState("```cpp\nint main() { return 0; }\n```\n");
+    state->mode = Mode::Split;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + 16.0f + 6.0f});
+    CHECK_EQ(state->buffer.LineOf(state->caret), (size_t)1);
+    CHECK(preview.OnChar(L'x'));
+    CHECK(state->buffer.Line(1).find('x') != std::string::npos);
+}
+
+TEST("preview: clicking a formula shows source above, clicking away collapses it") {
+    InstallServices();
+    auto state = MakeState("$$\nALPHA + BETA\n$$\n\n普通段落\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    const auto occurrences = [](const std::string& text, const std::string& needle) {
+        size_t n = 0, pos = 0;
+        while ((pos = text.find(needle, pos)) != std::string::npos) {
+            ++n;
+            pos += needle.size();
+        }
+        return n;
+    };
+    wui::RecordingPaintContext plain;
+    preview.PaintTree(plain, palette);
+    // MathToDisplay leaves plain letters alone, so the formula itself also
+    // draws this string: one copy rendered, two once the source is shown.
+    CHECK_EQ(occurrences(plain.Text(), "ALPHA + BETA"), (size_t)1);
+
+    // Open the source editor: the first click lands on a band of the formula.
+    const float collapsedH = state->rows.Get(0);
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + collapsedH * 0.3f});
+    CHECK_EQ(state->activeVerbatim, (size_t)0);
+    CHECK_EQ(state->buffer.LineOf(state->caret), (size_t)1);
+
+    wui::RecordingPaintContext editing;
+    preview.PaintTree(editing, palette);
+    CHECK_EQ(occurrences(editing.Text(), "ALPHA + BETA"), (size_t)2); // source + render
+    CHECK(preview.OnChar(L'x'));
+    CHECK(state->buffer.Line(1).find('x') != std::string::npos);
+    state->ParseBudget(10000, 500.0); // the host does this every frame
+
+    // Repaint so hit-testing uses the expanded rows, then click the paragraph.
+    wui::RecordingPaintContext beforeCollapse;
+    preview.PaintTree(beforeCollapse, palette);
+    const float expandedH = state->rows.Get(0);
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + expandedH + 28.0f});
+    CHECK_EQ(state->activeVerbatim, static_cast<size_t>(-1));
+    wui::RecordingPaintContext collapsed;
+    preview.PaintTree(collapsed, palette);
+    CHECK_EQ(occurrences(collapsed.Text(), state->buffer.Line(1)), (size_t)1);
+}
+
+TEST("preview: clicking a mermaid diagram shows its source above the chart") {
+    InstallServices();
+    auto state = MakeState("```mermaid\ngraph TD\n  A --> B\n```\n\n普通段落\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    wui::RecordingPaintContext plain;
+    preview.PaintTree(plain, palette);
+    CHECK(!Contains(plain.Text(), "graph TD"));
+
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + state->rows.Get(0) * 0.5f});
+    CHECK_EQ(state->activeVerbatim, (size_t)0);
+    wui::RecordingPaintContext editing;
+    preview.PaintTree(editing, palette);
+    CHECK(Contains(editing.Text(), "graph TD"));
+    CHECK(Contains(editing.Text(), "A --> B"));
+
+    // A click on another block collapses the source away.
+    const float expandedH = state->rows.Get(0);
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + expandedH + 28.0f});
+    CHECK_EQ(state->activeVerbatim, static_cast<size_t>(-1));
+    wui::RecordingPaintContext collapsed;
+    preview.PaintTree(collapsed, palette);
+    CHECK(!Contains(collapsed.Text(), "graph TD"));
+}
+
+TEST("preview: arrow keys move one character in an expanded formula source") {
+    InstallServices();
+    auto state = MakeState("$$\nx中y\n$$\n\n普通段落\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + state->rows.Get(0) * 0.3f});
+    preview.SetFocused(true);
+
+    // One press moves one code point: 1 byte for ASCII, 3 for a CJK glyph. The
+    // status bar counts code points, so the column always advances by one.
+    const size_t start = state->buffer.LineStart(1);
+    state->caret = start;
+    CHECK(preview.OnKeyDown(wui::KeyRight, 0));
+    CHECK_EQ(state->caret, start + 1);
+    CHECK(preview.OnKeyDown(wui::KeyRight, 0));
+    CHECK_EQ(state->caret, start + 4); // "中" spans three UTF-8 bytes
+    CHECK(preview.OnKeyDown(wui::KeyLeft, 0));
+    CHECK_EQ(state->caret, start + 1);
+    CHECK_EQ(state->buffer.LineOf(state->caret), (size_t)1);
+}
+
 TEST("sidebar: header pills, collapse and opening a file") {
     InstallServices();
     const fs::path dir = MakeTempDir("sidebar");
@@ -1284,6 +1519,62 @@ TEST("preview render: headings, bold runs and tables reach the paint context") {
     CHECK(Contains(ops, "甲"));
     CHECK(Contains(ops, "丙"));
     CHECK(Contains(ops, "x"));
+}
+
+TEST("preview render: non-numeric footnote labels take first-reference order") {
+    InstallServices();
+    auto state = MakeState(
+        "正文引用[^b]和[^a]。\n"
+        "\n"
+        "[^a]: 脚注甲\n"
+        "[^b]: 脚注乙\n");
+    state->showWelcome = false;
+    state->mode = Mode::Preview;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    wui::RecordingPaintContext recorder;
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+
+    const std::string& ops = recorder.Text();
+    // [^b] is referenced first, so it becomes [1]; [^a] becomes [2].
+    CHECK(Contains(ops, "text \"[1]\""));
+    CHECK(Contains(ops, "text \"[2]\""));
+    CHECK(!Contains(ops, "[^a]"));
+    CHECK(!Contains(ops, "[^b]"));
+    CHECK(Contains(ops, "脚注甲"));
+    CHECK(Contains(ops, "脚注乙"));
+    // The collected list follows those numbers: [1] before [2].
+    CHECK(ops.find("脚注乙") < ops.find("脚注甲"));
+}
+
+TEST("preview render: [^2] prints as 2 and its definition follows [^1]") {
+    InstallServices();
+    auto state = MakeState(
+        "正文先引用[^2]再引用[^1]。\n"
+        "\n"
+        "[^2]: 第二条\n"
+        "[^1]: 第一条\n");
+    state->showWelcome = false;
+    state->mode = Mode::Preview;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    wui::RecordingPaintContext recorder;
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+
+    const std::string& ops = recorder.Text();
+    // Numeric labels keep their number; the order in the body is unchanged.
+    CHECK(Contains(ops, "text \"[2]\""));
+    CHECK(Contains(ops, "text \"[1]\""));
+    CHECK(!Contains(ops, "[^2]"));
+    CHECK(!Contains(ops, "[^1]"));
+    // Both definitions are collected at the end, sorted: 1 before 2.
+    CHECK(Contains(ops, "第一条"));
+    CHECK(Contains(ops, "第二条"));
+    CHECK(ops.find("第一条") < ops.find("第二条"));
+    // And they are not painted at their source lines (which sit above).
+    CHECK(ops.find("第二条") > ops.find("正文先引用"));
 }
 
 TEST("preview render: an image paragraph without a decoder does not crash") {

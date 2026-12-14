@@ -65,6 +65,7 @@ struct DocSnapshot {
     size_t tableBlock = 0;
     size_t tableRow = 0;
     size_t tableCol = 0;
+    size_t activeVerbatim = static_cast<size_t>(-1);
     std::vector<EditOp> undo;
     std::vector<EditOp> redo;
 };
@@ -109,6 +110,11 @@ struct AppState {
     size_t tableBlock = 0;
     size_t tableRow = 0;
     size_t tableCol = 0;
+
+    // Math / Mermaid block whose source is being edited in the preview. While
+    // set, the block shows its source above the rendered result; clicking any
+    // other block clears it so only the rendering remains.
+    size_t activeVerbatim = static_cast<size_t>(-1);
 
     std::vector<EditOp> undo;
     std::vector<EditOp> redo;

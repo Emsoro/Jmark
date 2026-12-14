@@ -19,6 +19,7 @@ enum class BlockKind : uint8_t {
     Table,
     Math,
     HorizontalRule,
+    Footnote,
 };
 
 struct Block {
@@ -31,6 +32,7 @@ struct Block {
     int level = 0;          // heading level, list depth or quote depth
     bool taskDone = false;
     std::string language;   // code fence info string
+    std::string label;      // footnote label, without the [^ ] wrapper
 };
 
 struct Doc {

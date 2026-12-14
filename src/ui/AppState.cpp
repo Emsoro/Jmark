@@ -54,6 +54,7 @@ void AppState::SetText(std::string text, bool resetUndo) {
     caretColumn = 0;
     sourceScroll = 0.0f;
     previewScroll = 0.0f;
+    activeVerbatim = static_cast<size_t>(-1);
     findHit = 0;
     findPos = 0;
     dirty = false;
@@ -87,6 +88,7 @@ DocSnapshot AppState::Capture() const {
     s.tableBlock = tableBlock;
     s.tableRow = tableRow;
     s.tableCol = tableCol;
+    s.activeVerbatim = activeVerbatim;
     s.undo = undo;
     s.redo = redo;
     return s;
@@ -125,6 +127,7 @@ void AppState::Restore(const DocSnapshot& s) {
     tableBlock = s.tableBlock;
     tableRow = s.tableRow;
     tableCol = s.tableCol;
+    activeVerbatim = s.activeVerbatim;
     undo = s.undo;
     redo = s.redo;
     showWelcome = false;
@@ -306,12 +309,17 @@ bool AppState::ParseBudget(size_t maxLines, double maxMs) {
     bool changed = false;
     for (size_t i = appliedBlocks_; i < doc.blocks.size(); ++i) {
         const Block& b = doc.blocks[i];
-        const size_t lines = std::max<size_t>(1, b.lineEnd - b.lineBegin);
-        float first = kLineHeight * static_cast<float>(lines);
-        if (b.kind == BlockKind::Heading) first += 6.0f * b.level;
-        rows.Update(b.lineBegin, first);
-        for (size_t l = b.lineBegin + 1; l < b.lineEnd && l < rows.Count(); ++l) {
-            rows.Update(l, 0.0f);
+        if (b.kind == BlockKind::Footnote) {
+            // Rendered in the collected list at the end; leave no gap here.
+            rows.Update(b.lineBegin, 0.0f);
+        } else {
+            const size_t lines = std::max<size_t>(1, b.lineEnd - b.lineBegin);
+            float first = kLineHeight * static_cast<float>(lines);
+            if (b.kind == BlockKind::Heading) first += 6.0f * b.level;
+            rows.Update(b.lineBegin, first);
+            for (size_t l = b.lineBegin + 1; l < b.lineEnd && l < rows.Count(); ++l) {
+                rows.Update(l, 0.0f);
+            }
         }
         changed = true;
     }

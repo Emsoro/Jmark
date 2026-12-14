@@ -598,9 +598,86 @@ size_t TableSpanForOffset(const std::vector<TableCellSpan>& spans, size_t offset
     return best;
 }
 
+// Footnote label -> 1-based ordinal shown in the document.
+using FootnoteMap = std::unordered_map<std::string, size_t>;
+struct FootnoteEntry {
+    const Block* block = nullptr;
+    size_t number = 0;
+};
+
+void CollectFootnoteRefs(const std::string& text, std::vector<std::string>& labels) {
+    size_t i = 0;
+    while (i + 2 < text.size()) {
+        if (text[i] == '[' && text[i + 1] == '^') {
+            const size_t close = text.find(']', i + 2);
+            if (close != std::string::npos && close > i + 2) {
+                labels.push_back(text.substr(i + 2, close - i - 2));
+                i = close + 1;
+                continue;
+            }
+        }
+        ++i;
+    }
+}
+
+bool PositiveNumber(const std::string& text, size_t& value) {
+    if (text.empty()) return false;
+    value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return false;
+        value = value * 10 + static_cast<size_t>(c - '0');
+        if (value > 100000) return false;
+    }
+    return value > 0;
+}
+
+// Numeric labels keep their own number (so [^2] prints as 2 even when its
+// definition sits above [^1]); other labels take the next free slot. The
+// definitions are then sorted by number for the end-of-document list.
+void BuildFootnotes(const TextBuffer& buffer, const Doc& doc, FootnoteMap& numbers,
+                    std::vector<FootnoteEntry>& entries) {
+    std::vector<std::string> labels;
+    std::vector<const Block*> defs;
+    for (const Block& block : doc.blocks) {
+        if (block.kind == BlockKind::Footnote) {
+            defs.push_back(&block);
+            labels.push_back(block.label);
+        } else if (block.kind != BlockKind::Code && block.kind != BlockKind::Math) {
+            const size_t start = std::min(block.contentStart, buffer.Size());
+            const size_t end = std::min(block.end, buffer.Size());
+            if (end > start) CollectFootnoteRefs(buffer.Slice(start, end - start), labels);
+        }
+    }
+    std::unordered_set<size_t> used;
+    for (const std::string& label : labels) {
+        if (label.empty() || numbers.count(label)) continue;
+        size_t value = 0;
+        if (PositiveNumber(label, value) && !used.count(value)) {
+            numbers[label] = value;
+            used.insert(value);
+        }
+    }
+    size_t next = 1;
+    for (const std::string& label : labels) {
+        if (label.empty() || numbers.count(label)) continue;
+        while (used.count(next)) ++next;
+        numbers[label] = next;
+        used.insert(next);
+    }
+    for (const Block* block : defs) {
+        const auto found = numbers.find(block->label);
+        entries.push_back({block, found == numbers.end() ? 0 : found->second});
+    }
+    std::stable_sort(entries.begin(), entries.end(),
+                     [](const FootnoteEntry& a, const FootnoteEntry& b) {
+                         return a.number < b.number;
+                     });
+}
+
 struct Segment {
     std::wstring text;
-    unsigned flags = 0;  // 1 bold, 2 italic, 4 strike, 8 code, 16 link, 32 highlight
+    // 1 bold, 2 italic, 4 strike, 8 code, 16 link, 32 highlight, 64 footnote ref
+    unsigned flags = 0;
     // Per rendered character: the source byte range it came from. The paint path
     // ignores these; they exist so hit-testing can map a painted word back to the
     // buffer after ParseInline has consumed the markup.
@@ -614,7 +691,8 @@ bool MatchAhead(const std::string& s, size_t i, const char* token) {
 }
 
 // Small inline parser: delimiters are consumed, only the rendered text is kept.
-std::vector<Segment> ParseInline(const std::string& s) {
+std::vector<Segment> ParseInline(const std::string& s,
+                                 const FootnoteMap* footnotes = nullptr) {
     std::vector<Segment> out;
     auto append = [&](Segment seg) {
         if (seg.text.empty()) return;
@@ -703,6 +781,18 @@ std::vector<Segment> ParseInline(const std::string& s) {
                 i = end + 1; continue;
             }
         }
+        if (MatchAhead(s, i, "[^") && footnotes) {
+            const size_t close = s.find(']', i + 2);
+            if (close != std::string::npos && close > i + 2) {
+                const auto found = footnotes->find(s.substr(i + 2, close - i - 2));
+                if (found != footnotes->end()) {
+                    flush();
+                    append(synth(L"[" + std::to_wstring(found->second) + L"]", 64, i));
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
         if (s[i] == '[') {
             const size_t close = s.find(']', i + 1);
             const size_t paren = close == std::string::npos ? std::string::npos : s.find('(', close);
@@ -754,6 +844,7 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
     wui::Color color = base;
     if (flags & 16) color = Token(wui::Token::Accent);
     if (flags & 32) color = dark ? Fixed(1.0f, 0.86f, 0.35f) : Rgb(0x8A5A2B);
+    if (flags & 64) color = Token(wui::Token::Accent);
     const float right = area.x + area.w;
 
     for (size_t i = 0; i < text.size();) {
@@ -789,7 +880,8 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
 
 float LayoutSegments(wui::PaintCtx& ctx, const std::string& text, const wui::Rect& area,
                      float& y, float lineH, float fontSize, Theme theme,
-                     std::vector<std::pair<wui::Rect, std::wstring>>* links = nullptr) {
+                     std::vector<std::pair<wui::Rect, std::wstring>>* links = nullptr,
+                     const FootnoteMap* footnotes = nullptr) {
     // A block span ends with the line break that terminates it. The renderer
     // centres each run vertically inside its rect, so a trailing newline turns
     // the last word into a two-line layout and lifts it half a line above the
@@ -799,7 +891,7 @@ float LayoutSegments(wui::PaintCtx& ctx, const std::string& text, const wui::Rec
     const std::string body = end == text.size() ? text : text.substr(0, end);
     float x = area.x;
     const float startY = y;
-    for (const auto& seg : ParseInline(body)) {
+    for (const auto& seg : ParseInline(body, footnotes)) {
         DrawSegments(ctx, seg.text, seg.flags, area, x, y, lineH, fontSize, theme, links);
     }
     if (x > area.x) y += lineH;
@@ -1760,12 +1852,13 @@ float PreviewWidget::TextWidth() const {
 // returned Word carries the source byte range, the column it was painted at and
 // the visual row it landed on, so hit-testing never has to guess the wrap again.
 std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
-    const std::string& source, size_t base, float width, float fontSize, int weight) {
+    const std::string& source, size_t base, float width, float fontSize, int weight,
+    const FootnoteMap* footnotes) {
     std::vector<EditRow::Word> words;
     if (source.empty() || width <= 0.0f) return words;
     int visual = 0;
     float x = 0.0f;
-    for (const Segment& seg : ParseInline(source)) {
+    for (const Segment& seg : ParseInline(source, footnotes)) {
         const int runWeight = (seg.flags & 1) ? wui::WeightSemiBold : weight;
         const std::wstring& family = (seg.flags & 8) ? kMono : kUi;
         size_t i = 0;
@@ -1812,7 +1905,7 @@ std::vector<std::pair<size_t, float>> PreviewWidget::WordBoundaries(
         wchar_t ch = 0;
         if (!NextUtf8(text, i, ch)) break;
         const float advance = MeasureText(std::wstring(1, ch), row.fontSize, row.weight,
-                                          kUi);
+                                          row.mono ? kMono : kUi);
         offsets.push_back(before);
         advances.push_back(advance);
         total += advance;
@@ -1857,7 +1950,10 @@ size_t PreviewWidget::CaretFromPoint(const wui::Point& p) const {
         }
     }
     if (!hit) return state_->caret;
-    const size_t end = state_->buffer.LineEnd(hit->line);
+    // contentEnd is the exact selectable range painted for this row. Clamping to
+    // it keeps a same-line "$$x=1$$" from accepting a caret after the closing
+    // marker; for ordinary rows it is simply the line end.
+    const size_t end = std::min(state_->buffer.LineEnd(hit->line), hit->contentEnd);
     const size_t lineStart = state_->buffer.LineStart(hit->line);
     const size_t start = std::min(hit->contentStart, end);
     const float target = p.x - hit->textLeft;
@@ -1906,6 +2002,10 @@ size_t PreviewWidget::CaretFromPoint(const wui::Point& p) const {
         return under->begin + best;
     }
     // Rows without painted words (math, images) keep the plain single-line mapping.
+    // Use the same family the painter used for this row: the expanded source of a
+    // formula / Mermaid block is drawn in kMono, and measuring it with kUi made a
+    // click land a different number of characters away from every other click.
+    const std::wstring family = hit->mono ? kMono : kUi;
     const size_t lineLen = end > start ? end - start : 0;
     if (target <= 0.0f) return start > lineStart ? lineStart : start;
     const std::string line = state_->buffer.Slice(start, lineLen);
@@ -1916,7 +2016,7 @@ size_t PreviewWidget::CaretFromPoint(const wui::Point& p) const {
         wchar_t ch = 0;
         if (!NextUtf8(line, i, ch)) break;
         prefix.push_back(ch);
-        if (MeasureText(prefix, hit->fontSize, hit->weight, kUi) > target) {
+        if (MeasureText(prefix, hit->fontSize, hit->weight, family) > target) {
             return start + before;
         }
     }
@@ -1979,6 +2079,86 @@ void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float 
         e.kind = BlockKind::Table;
         const auto spans = TableCellSpans(state_->buffer.Line(line));
         if (!spans.empty()) e.contentStart += spans[0].contentBegin;
+        editRows_.push_back(e);
+    }
+}
+
+bool PreviewWidget::IsVerbatimEditing(const Block& block) const {
+    if (state_->activeVerbatim != block.lineBegin) return false;
+    return block.kind == BlockKind::Math ||
+           (block.kind == BlockKind::Code && block.language == "mermaid");
+}
+
+std::vector<std::pair<size_t, size_t>> PreviewWidget::VerbatimSpans(const Block& block) const {
+    std::vector<std::pair<size_t, size_t>> spans;
+    const size_t limit = state_->buffer.Size();
+    if (block.kind == BlockKind::Code) {
+        size_t first = block.lineBegin + 1;
+        size_t last = block.lineEnd;
+        if (last > first) {
+            const std::string fence = state_->buffer.Line(last - 1);
+            if (fence.find("```") == 0 || fence.find("~~~") == 0) --last;
+        }
+        for (size_t line = first; line < last && line < state_->buffer.LineCount(); ++line) {
+            const size_t a = state_->buffer.LineStart(line);
+            const size_t b = std::min(state_->buffer.LineEnd(line), limit);
+            if (b >= a) spans.emplace_back(a, b);
+        }
+        return spans;
+    }
+    if (block.kind != BlockKind::Math) return spans;
+    for (size_t line = block.lineBegin; line < block.lineEnd; ++line) {
+        if (line >= state_->buffer.LineCount()) break;
+        const size_t ls = state_->buffer.LineStart(line);
+        size_t le = std::min(state_->buffer.LineEnd(line), limit);
+        size_t a = ls;
+        if (line == block.lineBegin) a = std::max(a, std::min(block.contentStart, limit));
+        if (line + 1 == block.lineEnd) {
+            const std::string text = state_->buffer.Line(line);
+            // Skip the opening "$$" before looking for the closing one: a single
+            // line "$$x=1$$" carries both markers on the same source line.
+            const size_t from = line == block.lineBegin ? 2 : 0;
+            const size_t close = text.find("$$", from);
+            if (close != std::string::npos) le = std::min(le, ls + close);
+        }
+        if (le > a) spans.emplace_back(a, le);
+    }
+    return spans;
+}
+
+void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float height) {
+    const auto spans = VerbatimSpans(block);
+    if (spans.empty()) return;
+    const bool editing = IsVerbatimEditing(block);
+    const bool diagram = block.kind == BlockKind::Code && block.language == "mermaid";
+    // While editing, source lines are painted on a plain 18 DIP pitch in the
+    // upper half of the box. Otherwise the bands cover the rendered area so a
+    // click can still put the caret on the right source line.
+    float pitch = 0.0f;
+    float top = y;
+    float textLeft = TextLeft();
+    if (editing) {
+        pitch = 18.0f;
+        top = y + 8.0f;
+    } else if (diagram || block.kind == BlockKind::Math) {
+        pitch = std::max(4.0f, height / static_cast<float>(spans.size()));
+    } else {
+        pitch = 18.0f;
+        top = y + 16.0f;
+        textLeft += 4.0f;
+    }
+    for (size_t i = 0; i < spans.size(); ++i) {
+        EditRow e;
+        e.line = state_->buffer.LineOf(spans[i].first);
+        e.top = top + pitch * static_cast<float>(i);
+        e.height = pitch;
+        e.fontSize = (block.kind == BlockKind::Math && !editing) ? 16.0f : kMonoSize;
+        e.weight = wui::WeightNormal;
+        e.textLeft = textLeft;
+        e.contentStart = spans[i].first;
+        e.contentEnd = spans[i].second;
+        e.kind = block.kind;
+        e.mono = true;
         editRows_.push_back(e);
     }
 }
@@ -2061,7 +2241,8 @@ void PreviewWidget::SyncCaretView() {
     const float fontSize = row ? row->fontSize : kBodySize;
     const int weight = row ? row->weight : wui::WeightNormal;
     const float textLeft = row ? row->textLeft : TextLeft();
-    caretX_ = textLeft + MeasureText(prefix, fontSize, weight, kUi);
+    caretX_ = textLeft + MeasureText(prefix, fontSize, weight,
+                                     row && row->mono ? kMono : kUi);
     if (row && row->fontSize > kBodySize + 0.5f) {
         // Heading rows paint their glyphs centred inside a text box that is
         // shorter than the row (the row also carries 12 px of bottom padding),
@@ -2108,7 +2289,8 @@ void PreviewWidget::DrawSelectionRows(wui::PaintCtx& ctx,
         if (row.words.empty()) {
             // Blocks without painted words (math, images) keep one band for the line.
             const std::wstring span = Widen(state_->buffer.Slice(from, to - from));
-            const float width = MeasureText(span, row.fontSize, row.weight, kUi);
+            const float width = MeasureText(span, row.fontSize, row.weight,
+                                            row.mono ? kMono : kUi);
             if (width > 0.0f) {
                 const float band = std::min(rowBottom - rowTop, std::max(
                     UiLineHeight(row.fontSize), row.pitch));
@@ -2140,7 +2322,12 @@ void PreviewWidget::DrawSelectionRows(wui::PaintCtx& ctx,
 }
 
 float PreviewWidget::ContentHeight() const {
-    return state_->rows.Total() + kPreviewTopPad;
+    float footnotes = 0.0f;
+    for (const Block& blk : state_->doc.blocks) {
+        if (blk.kind == BlockKind::Footnote) footnotes += 30.0f;
+    }
+    if (footnotes > 0.0f) footnotes += 40.0f; // heading + rule
+    return state_->rows.Total() + kPreviewTopPad + footnotes;
 }
 
 void PreviewWidget::ApplyScroll(float value) {
@@ -2241,6 +2428,7 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
         if (state_->mode == Mode::Preview || state_->mode == Mode::Split) {
             state_->caret = TableCellCaret(cell, p);
             state_->selAnchor = static_cast<size_t>(-1);
+            state_->activeVerbatim = static_cast<size_t>(-1);
             SyncCaretView();
             selecting_ = true;
         }
@@ -2251,6 +2439,15 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
         p.x >= TextLeft() && p.x <= TextLeft() + TextWidth()) {
         state_->caret = CaretFromPoint(p);
         state_->selAnchor = static_cast<size_t>(-1);
+        // A click on a formula or diagram opens its source editor; clicking any
+        // other block collapses it back to the rendered result.
+        const size_t line = state_->buffer.LineOf(
+            std::min(state_->caret, state_->buffer.Size()));
+        const Block* clicked = state_->doc.BlockForLine(line);
+        const bool verbatim = clicked &&
+            (clicked->kind == BlockKind::Math ||
+             (clicked->kind == BlockKind::Code && clicked->language == "mermaid"));
+        state_->activeVerbatim = verbatim ? clicked->lineBegin : static_cast<size_t>(-1);
         SyncCaretView();
         selecting_ = true;
         Invalidate(wui::AffectsRender);
@@ -2308,7 +2505,9 @@ bool PreviewWidget::OnPointerWheel(float deltaLines) {
 }
 
 bool PreviewWidget::OnKeyDown(int vk, int modifiers) {
-    if (state_->mode != Mode::Preview) {
+    // Source mode has no editable preview; Home/End there only page the scroll.
+    // In split mode the preview is editable too, but only while it has focus.
+    if (state_->mode == Mode::Source) {
         if (vk == wui::KeyHome) { ApplyScroll(0.0f); return true; }
         if (vk == wui::KeyEnd) {
             ApplyScroll(std::numeric_limits<float>::max());
@@ -2390,7 +2589,7 @@ bool PreviewWidget::OnKeyDown(int vk, int modifiers) {
 }
 
 bool PreviewWidget::OnChar(wchar_t ch) {
-    if (state_->mode != Mode::Preview || !Focused()) return false;
+    if (state_->mode == Mode::Source || !Focused()) return false;
     if (ch < 0x20 || !composition_.empty()) return false;
     const std::string utf8 = wui::WideToUtf8(std::wstring(1, ch));
     state_->EditAt(state_->caret, 0, utf8);
@@ -2413,7 +2612,7 @@ void PreviewWidget::SetComposition(const std::wstring& text) {
 
 void PreviewWidget::CommitComposition(const std::wstring& text) {
     composition_.clear();
-    if (state_->mode != Mode::Preview || text.empty()) return;
+    if (state_->mode == Mode::Source || text.empty()) return;
     const std::string utf8 = wui::WideToUtf8(text);
     state_->EditAt(state_->caret, 0, utf8);
     state_->selAnchor = static_cast<size_t>(-1);
@@ -2427,7 +2626,8 @@ void PreviewWidget::CancelComposition() {
 }
 
 float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
-                                const Block& block, float y, float width) {
+                                const Block& block, float y, float width,
+                                const FootnoteMap* footnotes) {
     (void)palette;
     const Theme theme = state_->theme;
     const float left = TextLeft();
@@ -2495,8 +2695,32 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                     const MermaidStyle style = ThemeIsDark(state_->theme)
                                                    ? DiagramDesignDarkStyle()
                                                    : DiagramDesignLightStyle();
-                    const wui::Rect box{left - 8.0f, y, avail + 16.0f, graph.height + 20.0f};
-                    return PaintMermaid(ctx, graph, box, style) + 8.0f;
+                    const bool editing = IsVerbatimEditing(block);
+                    float srcH = 0.0f;
+                    if (editing) {
+                        const auto spans = VerbatimSpans(block);
+                        srcH = 8.0f + 18.0f * static_cast<float>(spans.size()) + 8.0f;
+                        ctx.FillRoundRect(
+                            wui::Rect{left - 8.0f, y, avail + 16.0f,
+                                      srcH + graph.height + 28.0f}, 6.0f,
+                            CodeBlockBackground(theme));
+                        float ly = y + 8.0f;
+                        for (const auto& span : spans) {
+                            ctx.DrawText(Widen(state_->buffer.Slice(
+                                             span.first, span.second - span.first)),
+                                wui::Rect{left, ly, avail, 18.0f},
+                                Token(wui::Token::TextPrimary), kMonoSize,
+                                wui::WeightNormal, wui::TextAlign::Left, kMono);
+                            ly += 18.0f;
+                        }
+                        ctx.DrawLine(wui::Point{left, ly + 2.0f},
+                                     wui::Point{left + avail, ly + 2.0f},
+                                     Token(wui::Token::CardBorder), 1.0f);
+                    }
+                    const wui::Rect box{left - 8.0f, y + srcH, avail + 16.0f,
+                                        graph.height + 20.0f};
+                    PaintMermaid(ctx, graph, box, style);
+                    return srcH + graph.height + 28.0f;
                 }
             }
             const float h = 18.0f * static_cast<float>(std::max<size_t>(1, lines)) + 30.0f;
@@ -2544,6 +2768,29 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             }
             const size_t lines = std::max<size_t>(1, block.lineEnd - block.lineBegin);
             const float h = 54.0f + 22.0f * static_cast<float>(lines - 1);
+            if (IsVerbatimEditing(block)) {
+                const auto spans = VerbatimSpans(block);
+                const float srcH = 8.0f + 18.0f * static_cast<float>(spans.size()) + 8.0f;
+                ctx.FillRoundRect(wui::Rect{left - 8.0f, y, avail + 16.0f,
+                                            srcH + h + 8.0f}, 6.0f,
+                                  CodeBlockBackground(theme));
+                float ly = y + 8.0f;
+                for (const auto& span : spans) {
+                    ctx.DrawText(Widen(state_->buffer.Slice(
+                                     span.first, span.second - span.first)),
+                        wui::Rect{left, ly, avail, 18.0f},
+                        Token(wui::Token::TextPrimary), kMonoSize,
+                        wui::WeightNormal, wui::TextAlign::Left, kMono);
+                    ly += 18.0f;
+                }
+                ctx.DrawLine(wui::Point{left, ly + 2.0f},
+                             wui::Point{left + avail, ly + 2.0f},
+                             Token(wui::Token::CardBorder), 1.0f);
+                PaintMath(ctx, expr,
+                          wui::Rect{left, y + srcH + 8.0f, avail, h - 8.0f},
+                          Token(wui::Token::TextPrimary), 16.0f, true);
+                return srcH + h + 8.0f;
+            }
             PaintMath(ctx, expr, wui::Rect{left, y, avail, h - 8.0f},
                       Token(wui::Token::TextPrimary), 16.0f, true);
             return h;
@@ -2705,7 +2952,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             ctx.FillRect(wui::Rect{q.x, q.y, 3, q.h}, Token(wui::Token::Accent));
             float yy = y;
             const float used = LayoutSegments(ctx, source,
-                wui::Rect{q.x + 12, y, q.w - 12, 4000}, yy, 22.0f, kBodySize, theme);
+                wui::Rect{q.x + 12, y, q.w - 12, 4000}, yy, 22.0f, kBodySize, theme,
+                nullptr, footnotes);
             return std::max<float>(used, 26.0f) + 8.0f;
         }
         case BlockKind::Bullet:
@@ -2753,7 +3001,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             }
             float yy = y;
             LayoutSegments(ctx, source, wui::Rect{xx, y, left + avail - xx, 4000}, yy,
-                           22.0f, kBodySize, theme);
+                           22.0f, kBodySize, theme, nullptr, footnotes);
             return std::max<float>(yy - y, 22.0f) + 6.0f;
         }
     }
@@ -2765,6 +3013,12 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     hots_.clear();
     editRows_.clear();
     table_ = {};
+
+    // Numeric labels keep their number; the definitions are collected below the
+    // document, sorted by that number, so [^2] always follows [^1].
+    FootnoteMap footnotes;
+    std::vector<FootnoteEntry> footnoteEntries;
+    BuildFootnotes(state_->buffer, state_->doc, footnotes, footnoteEntries);
 
     auto editRowFor = [&](size_t row, const Block* block, float y, float height) {
         EditRow e;
@@ -2819,16 +3073,26 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             continue;
         }
         paintedThrough = std::max(paintedThrough, block->lineEnd);
+        if (block->kind == BlockKind::Footnote) {
+            // Definitions live in the collected list at the end of the document,
+            // not at their source line.
+            continue;
+        }
         // Leave a few pixels above the row so large glyph ascenders are not
         // shaved by the axis-aligned clip at the top of the viewport.
         const float clipY = std::max(y - 8.0f, b.y);
         ctx.PushClip(wui::Rect{b.x, clipY, b.w - kScrollbarW,
                                std::max(0.0f, b.Bottom() - clipY)});
-        const float measured = PaintBlock(ctx, palette, *block, y, b.w - kScrollbarW);
+        const float measured = PaintBlock(ctx, palette, *block, y, b.w - kScrollbarW,
+                                          &footnotes);
         ctx.PopClip();
         const float rowHeight = measured > 0.0f ? measured : h;
         if (block->kind == BlockKind::Table) {
             AddTableEditRows(*block, y, rowHeight);
+        } else if (block->kind == BlockKind::Code || block->kind == BlockKind::Math) {
+            // Code (incl. Mermaid) and formulas paint many source lines as one
+            // block; map each line separately so it can be clicked and edited.
+            AddVerbatimEditRows(*block, y, rowHeight);
         } else {
             EditRow e = editRowFor(row, block, y, rowHeight);
             // Record the painted word boxes, so hit-testing and the selection
@@ -2848,7 +3112,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                     std::max(120.0f, (b.w - kScrollbarW) - pad * 2.0f);
                 const std::string line = state_->buffer.Slice(start, end - start);
                 e.words = LayoutWords(line, start, TextLeft() + avail - e.textLeft,
-                                      e.fontSize, e.weight);
+                                      e.fontSize, e.weight, &footnotes);
                 e.pitch = 22.0f; // the text layout's fixed row pitch
             }
             editRows_.push_back(std::move(e));
@@ -2857,10 +3121,61 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             state_->rows.Update(row, measured);
         }
     }
+
+    // Collected footnote list: below the last document row, ordered by the
+    // number each reference prints. Definitions are not drawn at their source.
+    if (!footnoteEntries.empty()) {
+        const float listTop = b.y + kPreviewTopPad + state_->rows.Total()
+                              - state_->previewScroll;
+        const float listH = 40.0f + 30.0f * static_cast<float>(footnoteEntries.size());
+        if (listTop < b.Bottom() && listTop + listH > b.y) {
+            const float clipY = std::max(listTop - 8.0f, b.y);
+            ctx.PushClip(wui::Rect{b.x, clipY, b.w - kScrollbarW,
+                                   std::max(0.0f, b.Bottom() - clipY)});
+            ctx.DrawLine(wui::Point{TextLeft(), listTop + 11},
+                         wui::Point{TextLeft() + TextWidth(), listTop + 11},
+                         Token(wui::Token::CardBorder), 1.0f);
+            ctx.DrawText(L"脚注", wui::Rect{TextLeft(), listTop + 16, TextWidth(), 20},
+                         Token(wui::Token::TextSecondary), 11.0f, wui::WeightSemiBold,
+                         wui::TextAlign::Left, kUi);
+            const Theme theme = state_->theme;
+            for (size_t i = 0; i < footnoteEntries.size(); ++i) {
+                const FootnoteEntry& entry = footnoteEntries[i];
+                const Block& blk = *entry.block;
+                const size_t from = std::min(blk.contentStart, state_->buffer.Size());
+                const size_t to = std::min(blk.end, state_->buffer.Size());
+                const std::string src = to > from ? state_->buffer.Slice(from, to - from)
+                                                  : std::string{};
+                const float rowTop = listTop + 40.0f + 30.0f * static_cast<float>(i);
+                const std::wstring mark = L"[" + std::to_wstring(entry.number) + L"] ";
+                const float markW = MeasureText(mark, 11.0f, wui::WeightSemiBold, kUi) + 4.0f;
+                ctx.DrawText(mark, wui::Rect{TextLeft(), rowTop + 3, markW, 20},
+                             Token(wui::Token::Accent), 11.0f, wui::WeightSemiBold,
+                             wui::TextAlign::Left, kUi);
+                float yy = rowTop;
+                LayoutSegments(ctx, src,
+                    wui::Rect{TextLeft() + markW, rowTop, TextWidth() - markW, 4000},
+                    yy, 22.0f, kBodySize - 1.0f, theme, nullptr, &footnotes);
+                EditRow e;
+                e.line = blk.lineBegin;
+                e.top = rowTop;
+                e.height = 30.0f;
+                e.fontSize = kBodySize - 1.0f;
+                e.weight = wui::WeightNormal;
+                e.textLeft = TextLeft();
+                e.contentStart = blk.contentStart;
+                e.contentEnd = blk.end;
+                e.kind = BlockKind::Footnote;
+                editRows_.push_back(std::move(e));
+            }
+            ctx.PopClip();
+        }
+    }
+
     if (state_->mode == Mode::Preview || state_->mode == Mode::Split) {
         DrawSelectionRows(ctx, palette);
     }
-    if (state_->mode == Mode::Preview && Focused()) {
+    if ((state_->mode == Mode::Preview || state_->mode == Mode::Split) && Focused()) {
         SyncCaretView();
         float cx = caretX_;
         if (!composition_.empty()) {
