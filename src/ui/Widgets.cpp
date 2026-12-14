@@ -46,6 +46,11 @@ constexpr float kModeButtonGap = 8.0f;
 constexpr float kHeaderChromeW = kWindowButtonsSpan + kModeButtonW +
                                  kModeButtonGap * 2.0f;
 constexpr float kScrollbarW = 10.0f;
+// Soft-wrapping a huge document up front measures every glyph and blocks the
+// first paint for seconds. Past this size the source view maps one visual row
+// per source line; the visible rows are still measured lazily while painting.
+constexpr size_t kLargeDocWrapBytes = 16u * 1024u * 1024u;
+constexpr size_t kLargeDocWrapLines = 200'000;
 constexpr float kA4ContentW = 820.0f; // ~210 mm at 96 DPI; no paper chrome, just the column width
 constexpr float kToolH = 0.0f; // toolbar commands now live in the menus
 constexpr float kStatusH = 42.0f;
@@ -1021,6 +1026,23 @@ void SourceEditorWidget::EnsureWrapLayout() const {
 
     wrapRows_.clear();
     wrapRows_.reserve(lineCount);
+    if (bufferSize > kLargeDocWrapBytes || lineCount > kLargeDocWrapLines) {
+        // One LineStart per line is enough: the previous line ends just before
+        // the next one starts. This avoids both the per-glyph measurement and a
+        // second binary search per line through the chunk index.
+        size_t base = state_->buffer.LineStart(0);
+        for (size_t line = 0; line < lineCount; ++line) {
+            const size_t next = line + 1 < lineCount
+                ? state_->buffer.LineStart(line + 1) : bufferSize;
+            wrapRows_.push_back({line, base, next > base ? next - 1 : base});
+            base = next;
+        }
+        wrapWidth_ = width;
+        wrapRevision_ = revision;
+        wrapBufferSize_ = bufferSize;
+        wrapLineCount_ = lineCount;
+        return;
+    }
     const float limit = std::max(1.0f, width);
     struct Cell {
         size_t byte = 0;
@@ -3063,26 +3085,42 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
     const size_t chars = state_->buffer.CharCount();
     const wchar_t* mode = state_->mode == Mode::Source ? L"源码" :
                           (state_->mode == Mode::Split ? L"分栏" : L"预览");
-    std::wstring right = std::wstring(mode) + L"    行 " + std::to_wstring(line) +
-        L", 列 " + std::to_wstring(col) + L"    " + std::to_wstring(chars) + L" 字符    " +
-        std::to_wstring(state_->parsedBlocks) + L" 块    首屏 " +
-        std::to_wstring(static_cast<int>(state_->firstFrameMs)) + L" ms    解析 " +
-        std::to_wstring(static_cast<int>(state_->parseMs)) + L" ms    帧 " +
-        std::to_wstring(static_cast<int>(state_->frameMs)) + L" ms";
     const float statusX = state_->menuExpanded ? kMenuStart + kMenuStep * 4.0f - 4.0f
                                               : kMenuStart;
     const float statusW = b.w - statusX - 12.0f;
-    // The status strip is a single line: when the window is narrow the tail is
-    // ellipsised instead of wrapping onto a second row.
-    if (MeasureText(right, 11.5f, wui::WeightNormal, kUi) > statusW) {
-        while (!right.empty() &&
-               MeasureText(right + L"…", 11.5f, wui::WeightNormal, kUi) > statusW) {
-            right.pop_back();
+    const auto now = std::chrono::steady_clock::now();
+    const bool metricsChanged = statusWidth_ != statusW || statusLine_ != line ||
+        statusCol_ != col || statusChars_ != chars || statusMode_ != state_->mode ||
+        statusMenu_ != state_->menuExpanded;
+    if (metricsChanged || statusText_.empty() ||
+        now - statusTextAt_ >= std::chrono::milliseconds(100)) {
+        std::wstring right = std::wstring(mode) + L"    行 " + std::to_wstring(line) +
+            L", 列 " + std::to_wstring(col) + L"    " + std::to_wstring(chars) + L" 字符    " +
+            std::to_wstring(state_->parsedBlocks) + L" 块    首屏 " +
+            std::to_wstring(static_cast<int>(state_->firstFrameMs)) + L" ms    解析 " +
+            std::to_wstring(static_cast<int>(state_->parseMs)) + L" ms    帧 " +
+            std::to_wstring(static_cast<int>(state_->frameMs)) + L" ms";
+        // The status strip is a single line: when the window is narrow the tail
+        // is ellipsised instead of wrapping onto a second row.
+        if (MeasureText(right, 11.5f, wui::WeightNormal, kUi) > statusW) {
+            while (!right.empty() &&
+                   MeasureText(right + L"…", 11.5f, wui::WeightNormal, kUi) > statusW) {
+                right.pop_back();
+            }
+            right += L"…";
         }
-        right += L"…";
+        statusText_ = std::move(right);
+        statusTextWidth_ = MeasureText(statusText_, 11.5f, wui::WeightNormal, kUi);
+        statusWidth_ = statusW;
+        statusLine_ = line;
+        statusCol_ = col;
+        statusChars_ = chars;
+        statusMode_ = state_->mode;
+        statusMenu_ = state_->menuExpanded;
+        statusTextAt_ = now;
     }
     // Mode chip: a small tinted pill behind the leading 源码/分栏/预览 word.
-    const float textW = MeasureText(right, 11.5f, wui::WeightNormal, kUi);
+    const float textW = statusTextWidth_;
     const float textStart = b.x + statusX + statusW - textW;
     const float modeW = MeasureText(mode, 11.5f, wui::WeightNormal, kUi);
     if (statusW > modeW + 16.0f) {
@@ -3090,7 +3128,7 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
                                     modeW + 8.0f, 18.0f}, 4.0f,
                           Token(wui::Token::ControlFillHover));
     }
-    ctx.DrawText(right, wui::Rect{b.x + statusX, b.y, statusW, b.h},
+    ctx.DrawText(statusText_, wui::Rect{b.x + statusX, b.y, statusW, b.h},
                  Token(wui::Token::TextSecondary), 11.5f, wui::WeightNormal,
                  wui::TextAlign::Right, kUi);
 }

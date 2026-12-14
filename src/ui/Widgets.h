@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <deque>
 #include <functional>
@@ -318,6 +319,19 @@ private:
     float toggleAnim_ = 1.0f; // 0 -> 1 progress; 1 means settled
     float logoAnim_ = 1.0f;
     float logoDir_ = 1.0f;    // +1 folds clockwise, -1 unfolds anticlockwise
+
+    // The block counter changes every frame while a large file streams in.
+    // Rebuilding and re-measuring the right-hand string that often is wasted
+    // work; cache it for 100 ms but refresh at once on user-visible changes.
+    mutable std::wstring statusText_;
+    mutable float statusTextWidth_ = 0.0f;
+    mutable float statusWidth_ = -1.0f;
+    mutable size_t statusLine_ = 0;
+    mutable size_t statusCol_ = 0;
+    mutable size_t statusChars_ = 0;
+    mutable Mode statusMode_ = Mode::Split;
+    mutable bool statusMenu_ = false;
+    mutable std::chrono::steady_clock::time_point statusTextAt_{};
 };
 
 class FindBarWidget final : public wui::Widget {

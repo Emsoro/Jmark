@@ -32,13 +32,17 @@ size_t NewlinesBefore(const std::vector<uint32_t>& nl, size_t limit) {
         std::lower_bound(nl.begin(), nl.end(), static_cast<uint32_t>(limit)) - nl.begin());
 }
 
-void SplitInto(const std::string& text, size_t begin, size_t end, std::vector<Chunk>& out) {
+size_t SplitInto(const std::string& text, size_t begin, size_t end, std::vector<Chunk>& out) {
     Chunk c;
     c.bytes.assign(text, begin, end - begin);
+    size_t chars = 0;
     for (size_t i = 0; i < c.bytes.size(); ++i) {
+        const unsigned char b = static_cast<unsigned char>(c.bytes[i]);
+        if ((b & 0xC0) != 0x80) ++chars;
         if (c.bytes[i] == '\n') c.nl.push_back(static_cast<uint32_t>(i));
     }
     out.push_back(std::move(c));
+    return chars;
 }
 
 } // namespace
@@ -63,12 +67,13 @@ bool BufferSnapshot::WriteTo(std::ostream& out) const {
 
 void TextBuffer::Assign(std::string text) {
     chunks_.clear();
-    charCount_ = CountChars(text);
     size_ = text.size();
     std::vector<Chunk> built;
+    size_t chars = 0;
     for (size_t p = 0; p < text.size(); p += kChunkBytes) {
-        SplitInto(text, p, std::min(p + kChunkBytes, text.size()), built);
+        chars += SplitInto(text, p, std::min(p + kChunkBytes, text.size()), built);
     }
+    charCount_ = chars;
     chunks_.reserve(built.size());
     for (auto& c : built) chunks_.push_back(std::make_shared<Chunk>(std::move(c)));
     Reindex();

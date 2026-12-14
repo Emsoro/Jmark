@@ -29,7 +29,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.2.2.0";
+constexpr wchar_t kAppVersion[] = L"2.2.4.0";
 
 constexpr wchar_t kMarkdownSyntaxHelp[] =
     L"标题        # 一级    ## 二级    ### 三级（最多六级）\n"
@@ -150,6 +150,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     std::shared_ptr<SidebarWidget> sidebar;
     std::function<void(size_t)> switchTab;
     std::function<void()> newTab;
+    std::function<void(const std::wstring&, Mode)> openPathInTabWithMode;
     std::function<void(const std::wstring&)> openPathInTab;
     std::function<void(const std::wstring&)> createNewDoc;
     std::function<void()> saveWorkspaceSettings;
@@ -185,28 +186,30 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (!temp.OpenFile(path)) return DocSnapshot{};
         return temp.Capture();
     };
-    if (!settings.tabPaths.empty()) {
+    if (!startup.empty()) {
+        // A path passed on the command line (or dragged onto the exe) must win
+        // over the restored session. It is already loaded into `state`, so
+        // keep that snapshot and never reopen the same file a second time.
+        tabs.push_back(state->Capture());
+        activeTab = 0;
         for (const auto& path : settings.tabPaths) {
+            if (path == state->filePath) continue;
             DocSnapshot snapshot = snapshotFromFile(path);
             if (!snapshot.filePath.empty()) tabs.push_back(std::move(snapshot));
         }
-    }
-    if (tabs.empty()) tabs.push_back(state->Capture());
-    activeTab = std::min(settings.activeTab, tabs.size() - 1);
-    if (!startup.empty()) {
-        // A path passed on the command line (or dragged onto the exe) must win
-        // over the restored session, otherwise the file silently never opens.
-        const auto same = std::find_if(tabs.begin(), tabs.end(), [&](const DocSnapshot& tab) {
-            return tab.filePath == state->filePath;
-        });
-        if (same != tabs.end()) {
-            activeTab = static_cast<size_t>(same - tabs.begin());
-        } else {
-            tabs.push_back(state->Capture());
-            activeTab = tabs.size() - 1;
+        // No Restore(): that would read the startup file back in byte-for-byte
+        // and rebuild its line index all over again.
+    } else {
+        if (!settings.tabPaths.empty()) {
+            for (const auto& path : settings.tabPaths) {
+                DocSnapshot snapshot = snapshotFromFile(path);
+                if (!snapshot.filePath.empty()) tabs.push_back(std::move(snapshot));
+            }
         }
+        if (tabs.empty()) tabs.push_back(state->Capture());
+        activeTab = std::min(settings.activeTab, tabs.size() - 1);
+        if (!settings.tabPaths.empty()) state->Restore(tabs[activeTab]);
     }
-    if (!settings.tabPaths.empty() || !startup.empty()) state->Restore(tabs[activeTab]);
     // The view mode and split position are session-wide, but a tab snapshot
     // carries its own defaults; re-apply the saved ones so the app reopens in
     // the mode the user left it in.
@@ -287,7 +290,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                     state->showWelcome = false;
                     state->dirty = false;
                     ClearDraft();
-                    state->OnCommand(Command::ModeSplit);
+                    state->OnCommand(Command::ModePreview);
                 }
                 break;
             case Command::Open: openFile(); break;
@@ -444,7 +447,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (tabs.empty()) {
             DocSnapshot fresh;
             fresh.fileName = L"未命名.md";
-            fresh.mode = Mode::Split;
+            fresh.mode = Mode::Preview;
             tabs.push_back(fresh);
         }
         activeTab = std::min(index, tabs.size() - 1);
@@ -483,7 +486,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         finishTabChange();
     };
 
-    openPathInTab = [&](const std::wstring& path) {
+    openPathInTabWithMode = [&](const std::wstring& path, Mode defaultMode) {
         if (path.empty()) return;
         for (size_t i = 0; i < tabs.size(); ++i) {
             if (tabs[i].filePath == path) { switchTab(i); return; }
@@ -491,6 +494,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         AppState temp;
         if (!temp.OpenFile(path)) return;
         DocSnapshot snapshot = temp.Capture();
+        snapshot.mode = defaultMode;
         if (tabs.size() == 1 && tabs[0].filePath.empty() &&
             (!tabs[0].text || tabs[0].text->size == 0) && !tabs[0].dirty) {
             tabs[0] = snapshot;
@@ -504,11 +508,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         state->ParseBudget(2000, 4.0);
         PushRecent(recent, state->filePath, state->fileName);
         SaveRecent(recent);
-        state->mode = Mode::Split;
         setSidebarRootFromState();
         syncTabs();
         if (saveWorkspaceSettings) saveWorkspaceSettings();
         if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+    openPathInTab = [&](const std::wstring& path) {
+        openPathInTabWithMode(path, Mode::Split);
     };
 
     auto openDemo = [&]() {
@@ -674,7 +680,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         out.close();
         // The tree caches its listing; refresh so the new file shows up at once.
         sidebar->Refresh();
-        openPathInTab(path.wstring());
+        openPathInTabWithMode(path.wstring(), Mode::Preview);
     };
     sidebar->SetRoot(std::filesystem::current_path().wstring());
     setSidebarRootFromState();
@@ -753,7 +759,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                         if (kept.empty()) {
                             DocSnapshot fresh;
                             fresh.fileName = L"未命名.md";
-                            fresh.mode = Mode::Split;
+                            fresh.mode = Mode::Preview;
                             kept.push_back(fresh);
                         }
                         tabs = std::move(kept);
@@ -950,7 +956,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             return static_cast<wchar_t>(std::towlower(c));
         });
         if (ext != L".md" && ext != L".markdown" && ext != L".txt") return;
-        if (openPathInTab) openPathInTab(path);
+        if (openPathInTabWithMode) openPathInTabWithMode(path, Mode::Preview);
     };
     options.accelerators = {
         {L"Ctrl+N", command([run]() { run(Command::New); })},
