@@ -30,6 +30,7 @@
 #include "Highlight.h"
 #include "Layout.h"
 #include "MathRender.h"
+#include "Mermaid.h"
 #include "Model.h"
 #include "Parser.h"
 #include "SoftwareRender.h"
@@ -448,6 +449,41 @@ TEST("table: markdown round trip and edits") {
     SetColumnAlignment(table, 1, 1);
     CHECK_EQ(table.align.size(), 2u);
     if (table.align.size() == 2u) CHECK_EQ(table.align[1], 1);
+}
+
+TEST("table: cell range copy, paste and clear use TSV") {
+    TableData table = ParseTable(
+        "| 甲 | 乙 | 丙 |\n"
+        "| --- | --- | --- |\n"
+        "| 1 | 2 | 3 |\n"
+        "| 4 | 5 | 6 |\n");
+    // Copying one body row yields tab-separated cells in visual order.
+    CHECK_EQ(TableRangeToTsv(table, {1, 0, 1, 2}), std::wstring(L"1\t2\t3"));
+    // Header participates as visual row 0; reversed corners normalize.
+    CHECK_EQ(TableRangeToTsv(table, {0, 1, 0, 0}), std::wstring(L"甲\t乙"));
+
+    // Paste the copied row into the second body row's first cell.
+    const TableCellRange pasted = PasteTableTsv(table, 2, 0, L"1\t2\t3");
+    CHECK_EQ(pasted.row0, 2u);
+    CHECK_EQ(pasted.row1, 2u);
+    CHECK_EQ(pasted.col1, 2u);
+    CHECK_EQ(table.rows[1][0], std::wstring(L"1"));
+    CHECK_EQ(table.rows[1][2], std::wstring(L"3"));
+
+    // A larger grid grows the table: new columns and body rows are appended.
+    const TableCellRange grown = PasteTableTsv(table, 2, 2, L"a\tb\nc\td\n");
+    CHECK_EQ(grown.col1, 3u);
+    CHECK_EQ(grown.row1, 3u);
+    CHECK_EQ(table.header.size(), 4u);
+    CHECK_EQ(table.rows.size(), 3u);
+    CHECK_EQ(table.rows[1][3], std::wstring(L"b"));
+    CHECK_EQ(table.rows[2][2], std::wstring(L"c"));
+    CHECK_EQ(table.rows[2][3], std::wstring(L"d"));
+
+    ClearTableRange(table, {1, 0, 1, 1});
+    CHECK(table.rows[0][0].empty());
+    CHECK(table.rows[0][1].empty());
+    CHECK_EQ(table.rows[0][2], std::wstring(L"3"));
 }
 
 TEST("highlight: keywords, numbers and multi-line block comments") {
@@ -1292,6 +1328,386 @@ TEST("preview: clicking a mermaid diagram shows its source above the chart") {
     CHECK(!Contains(collapsed.Text(), "graph TD"));
 }
 
+TEST("mermaid: sequence diagram parses participants, messages and paints them") {
+    const std::string src =
+        "sequenceDiagram\n"
+        "    participant 我 as 写作者\n"
+        "    participant 文档 as Markdown\n"
+        "    我->>文档: 记下想法\n"
+        "    文档-->>我: 呈现结构\n"
+        "    我->>文档: 补上图表与说明\n"
+        "    文档-->>我: 准备分享\n";
+    MermaidGraph graph = ParseMermaid(src);
+    CHECK(graph.valid);
+    CHECK(graph.kind == MermaidKind::Sequence);
+    CHECK_EQ(graph.actors.size(), (size_t)2);
+    CHECK(graph.actors[0].id == L"我");
+    CHECK(graph.actors[0].label == L"写作者");
+    CHECK(graph.actors[1].label == L"Markdown");
+    CHECK_EQ(graph.messages.size(), (size_t)4);
+    CHECK_EQ(graph.messages[0].from, (size_t)0);
+    CHECK_EQ(graph.messages[0].to, (size_t)1);
+    CHECK(!graph.messages[0].dashed);
+    CHECK(graph.messages[0].arrow);
+    CHECK(graph.messages[0].label == L"记下想法");
+    CHECK_EQ(graph.messages[1].from, (size_t)1);
+    CHECK_EQ(graph.messages[1].to, (size_t)0);
+    CHECK(graph.messages[1].dashed);
+    CHECK(graph.messages[1].label == L"呈现结构");
+
+    LayoutMermaid(graph, 600.0f, nullptr);
+    CHECK(graph.width > 0.0f);
+    CHECK(graph.height > 0.0f);
+    CHECK(graph.actors[1].x > graph.actors[0].x);
+    CHECK(graph.messages[3].y > graph.messages[0].y);
+
+    wui::RecordingPaintContext recorder;
+    const float painted = PaintMermaid(
+        recorder, graph, wui::Rect{0.0f, 0.0f, graph.width, graph.height},
+        DiagramDesignLightStyle());
+    CHECK(painted > 0.0f);
+    const std::string& ops = recorder.Text();
+    CHECK(Contains(ops, "text \"写作者\""));
+    CHECK(Contains(ops, "text \"Markdown\""));
+    CHECK(Contains(ops, "text \"记下想法\""));
+    CHECK(Contains(ops, "text \"呈现结构\""));
+    CHECK(Contains(ops, "text \"补上图表与说明\""));
+    CHECK(Contains(ops, "text \"准备分享\""));
+    // Source keywords never leak into the painted labels.
+    CHECK(!Contains(ops, "participant"));
+    CHECK(!Contains(ops, "->>"));
+    // Lifelines, messages and arrowheads all draw lines.
+    CHECK(Contains(ops, "line ("));
+    CHECK(Contains(ops, "fillrr "));
+}
+
+TEST("mermaid: mindmap parses the indentation tree and paints every node") {
+    const std::string src =
+        "mindmap\n"
+        "  root((一份好文档))\n"
+        "    读起来舒服\n"
+        "      清楚的标题\n"
+        "      合适的留白\n"
+        "    写起来顺手\n"
+        "      直接编辑\n"
+        "      随时看源码\n"
+        "    分享时完整\n"
+        "      图文相伴\n"
+        "      多种导出\n";
+    MermaidGraph graph = ParseMermaid(src);
+    CHECK(graph.valid);
+    CHECK(graph.kind == MermaidKind::Mindmap);
+    CHECK_EQ(graph.mindNodes.size(), (size_t)10);
+    const auto& nodes = graph.mindNodes;
+    CHECK(nodes[0].label == L"一份好文档");
+    CHECK_EQ(nodes[0].parent, static_cast<size_t>(-1));
+    CHECK(nodes[0].depth == 0);
+    CHECK(nodes[0].circle);
+    CHECK(nodes[1].label == L"读起来舒服");
+    CHECK_EQ(nodes[1].parent, (size_t)0);
+    CHECK(nodes[1].depth == 1);
+    CHECK(nodes[2].label == L"清楚的标题");
+    CHECK_EQ(nodes[2].parent, (size_t)1);
+    CHECK(nodes[2].depth == 2);
+    CHECK(nodes[3].label == L"合适的留白");
+    CHECK_EQ(nodes[3].parent, (size_t)1);
+    CHECK(nodes[4].label == L"写起来顺手");
+    CHECK_EQ(nodes[4].parent, (size_t)0);
+    CHECK(nodes[4].depth == 1);
+    CHECK(nodes[9].label == L"多种导出");
+    CHECK_EQ(nodes[9].parent, (size_t)7);
+    CHECK(nodes[9].depth == 2);
+    CHECK(nodes[8].label == L"图文相伴");
+    CHECK_EQ(nodes[8].parent, (size_t)7);
+
+    LayoutMermaid(graph, 600.0f, nullptr);
+    CHECK(graph.width > 0.0f);
+    CHECK(graph.height > 0.0f);
+    // Depth grows left-to-right, siblings stack top-to-bottom and a parent is
+    // vertically centred over its children.
+    CHECK(nodes[0].x < nodes[1].x);
+    CHECK(nodes[1].x < nodes[2].x);
+    CHECK(nodes[2].y < nodes[3].y);
+    CHECK(nodes[2].y < nodes[1].y);
+    CHECK(nodes[1].y < nodes[3].y);
+    CHECK(nodes[3].y < nodes[4].y);
+    CHECK(nodes[4].y < nodes[7].y);
+
+    wui::RecordingPaintContext recorder;
+    const float painted = PaintMermaid(
+        recorder, graph, wui::Rect{0.0f, 0.0f, graph.width, graph.height},
+        DiagramDesignLightStyle());
+    CHECK(painted > 0.0f);
+    const std::string& ops = recorder.Text();
+    CHECK(Contains(ops, "text \"一份好文档\""));
+    CHECK(Contains(ops, "text \"读起来舒服\""));
+    CHECK(Contains(ops, "text \"清楚的标题\""));
+    CHECK(Contains(ops, "text \"写起来顺手\""));
+    CHECK(Contains(ops, "text \"直接编辑\""));
+    CHECK(Contains(ops, "text \"多种导出\""));
+    // Shape syntax is stripped from the labels, and the root keyword too.
+    CHECK(!Contains(ops, "root"));
+    CHECK(!Contains(ops, "(("));
+    // Connectors between parent and child are cubic curves drawn as lines.
+    CHECK(Contains(ops, "line ("));
+}
+
+TEST("mermaid: gantt parses sections, dates and after dependencies") {
+    const std::string src =
+        "gantt\n"
+        "    title 从想法到作品\n"
+        "    dateFormat YYYY-MM-DD\n"
+        "    section 准备\n"
+        "    记录与整理 :a, 2026-10-26, 2d\n"
+        "    section 创作\n"
+        "    写作与配图 :b, after a, 2d\n"
+        "    section 分享\n"
+        "    检查与导出 :c, after b, 1d\n";
+    MermaidGraph graph = ParseMermaid(src);
+    CHECK(graph.valid);
+    CHECK(graph.kind == MermaidKind::Gantt);
+    CHECK(graph.title == L"从想法到作品");
+    CHECK_EQ(graph.ganttTasks.size(), (size_t)3);
+    const auto& tasks = graph.ganttTasks;
+    CHECK(tasks[0].name == L"记录与整理");
+    CHECK(tasks[0].section == L"准备");
+    CHECK(tasks[0].id == L"a");
+    CHECK(tasks[0].hasDate);
+    CHECK(tasks[0].durationDays == 2);
+    CHECK(tasks[0].startDay == 0);
+    CHECK(tasks[1].name == L"写作与配图");
+    CHECK(tasks[1].section == L"创作");
+    CHECK(tasks[1].id == L"b");
+    CHECK(tasks[1].afterId == L"a");
+    CHECK(tasks[1].durationDays == 2);
+    CHECK(tasks[1].startDay == 2);
+    CHECK(tasks[2].name == L"检查与导出");
+    CHECK(tasks[2].section == L"分享");
+    CHECK(tasks[2].id == L"c");
+    CHECK(tasks[2].afterId == L"b");
+    CHECK(tasks[2].durationDays == 1);
+    CHECK(tasks[2].startDay == 4);
+    CHECK(graph.ganttDays == 5);
+
+    LayoutMermaid(graph, 600.0f, nullptr);
+    CHECK(graph.width > 0.0f);
+    CHECK(graph.height > 0.0f);
+    CHECK(graph.ganttLabelW > 0.0f);
+    CHECK(graph.ganttDayW > 0.0f);
+    CHECK_EQ(graph.ganttRows.size(), (size_t)6);
+    CHECK(graph.ganttRows[0].section);
+    CHECK(graph.ganttRows[0].label == L"准备");
+    CHECK_EQ(graph.ganttRows[1].task, (size_t)0);
+    CHECK(graph.ganttRows[2].section);
+    CHECK(graph.ganttRows[2].label == L"创作");
+    CHECK(graph.ganttRows[4].section);
+    CHECK(graph.ganttRows[4].label == L"分享");
+
+    wui::RecordingPaintContext recorder;
+    const float painted = PaintMermaid(
+        recorder, graph, wui::Rect{0.0f, 0.0f, graph.width, graph.height},
+        DiagramDesignLightStyle());
+    CHECK(painted > 0.0f);
+    const std::string& ops = recorder.Text();
+    CHECK(Contains(ops, "text \"从想法到作品\""));
+    CHECK(Contains(ops, "text \"准备\""));
+    CHECK(Contains(ops, "text \"创作\""));
+    CHECK(Contains(ops, "text \"分享\""));
+    CHECK(Contains(ops, "text \"记录与整理\""));
+    CHECK(Contains(ops, "text \"写作与配图\""));
+    CHECK(Contains(ops, "text \"检查与导出\""));
+    // Day ticks start at the earliest date and cover the 5-day span.
+    CHECK(Contains(ops, "text \"10-26\""));
+    CHECK(Contains(ops, "text \"10-30\""));
+    // Duration labels sit on the task bars.
+    CHECK(Contains(ops, "text \"2d\""));
+    CHECK(Contains(ops, "text \"1d\""));
+    // Source directives never leak into the painted labels.
+    CHECK(!Contains(ops, "dateFormat"));
+    CHECK(!Contains(ops, "after a"));
+    CHECK(!Contains(ops, "section"));
+    // Bars and the header band are filled.
+    CHECK(Contains(ops, "fillrr "));
+    CHECK(Contains(ops, "line ("));
+}
+
+TEST("preview render: sequence, mindmap and gantt mermaid blocks draw in preview") {
+    InstallServices();
+    auto state = MakeState(
+        "```mermaid\n"
+        "sequenceDiagram\n"
+        "    participant 我 as 写作者\n"
+        "    participant 文档 as Markdown\n"
+        "    我->>文档: 记下想法\n"
+        "    文档-->>我: 呈现结构\n"
+        "```\n"
+        "\n"
+        "```mermaid\n"
+        "mindmap\n"
+        "  root((一份好文档))\n"
+        "    读起来舒服\n"
+        "      清楚的标题\n"
+        "    写起来顺手\n"
+        "      直接编辑\n"
+        "```\n"
+        "\n"
+        "```mermaid\n"
+        "gantt\n"
+        "    title 从想法到作品\n"
+        "    dateFormat YYYY-MM-DD\n"
+        "    section 准备\n"
+        "    记录与整理 :a, 2026-10-26, 2d\n"
+        "    section 创作\n"
+        "    写作与配图 :b, after a, 2d\n"
+        "```\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 1400.0f});
+    preview.ForceLayout(wui::Size{640.0f, 1400.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, palette);
+    const std::string& ops = recorder.Text();
+    CHECK(Contains(ops, "text \"写作者\""));
+    CHECK(Contains(ops, "text \"记下想法\""));
+    CHECK(Contains(ops, "text \"呈现结构\""));
+    CHECK(Contains(ops, "text \"一份好文档\""));
+    CHECK(Contains(ops, "text \"清楚的标题\""));
+    CHECK(Contains(ops, "text \"直接编辑\""));
+    CHECK(Contains(ops, "text \"从想法到作品\""));
+    CHECK(Contains(ops, "text \"记录与整理\""));
+    CHECK(Contains(ops, "text \"写作与配图\""));
+    // Source syntax stays hidden while the diagram is rendered.
+    CHECK(!Contains(ops, "sequenceDiagram"));
+    CHECK(!Contains(ops, "participant"));
+    CHECK(!Contains(ops, "mindmap"));
+    CHECK(!Contains(ops, "dateFormat"));
+    CHECK(!Contains(ops, "after a"));
+
+    // Clicking a sequence diagram opens its source above the chart.
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + state->rows.Get(0) * 0.5f});
+    CHECK_EQ(state->activeVerbatim, (size_t)0);
+    wui::RecordingPaintContext editing;
+    preview.PaintTree(editing, palette);
+    CHECK(Contains(editing.Text(), "sequenceDiagram"));
+    CHECK(Contains(editing.Text(), "->>"));
+}
+
+TEST("state: SetCodeLanguage rewrites the opening fence and undoes cleanly") {
+    auto state = MakeState("```cpp\nint x = 1;\n```\n\n正文\n");
+    CHECK(state->doc.blocks.size() >= 2);
+    const size_t caretInBody = state->buffer.LineStart(1) + 3;
+    state->caret = caretInBody;
+    CHECK(state->SetCodeLanguage(0, "python"));
+    CHECK(state->buffer.Line(0) == "```python");
+    CHECK(state->buffer.Line(1) == "int x = 1;");
+    CHECK(state->buffer.Line(2) == "```");
+    CHECK(state->dirty);
+    CHECK(state->doc.blocks[0].language == "python");
+    // The caret stays on the same character of the code body ("python" is
+    // three bytes longer than "cpp").
+    CHECK_EQ(state->caret, caretInBody + 3);
+    // Choosing the language the block already has changes nothing.
+    CHECK(!state->SetCodeLanguage(0, "python"));
+    state->Undo();
+    CHECK(state->buffer.Line(0) == "```cpp");
+    // Undo drops the blocks from the edited line on; the frame timer reparses.
+    state->ParseBudget(10000, 500.0);
+    CHECK(state->doc.blocks[0].language == "cpp");
+    // Clearing the language leaves a bare fence.
+    CHECK(state->SetCodeLanguage(0, ""));
+    CHECK(state->buffer.Line(0) == "```");
+    // Indented tilde fences keep their indentation and marker run.
+    auto tilde = MakeState("  ~~~js\nlet a = 1;\n  ~~~\n");
+    CHECK(tilde->SetCodeLanguage(0, "rust"));
+    CHECK(tilde->buffer.Line(0) == "  ~~~rust");
+    // Non-code blocks are refused.
+    auto plain = MakeState("普通段落\n");
+    CHECK(!plain->SetCodeLanguage(0, "cpp"));
+}
+
+TEST("preview: clicking a code block language tag asks for a new language") {
+    InstallServices();
+    auto state = MakeState(
+        "```cpp\n"
+        "int x = 1;\n"
+        "```\n"
+        "\n"
+        "```mermaid\n"
+        "graph TD\n"
+        "  A --> B\n"
+        "```\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext plain;
+    preview.PaintTree(plain, palette);
+    CHECK(Contains(plain.Text(), "text \"cpp ▾\""));
+    CHECK(Contains(plain.Text(), "text \"mermaid ▾\""));
+
+    std::vector<size_t> asked;
+    preview.OnCodeLanguageRequest = [&](size_t block, wui::Point) { asked.push_back(block); };
+    int insertMenus = 0;
+    preview.OnContextMenuRequest = [&](wui::Point) { ++insertMenus; };
+
+    // The first block starts at the top pad; its pill sits in the top-right corner.
+    preview.OnPointerDown(wui::Point{565.0f, 20.0f});
+    CHECK_EQ(asked.size(), (size_t)1);
+    CHECK_EQ(asked.back(), (size_t)0);
+    // Clicking the pill must not move the caret into the code or open an editor.
+    CHECK_EQ(state->caret, (size_t)0);
+    CHECK_EQ(state->activeVerbatim, static_cast<size_t>(-1));
+
+    // Hovering the pill repaints it in the hot state.
+    wui::RecordingPaintContext beforeHover;
+    preview.PaintTree(beforeHover, palette);
+    preview.OnPointerMove(wui::Point{565.0f, 20.0f});
+    wui::RecordingPaintContext afterHover;
+    preview.PaintTree(afterHover, palette);
+    CHECK(afterHover.Text() != beforeHover.Text());
+
+    // Right-clicking the pill opens the language picker, not the insert menu.
+    preview.OnContextMenu(wui::Point{565.0f, 20.0f});
+    CHECK_EQ(asked.size(), (size_t)2);
+    CHECK_EQ(insertMenus, 0);
+
+    // A rendered Mermaid block carries the same pill on its diagram box.
+    const float secondY = 10.0f + state->rows.Prefix(4);
+    preview.OnPointerDown(wui::Point{565.0f, secondY + 14.0f});
+    CHECK_EQ(asked.size(), (size_t)3);
+    CHECK_EQ(asked.back(), (size_t)1);
+
+    // Clicking the code text itself still places the caret in the block.
+    preview.OnPointerDown(wui::Point{80.0f, 40.0f});
+    CHECK_EQ(asked.size(), (size_t)3);
+    CHECK(state->caret > state->buffer.LineStart(1));
+}
+
+TEST("preview: a code block without a language still shows the picker pill") {
+    InstallServices();
+    auto state = MakeState("```\nplain text\n```\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 400.0f});
+    preview.ForceLayout(wui::Size{640.0f, 400.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    CHECK(Contains(recorder.Text(), "text \"纯文本 ▾\""));
+
+    size_t asked = static_cast<size_t>(-1);
+    preview.OnCodeLanguageRequest = [&](size_t block, wui::Point) { asked = block; };
+    preview.OnPointerDown(wui::Point{565.0f, 20.0f});
+    CHECK_EQ(asked, (size_t)0);
+}
+
 TEST("preview: arrow keys move one character in an expanded formula source") {
     InstallServices();
     auto state = MakeState("$$\nx中y\n$$\n\n普通段落\n");
@@ -1486,6 +1902,106 @@ TEST("title bar: window buttons and the split button fire their handlers") {
 // ===========================================================================
 // 4. Markdown rendering — a preview paint must emit the expected operations
 // ===========================================================================
+
+TEST("preview: dragging across table cells selects a range for copy") {
+    InstallServices();
+    auto state = MakeState(
+        "| 甲 | 乙 | 丙 |\n"
+        "| --- | --- | --- |\n"
+        "| 1 | 2 | 3 |\n"
+        "| 4 | 5 | 6 |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext plain;
+    preview.PaintTree(plain, palette);
+
+    // Table starts at TextLeft (66) and y = 10; columns are even thirds of the
+    // 498px content width and every row is 40px tall.
+    preview.OnPointerDown(wui::Point{80.0f, 70.0f}); // first body row, first cell
+    CHECK(state->tableSelActive);
+    CHECK_EQ(state->tableSelRow0, 1u);
+    CHECK_EQ(state->tableSelRow1, 1u);
+    CHECK_EQ(state->tableSelCol0, 0u);
+    preview.OnPointerMove(wui::Point{430.0f, 70.0f}); // drag to the third column
+    CHECK_EQ(state->tableSelCol1, 2u);
+    preview.OnPointerMove(wui::Point{430.0f, 110.0f}); // drag down one row
+    CHECK_EQ(state->tableSelRow1, 2u);
+    preview.OnPointerUp(wui::Point{430.0f, 110.0f});
+
+    wui::RecordingPaintContext selected;
+    preview.PaintTree(selected, palette);
+    int added = 0;
+    float tallest = 0.0f;
+    AddedFills(plain.Text(), selected.Text(), &added, &tallest);
+    CHECK(added >= 2); // one highlight band per selected row
+
+    // Clicking outside the table clears the table selection.
+    preview.OnPointerDown(wui::Point{80.0f, 200.0f});
+    CHECK(!state->tableSelActive);
+}
+
+TEST("preview: right-clicking a table cell opens the table menu") {
+    InstallServices();
+    auto state = MakeState(
+        "| 甲 | 乙 |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n"
+        "\n"
+        "普通段落\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    int tableMenus = 0, insertMenus = 0;
+    preview.OnTableContextMenuRequest = [&](wui::Point) { ++tableMenus; };
+    preview.OnContextMenuRequest = [&](wui::Point) { ++insertMenus; };
+
+    preview.OnContextMenu(wui::Point{100.0f, 70.0f}); // body cell
+    CHECK_EQ(tableMenus, 1);
+    CHECK_EQ(insertMenus, 0);
+    CHECK(state->tableSelActive);
+    CHECK_EQ(state->tableRow, 1u);
+    CHECK_EQ(state->tableCol, 0u);
+
+    preview.OnContextMenu(wui::Point{100.0f, 300.0f}); // outside the table
+    CHECK_EQ(tableMenus, 1);
+    CHECK_EQ(insertMenus, 1);
+    CHECK(!state->tableSelActive);
+}
+
+TEST("preview: table hover no longer draws add/remove helper buttons") {
+    InstallServices();
+    auto state = MakeState(
+        "| 甲 | 乙 |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    preview.OnPointerMove(wui::Point{100.0f, 70.0f}); // hover a body cell
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = recorder.Text();
+    CHECK(!Contains(ops, "text \"+\""));
+    CHECK(!Contains(ops, "text \"−\""));
+    CHECK(!Contains(ops, "text \"+   −\""));
+}
 
 TEST("preview render: headings, bold runs and tables reach the paint context") {
     InstallServices();

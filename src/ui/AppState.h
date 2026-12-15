@@ -23,8 +23,6 @@ enum class Command : unsigned char {
     New, Open, Save, SaveAs, Exit,
     ModeSource, ModeSplit, ModePreview,
     Theme, Help,
-    RowAbove, RowBelow, RowDelete,
-    ColLeft, ColRight, ColDelete,
 };
 
 struct EditOp {
@@ -105,11 +103,18 @@ struct AppState {
     std::vector<std::pair<size_t, size_t>> findMatches; // (start, length) in bytes
     std::vector<std::pair<size_t, size_t>> findMarks;   // bookmarked matches
 
-    // Context of the table cell last hit by the preview, shared by the floating
-    // helper buttons and the toolbar table menu.
+    // Context cell of the table last hit by the preview (visual row: 0 is the
+    // header, 1..N are body rows) plus the cell-range selection used by copy /
+    // paste and the right-click table menu.
     size_t tableBlock = 0;
     size_t tableRow = 0;
     size_t tableCol = 0;
+    bool tableSelActive = false;
+    size_t tableSelBlock = 0;
+    size_t tableSelRow0 = 0;
+    size_t tableSelCol0 = 0;
+    size_t tableSelRow1 = 0;
+    size_t tableSelCol1 = 0;
 
     // Math / Mermaid block whose source is being edited in the preview. While
     // set, the block shows its source above the rendered result; clicking any
@@ -135,6 +140,11 @@ struct AppState {
     void EditAt(size_t offset, size_t removeLen, const std::string& insert);
     void Undo();
     void Redo();
+    // Rewrites the opening fence of code block `blockIndex` to `language`
+    // (empty = plain text), keeping the indentation and fence characters. The
+    // edit goes through EditAt so undo, dirty state and find offsets follow;
+    // returns false when the block is not code or the fence would not change.
+    bool SetCodeLanguage(size_t blockIndex, const std::string& language);
 
     bool OpenFile(const std::wstring& path);
     bool SaveFile(const std::wstring& path);

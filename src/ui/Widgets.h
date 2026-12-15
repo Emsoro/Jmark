@@ -177,6 +177,11 @@ public:
 
     // Right-click insert menu (headings, links, images) anchored in window space.
     std::function<void(wui::Point)> OnContextMenuRequest;
+    // Right-click on a table cell opens the table menu instead of the insert menu.
+    std::function<void(wui::Point)> OnTableContextMenuRequest;
+    // Clicking the language tag on a code block (Mermaid included) asks the
+    // host to pick a new fence language; the anchor is the click point.
+    std::function<void(size_t, wui::Point)> OnCodeLanguageRequest;
 
 private:
     struct LayoutCache {
@@ -185,10 +190,8 @@ private:
     };
     struct Hot {
         size_t block = static_cast<size_t>(-1);
-        size_t row = 0;
+        size_t row = 0;   // visual row: 0 = header, 1..N = body rows
         size_t col = 0;
-        int button = 0;   // 1 row+, 2 row-, 3 col+, 4 col-
-        wui::Rect rect{};
     };
     struct TableGeom {
         size_t block = static_cast<size_t>(-1);
@@ -198,6 +201,11 @@ private:
         std::vector<float> rowH;   // per-row height after wrapping cell text
         size_t cols = 0;
         size_t rows = 0;
+    };
+    // Painted clickable language pill on a code block (top-right corner).
+    struct LangTag {
+        size_t block = static_cast<size_t>(-1);
+        wui::Rect rect{};
     };
     struct EditRow {
         size_t line = 0;
@@ -245,8 +253,10 @@ private:
     float PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
                      const Block& block, float y, float width,
                      const std::unordered_map<std::string, size_t>* footnotes = nullptr);
-    Hot HitHelper(float x, float y) const;
     Hot TableCellAt(float x, float y) const;
+    // Language pill: painted per code block, hit-tested for click / right-click.
+    void DrawLanguageTag(wui::PaintCtx& ctx, const Block& block, float rightX, float topY);
+    size_t LangTagAt(float x, float y) const;
     float ContentHeight() const;
     void ApplyScroll(float value);
     std::shared_ptr<const wui::Bitmap> LoadPreviewImage(const std::string& src);
@@ -279,9 +289,10 @@ private:
     std::deque<std::string> imageOrder_;
     static constexpr size_t kMaxCachedImages = 32;
     std::vector<LayoutCache> cache_;
-    std::vector<Hot> hots_;
     Hot hover_{};
     TableGeom table_{};
+    std::vector<LangTag> langTags_;
+    size_t hoverLang_ = static_cast<size_t>(-1);
     bool scrolling_ = false;
     bool selecting_ = false;
     float dragStartY_ = 0.0f;

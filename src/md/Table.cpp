@@ -133,4 +133,122 @@ void SetColumnAlignment(TableData& t, size_t column, int align) {
     if (column < t.align.size()) t.align[column] = align;
 }
 
+void TableCellRange::Normalize() {
+    if (row0 > row1) std::swap(row0, row1);
+    if (col0 > col1) std::swap(col0, col1);
+}
+
+namespace {
+
+std::vector<std::wstring>* VisualRow(TableData& t, size_t row) {
+    return row == 0 ? &t.header : &t.rows[row - 1];
+}
+
+const std::vector<std::wstring>* VisualRow(const TableData& t, size_t row) {
+    return row == 0 ? &t.header : &t.rows[row - 1];
+}
+
+std::wstring CleanCell(std::wstring value) {
+    for (wchar_t& ch : value) {
+        if (ch == L'|') ch = L'｜'; // a raw pipe would split the Markdown cell
+        else if (ch == L'\r' || ch == L'\n') ch = L' ';
+    }
+    return value;
+}
+
+void EnsureGrid(TableData& t, size_t visualRows, size_t cols) {
+    while (t.header.size() < cols) InsertColumn(t, t.header.size(), false);
+    while (t.rows.size() < visualRows) t.rows.emplace_back(t.header.size(), L"");
+    for (auto& row : t.rows) row.resize(t.header.size());
+}
+
+} // namespace
+
+std::wstring TableRangeToTsv(const TableData& t, TableCellRange range) {
+    if (t.header.empty()) return {};
+    range.Normalize();
+    const size_t maxRow = t.rows.size();
+    range.row0 = std::min(range.row0, maxRow);
+    range.row1 = std::min(range.row1, maxRow);
+    range.col0 = std::min(range.col0, t.header.size() - 1);
+    range.col1 = std::min(range.col1, t.header.size() - 1);
+    std::wstring out;
+    for (size_t r = range.row0; r <= range.row1; ++r) {
+        if (r > range.row0) out.push_back(L'\n');
+        const auto& cells = *VisualRow(t, r);
+        for (size_t c = range.col0; c <= range.col1; ++c) {
+            if (c > range.col0) out.push_back(L'\t');
+            if (c < cells.size()) out += cells[c];
+        }
+    }
+    return out;
+}
+
+TableCellRange PasteTableTsv(TableData& t, size_t row, size_t col,
+                             const std::wstring& text) {
+    std::vector<std::wstring> lines;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        const size_t nl = text.find(L'\n', pos);
+        std::wstring line = text.substr(pos, nl == std::wstring::npos
+                                                 ? std::wstring::npos : nl - pos);
+        if (!line.empty() && line.back() == L'\r') line.pop_back();
+        lines.push_back(std::move(line));
+        if (nl == std::wstring::npos) break;
+        pos = nl + 1;
+    }
+    // Spreadsheet clipboards terminate the last row with a newline; that is a
+    // terminator, not an extra empty row to paste.
+    if (lines.size() > 1 && lines.back().empty()) lines.pop_back();
+    if (lines.empty()) return TableCellRange{row, col, row, col};
+
+    std::vector<std::vector<std::wstring>> grid;
+    size_t gridCols = 0;
+    for (const auto& line : lines) {
+        std::vector<std::wstring> cells;
+        size_t start = 0;
+        while (true) {
+            const size_t tab = line.find(L'\t', start);
+            cells.push_back(line.substr(start, tab == std::wstring::npos
+                                                   ? std::wstring::npos : tab - start));
+            if (tab == std::wstring::npos) break;
+            start = tab + 1;
+        }
+        gridCols = std::max(gridCols, cells.size());
+        grid.push_back(std::move(cells));
+    }
+    if (t.header.empty()) {
+        t.header.emplace_back();
+        t.align.push_back(-1);
+    }
+    row = std::min(row, t.rows.size());
+    col = std::min(col, t.header.size());
+    const size_t maxVisualRow = row + grid.size() - 1;
+    EnsureGrid(t, maxVisualRow, col + gridCols);
+    for (size_t r = 0; r < grid.size(); ++r) {
+        auto* cells = VisualRow(t, row + r);
+        for (size_t c = 0; c < grid[r].size(); ++c) {
+            if (col + c < cells->size()) {
+                (*cells)[col + c] = CleanCell(grid[r][c]);
+            }
+        }
+    }
+    return TableCellRange{row, col, row + grid.size() - 1, col + gridCols - 1};
+}
+
+void ClearTableRange(TableData& t, TableCellRange range) {
+    if (t.header.empty()) return;
+    range.Normalize();
+    range.row0 = std::min(range.row0, t.rows.size());
+    range.row1 = std::min(range.row1, t.rows.size());
+    range.col0 = std::min(range.col0, t.header.size() - 1);
+    range.col1 = std::min(range.col1, t.header.size() - 1);
+    for (size_t r = range.row0; r <= range.row1; ++r) {
+        auto* cells = VisualRow(t, r);
+        for (size_t c = range.col0; c <= range.col1; ++c) {
+            if (c < cells->size()) (*cells)[c].clear();
+        }
+    }
+}
+
 } // namespace jrim

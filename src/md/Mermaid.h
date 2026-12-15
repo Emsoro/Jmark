@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Lightweight Mermaid flowchart subset: no JS, no external parser. The block
-// source stays in the TextBuffer; this module only turns it into drawable data.
+// Lightweight Mermaid subset: no JS, no external parser. The block source
+// stays in the TextBuffer; this module only turns it into drawable data.
+// Supported diagram kinds: flowchart/graph, sequenceDiagram, mindmap, gantt.
 #pragma once
 
 #include <functional>
@@ -10,6 +11,8 @@
 #include "Core.h"
 
 namespace jrim {
+
+enum class MermaidKind : unsigned char { Flowchart, Sequence, Mindmap, Gantt };
 
 enum class MermaidShape : unsigned char { Rect, Round, Diamond, Oval };
 
@@ -30,11 +33,83 @@ struct MermaidEdge {
     bool arrow = true;
 };
 
+// Sequence diagram participant and message. Actor `x` is the lifeline centre.
+struct MermaidActor {
+    std::wstring id;
+    std::wstring label;
+    float x = 0.0f;
+    float w = 0.0f;
+};
+
+struct MermaidMessage {
+    size_t from = 0;
+    size_t to = 0;
+    std::wstring label;
+    bool dashed = false;
+    bool arrow = true;
+    float y = 0.0f;
+    float labelW = 0.0f;
+};
+
+// Mindmap node. `parent` indexes mindNodes (or -1 for the root); depth is
+// derived from indentation at parse time and positions are filled by layout.
+struct MermaidMindNode {
+    std::wstring label;
+    size_t parent = static_cast<size_t>(-1);
+    int depth = 0;
+    bool circle = false;
+    bool rounded = false;
+    bool boxed = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+};
+
+// Gantt task. Raw date/dependency fields are resolved to `startDay` offsets in
+// ParseMermaid; layout fills y/h.
+struct MermaidGanttTask {
+    std::wstring name;
+    std::wstring section;
+    std::wstring id;
+    std::wstring afterId;
+    bool hasDate = false;
+    int startDate = 0; // serial day from the civil epoch
+    int durationDays = 1;
+    bool milestone = false;
+    int startDay = 0;  // offset from the earliest task
+    float y = 0.0f;
+    float h = 0.0f;
+};
+
+struct MermaidGanttRow {
+    std::wstring label;
+    bool section = false;
+    size_t task = static_cast<size_t>(-1);
+    float y = 0.0f;
+    float h = 0.0f;
+};
+
 struct MermaidGraph {
     bool valid = false;
+    MermaidKind kind = MermaidKind::Flowchart;
     bool horizontal = true;
     std::vector<MermaidNode> nodes;
     std::vector<MermaidEdge> edges;
+    // Sequence diagram
+    std::vector<MermaidActor> actors;
+    std::vector<MermaidMessage> messages;
+    // Mindmap
+    std::vector<MermaidMindNode> mindNodes;
+    // Gantt
+    std::wstring title;
+    std::vector<MermaidGanttTask> ganttTasks;
+    std::vector<MermaidGanttRow> ganttRows;
+    int ganttDays = 0;
+    int ganttStartDate = 0;
+    float ganttLabelW = 0.0f;
+    float ganttDayW = 0.0f;
+    float ganttHeaderY = 0.0f;
     float width = 0.0f;
     float height = 0.0f;
 };

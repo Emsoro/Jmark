@@ -55,6 +55,10 @@ void AppState::SetText(std::string text, bool resetUndo) {
     sourceScroll = 0.0f;
     previewScroll = 0.0f;
     activeVerbatim = static_cast<size_t>(-1);
+    tableSelActive = false;
+    tableSelBlock = 0;
+    tableSelRow0 = tableSelCol0 = 0;
+    tableSelRow1 = tableSelCol1 = 0;
     findHit = 0;
     findPos = 0;
     dirty = false;
@@ -127,6 +131,10 @@ void AppState::Restore(const DocSnapshot& s) {
     tableBlock = s.tableBlock;
     tableRow = s.tableRow;
     tableCol = s.tableCol;
+    tableSelActive = false;
+    tableSelBlock = 0;
+    tableSelRow0 = tableSelCol0 = 0;
+    tableSelRow1 = tableSelCol1 = 0;
     activeVerbatim = s.activeVerbatim;
     undo = s.undo;
     redo = s.redo;
@@ -217,6 +225,48 @@ void AppState::EditAt(size_t offset, size_t removeLen, const std::string& insert
     caretColumn = 0;
     selAnchor = static_cast<size_t>(-1);
     dirty = true;
+}
+
+bool AppState::SetCodeLanguage(size_t blockIndex, const std::string& language) {
+    if (blockIndex >= doc.blocks.size()) return false;
+    const Block block = doc.blocks[blockIndex];
+    if (block.kind != BlockKind::Code) return false;
+    if (block.lineBegin >= buffer.LineCount()) return false;
+    const size_t lineStart = buffer.LineStart(block.lineBegin);
+    const std::string oldLine = buffer.Line(block.lineBegin);
+    // Keep the leading indentation and the run of fence characters; only the
+    // info string after them is replaced.
+    size_t i = 0;
+    while (i < oldLine.size() && (oldLine[i] == ' ' || oldLine[i] == '\t')) ++i;
+    if (i >= oldLine.size() || (oldLine[i] != '`' && oldLine[i] != '~')) return false;
+    const char marker = oldLine[i];
+    size_t j = i;
+    while (j < oldLine.size() && oldLine[j] == marker) ++j;
+    std::string lang = language;
+    while (!lang.empty() && (lang.front() == ' ' || lang.front() == '\t')) lang.erase(lang.begin());
+    while (!lang.empty() && (lang.back() == ' ' || lang.back() == '\t')) lang.pop_back();
+    // A backtick fence's info string may not contain a backtick.
+    if (marker == '`' && lang.find('`') != std::string::npos) return false;
+    std::string newLine = oldLine.substr(0, j) + lang;
+    if (newLine == oldLine) return false;
+    const size_t prevCaret = caret;
+    EditAt(lineStart, oldLine.size(), newLine);
+    // EditAt parks the caret after the inserted text; keep it on the code body
+    // (or wherever it was) instead of jumping up onto the fence line.
+    const long long delta = static_cast<long long>(newLine.size()) -
+                            static_cast<long long>(oldLine.size());
+    long long moved = static_cast<long long>(prevCaret);
+    if (prevCaret >= lineStart + oldLine.size()) {
+        moved += delta;
+    } else if (prevCaret > lineStart) {
+        moved = static_cast<long long>(lineStart + newLine.size());
+    }
+    moved = std::max<long long>(0, std::min<long long>(moved,
+        static_cast<long long>(buffer.Size())));
+    caret = static_cast<size_t>(moved);
+    selAnchor = static_cast<size_t>(-1);
+    ParseBudget(2000, 4.0);
+    return true;
 }
 
 void AppState::Undo() {

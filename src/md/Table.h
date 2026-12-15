@@ -23,4 +23,24 @@ void InsertColumn(TableData& t, size_t index, bool left);
 void DeleteColumn(TableData& t, size_t index);
 void SetColumnAlignment(TableData& t, size_t column, int align);
 
+// Visual cell coordinates: row 0 is the header row, 1..N are body rows.
+struct TableCellRange {
+    size_t row0 = 0;
+    size_t col0 = 0;
+    size_t row1 = 0;
+    size_t col1 = 0;
+
+    void Normalize();
+};
+
+// Copies the cells inside `range` as tab-separated text (rows joined by '\n').
+std::wstring TableRangeToTsv(const TableData& t, TableCellRange range);
+// Writes a TSV grid into the table starting at visual cell (row, col),
+// expanding columns and body rows when the pasted grid is larger. Returns the
+// range that was actually written.
+TableCellRange PasteTableTsv(TableData& t, size_t row, size_t col,
+                             const std::wstring& text);
+// Empties every cell inside `range`.
+void ClearTableRange(TableData& t, TableCellRange range);
+
 } // namespace jrim

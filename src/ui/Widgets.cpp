@@ -1014,9 +1014,8 @@ std::vector<ToolBarWidget::Button> ToolBarWidget::Buttons() const {
         {196, 56, L"源码", Command::ModeSource},
         {256, 56, L"分栏", Command::ModeSplit},
         {316, 56, L"预览", Command::ModePreview},
-        {390, 68, L"表格 ▾", Command::RowAbove},
-        {470, 56, ThemeShortName(state_->theme), Command::Theme},
-        {540, 56, L"帮助", Command::Help},
+        {390, 56, ThemeShortName(state_->theme), Command::Theme},
+        {460, 56, L"帮助", Command::Help},
     };
 }
 
@@ -1034,12 +1033,6 @@ void ToolBarWidget::OnPointerDown(const wui::Point& p) {
     if (pressed_ < 0) return;
     const auto buttons = Buttons();
     const Command cmd = buttons[static_cast<size_t>(pressed_)].command;
-    if (cmd == Command::RowAbove && OnMenu) {
-        OnMenu(4, wui::Point{Bounds().x + buttons[static_cast<size_t>(pressed_)].x,
-                             Bounds().Bottom()});
-        pressed_ = -1;
-        return;
-    }
     if (state_->OnCommand) state_->OnCommand(cmd);
 }
 
@@ -1074,8 +1067,6 @@ void ToolBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     ctx.DrawLine(wui::Point{b.x + 186, b.y + 9}, wui::Point{b.x + 186, b.Bottom() - 9},
                  Token(wui::Token::CardBorder), 1.0f);
     ctx.DrawLine(wui::Point{b.x + 380, b.y + 9}, wui::Point{b.x + 380, b.Bottom() - 9},
-                 Token(wui::Token::CardBorder), 1.0f);
-    ctx.DrawLine(wui::Point{b.x + 462, b.y + 9}, wui::Point{b.x + 462, b.Bottom() - 9},
                  Token(wui::Token::CardBorder), 1.0f);
 }
 
@@ -1546,6 +1537,7 @@ void SourceEditorWidget::OnContextMenu(const wui::Point& p) {
 }
 
 void SourceEditorWidget::OnPointerDown(const wui::Point& p) {
+    state_->tableSelActive = false;
     if (InScrollbar(Bounds(), p, ContentHeight())) {
         const ScrollGeom g = ScrollGeomFor(Bounds(), state_->sourceScroll, ContentHeight());
         if (g.thumb.Contains(p)) {
@@ -2355,11 +2347,35 @@ void PreviewWidget::RevealLine(size_t line) {
     Invalidate(wui::AffectsRender);
 }
 
-PreviewWidget::Hot PreviewWidget::HitHelper(float x, float y) const {
-    for (const auto& h : hots_) {
-        if (h.rect.Contains(wui::Point{x, y})) return h;
+// Clickable language pill painted at the top-right of every code block. It is
+// the preview's only way to change the fence info string (and so the syntax
+// highlighting, or turn a block into a Mermaid diagram and back). The pill
+// rectangle is recorded for hit-testing; the block index comes from the
+// doc.blocks slot the painter was handed.
+void PreviewWidget::DrawLanguageTag(wui::PaintCtx& ctx, const Block& block,
+                                    float rightX, float topY) {
+    const size_t blockIndex =
+        static_cast<size_t>(&block - state_->doc.blocks.data());
+    const std::wstring caption =
+        (block.language.empty() ? std::wstring(L"纯文本") : Widen(block.language)) + L" ▾";
+    const float tw = MeasureText(caption, 10.5f, wui::WeightNormal, kMono);
+    const wui::Rect pill{rightX - tw - 14.0f, topY, tw + 14.0f, 17.0f};
+    const bool hot = hoverLang_ == blockIndex;
+    ctx.FillRoundRect(pill, 4.0f, Token(hot ? wui::Token::ControlFillHover
+                                            : wui::Token::ControlFill));
+    ctx.DrawText(caption, pill, Token(hot ? wui::Token::TextPrimary
+                                          : wui::Token::TextSecondary),
+                 10.5f, hot ? wui::WeightSemiBold : wui::WeightNormal,
+                 wui::TextAlign::Center, kMono);
+    langTags_.push_back(LangTag{blockIndex, pill});
+}
+
+size_t PreviewWidget::LangTagAt(float x, float y) const {
+    const wui::Point p{x, y};
+    for (auto it = langTags_.rbegin(); it != langTags_.rend(); ++it) {
+        if (it->rect.Contains(p)) return it->block;
     }
-    return {};
+    return static_cast<size_t>(-1);
 }
 
 PreviewWidget::Hot PreviewWidget::TableCellAt(float x, float y) const {
@@ -2386,6 +2402,42 @@ PreviewWidget::Hot PreviewWidget::TableCellAt(float x, float y) const {
 }
 
 void PreviewWidget::OnContextMenu(const wui::Point& p) {
+    if (const size_t langBlock = LangTagAt(p.x, p.y);
+        langBlock != static_cast<size_t>(-1)) {
+        if (OnCodeLanguageRequest) {
+            OnCodeLanguageRequest(langBlock, p);
+            return;
+        }
+    }
+    const Hot cell = TableCellAt(p.x, p.y);
+    if (cell.block != static_cast<size_t>(-1)) {
+        state_->tableBlock = cell.block;
+        state_->tableRow = cell.row;
+        state_->tableCol = cell.col;
+        const size_t r0 = std::min(state_->tableSelRow0, state_->tableSelRow1);
+        const size_t r1 = std::max(state_->tableSelRow0, state_->tableSelRow1);
+        const size_t c0 = std::min(state_->tableSelCol0, state_->tableSelCol1);
+        const size_t c1 = std::max(state_->tableSelCol0, state_->tableSelCol1);
+        if (!state_->tableSelActive || state_->tableSelBlock != cell.block ||
+            cell.row < r0 || cell.row > r1 || cell.col < c0 || cell.col > c1) {
+            state_->tableSelActive = true;
+            state_->tableSelBlock = cell.block;
+            state_->tableSelRow0 = state_->tableSelRow1 = cell.row;
+            state_->tableSelCol0 = state_->tableSelCol1 = cell.col;
+            if (state_->mode == Mode::Preview || state_->mode == Mode::Split) {
+                state_->caret = TableCellCaret(cell, p);
+                state_->selAnchor = static_cast<size_t>(-1);
+                SyncCaretView();
+            }
+        }
+        Invalidate(wui::AffectsRender);
+        if (OnTableContextMenuRequest) {
+            OnTableContextMenuRequest(p);
+            return;
+        }
+    } else {
+        state_->tableSelActive = false;
+    }
     if (OnContextMenuRequest) OnContextMenuRequest(p);
 }
 
@@ -2403,28 +2455,22 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
         }
         return;
     }
-    const Hot button = HitHelper(p.x, p.y);
-    if (button.button != 0) {
-        if (button.block == static_cast<size_t>(-1)) return;
-        state_->tableBlock = button.block;
-        state_->tableRow = button.row == 0 ? 0 : button.row - 1;
-        state_->tableCol = button.col;
-        if (state_->OnCommand) {
-            switch (button.button) {
-                case 1: state_->OnCommand(Command::RowAbove); break;
-                case 2: state_->OnCommand(Command::RowDelete); break;
-                case 3: state_->OnCommand(Command::ColLeft); break;
-                case 4: state_->OnCommand(Command::ColDelete); break;
-            }
-        }
-        Invalidate(wui::AffectsRender);
+    // A click on a code block's language pill opens the language picker; it
+    // must not move the caret or start a selection inside the block.
+    if (const size_t langBlock = LangTagAt(p.x, p.y);
+        langBlock != static_cast<size_t>(-1)) {
+        if (OnCodeLanguageRequest) OnCodeLanguageRequest(langBlock, p);
         return;
     }
     const Hot cell = TableCellAt(p.x, p.y);
     if (cell.block != static_cast<size_t>(-1)) {
         state_->tableBlock = cell.block;
-        state_->tableRow = cell.row == 0 ? 0 : cell.row - 1;
+        state_->tableRow = cell.row;
         state_->tableCol = cell.col;
+        state_->tableSelActive = true;
+        state_->tableSelBlock = cell.block;
+        state_->tableSelRow0 = state_->tableSelRow1 = cell.row;
+        state_->tableSelCol0 = state_->tableSelCol1 = cell.col;
         if (state_->mode == Mode::Preview || state_->mode == Mode::Split) {
             state_->caret = TableCellCaret(cell, p);
             state_->selAnchor = static_cast<size_t>(-1);
@@ -2435,6 +2481,7 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
         Invalidate(wui::AffectsRender);
         return;
     }
+    state_->tableSelActive = false;
     if ((state_->mode == Mode::Preview || state_->mode == Mode::Split) &&
         p.x >= TextLeft() && p.x <= TextLeft() + TextWidth()) {
         state_->caret = CaretFromPoint(p);
@@ -2469,6 +2516,24 @@ void PreviewWidget::OnPointerMove(const wui::Point& p) {
         return;
     }
     if (selecting_ && (state_->mode == Mode::Preview || state_->mode == Mode::Split)) {
+        if (state_->tableSelActive && table_.block == state_->tableSelBlock &&
+            table_.rect.w > 0.0f && table_.rect.h > 0.0f) {
+            // Dragging across cells selects a rectangular range; clamp to the
+            // table so pulling past an edge still lands on the nearest cell.
+            const float cx = std::clamp(p.x, table_.rect.x + 0.5f,
+                                        table_.rect.Right() - 0.5f);
+            const float cy = std::clamp(p.y, table_.rect.y + 0.5f,
+                                        table_.rect.Bottom() - 0.5f);
+            const Hot cell = TableCellAt(cx, cy);
+            if (cell.block != static_cast<size_t>(-1)) {
+                if (cell.row != state_->tableSelRow1 || cell.col != state_->tableSelCol1) {
+                    state_->tableSelRow1 = cell.row;
+                    state_->tableSelCol1 = cell.col;
+                    Invalidate(wui::AffectsRender);
+                }
+                return;
+            }
+        }
         if (state_->selAnchor == static_cast<size_t>(-1)) {
             state_->selAnchor = state_->caret;
         }
@@ -2489,11 +2554,14 @@ void PreviewWidget::OnPointerMove(const wui::Point& p) {
         }
         return;
     }
-    Hot h = HitHelper(p.x, p.y);
-    if (h.button == 0) h = TableCellAt(p.x, p.y);
-    if (h.button != hover_.button || h.row != hover_.row || h.col != hover_.col ||
-        h.block != hover_.block) {
+    Hot h = TableCellAt(p.x, p.y);
+    if (h.row != hover_.row || h.col != hover_.col || h.block != hover_.block) {
         hover_ = h;
+        Invalidate(wui::AffectsRender);
+    }
+    const size_t lang = LangTagAt(p.x, p.y);
+    if (lang != hoverLang_) {
+        hoverLang_ = lang;
         Invalidate(wui::AffectsRender);
     }
 }
@@ -2582,6 +2650,7 @@ bool PreviewWidget::OnKeyDown(int vk, int modifiers) {
     if ((modifiers & wui::ModCtrl) && vk == 0x41) { // Ctrl+A
         state_->caret = state_->buffer.Size();
         state_->selAnchor = 0;
+        state_->tableSelActive = false;
         Invalidate(wui::AffectsRender);
         return true;
     }
@@ -2628,7 +2697,6 @@ void PreviewWidget::CancelComposition() {
 float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
                                 const Block& block, float y, float width,
                                 const FootnoteMap* footnotes) {
-    (void)palette;
     const Theme theme = state_->theme;
     const float left = TextLeft();
     const float avail = std::max(120.0f, width - (left - Bounds().x) * 2.0f);
@@ -2720,18 +2788,14 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                     const wui::Rect box{left - 8.0f, y + srcH, avail + 16.0f,
                                         graph.height + 20.0f};
                     PaintMermaid(ctx, graph, box, style);
+                    DrawLanguageTag(ctx, block, left + avail, box.y + 6.0f);
                     return srcH + graph.height + 28.0f;
                 }
             }
             const float h = 18.0f * static_cast<float>(std::max<size_t>(1, lines)) + 30.0f;
             ctx.FillRoundRect(wui::Rect{left - 8.0f, y, avail + 16.0f, h}, 6.0f,
                               CodeBlockBackground(theme));
-            if (!block.language.empty()) {
-                ctx.DrawText(Widen(block.language),
-                             wui::Rect{left, y + 2, avail, 18},
-                             Token(wui::Token::TextDisabled), 10.5f, wui::WeightNormal,
-                             wui::TextAlign::Right, kMono);
-            }
+            DrawLanguageTag(ctx, block, left + avail, y + 4.0f);
             bool inComment = false;
             const Lang lang = LangFromString(block.language);
             for (size_t i = 0; i < lines; ++i) {
@@ -2879,12 +2943,35 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             auto rowRect = [&](size_t r) {
                 return wui::Rect{left, table_.rowY[r], colX[cols] - left, rowH[r]};
             };
+            // Cell-range selection (drag across cells) is painted as a translucent
+            // band per selected cell plus one accent border around the whole range.
+            bool selHere = (state_->mode == Mode::Preview || state_->mode == Mode::Split) &&
+                           state_->tableSelActive && state_->tableSelBlock == table_.block;
+            size_t selR0 = 0, selR1 = 0, selC0 = 0, selC1 = 0;
+            if (selHere) {
+                selR0 = std::min(state_->tableSelRow0, state_->tableSelRow1);
+                selR1 = std::max(state_->tableSelRow0, state_->tableSelRow1);
+                selC0 = std::min(state_->tableSelCol0, state_->tableSelCol1);
+                selC1 = std::max(state_->tableSelCol0, state_->tableSelCol1);
+                selR1 = std::min(selR1, table_.rows);
+                selC1 = std::min(selC1, cols - 1);
+                if (selR0 > selR1 || selC0 > selC1) selHere = false;
+            }
+            const wui::Color selBase =
+                palette.colors[static_cast<int>(wui::Token::Selection)];
+            const wui::Color selFill{selBase.r, selBase.g, selBase.b, 0.34f,
+                                     wui::Token::None};
             ctx.FillRect(rowRect(0), Token(wui::Token::ControlFill));
             for (size_t r = 0; r < visualRows; ++r) {
                 const wui::Rect rr = rowRect(r);
                 const bool header = r == 0;
                 if (!header && hover_.block == table_.block && hover_.row == r) {
                     ctx.FillRect(rr, Token(wui::Token::ControlFillHover));
+                }
+                if (selHere && r >= selR0 && r <= selR1) {
+                    const float x0 = colX[selC0];
+                    const float x1 = colX[selC1 + 1];
+                    ctx.FillRect(wui::Rect{x0, rr.y, x1 - x0, rr.h}, selFill);
                 }
                 if (!header) {
                     ctx.DrawLine(wui::Point{left, rr.Bottom()},
@@ -2918,31 +3005,12 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                     ctx.PopClip();
                 }
             }
-            // Helper buttons, only on the hovered row / column.
-            hots_.clear();
-            if (hover_.block == table_.block && hover_.row >= 1 &&
-                hover_.row <= table.rows.size()) {
-                const wui::Rect rr = rowRect(hover_.row);
-                auto button = [&](float bx, const wchar_t* glyph, int id) {
-                    const wui::Rect r{bx, rr.y + (rr.h - 19.0f) * 0.5f, 19, 19};
-                    ctx.FillRoundRect(r, 3.0f, Token(wui::Token::Accent));
-                    ctx.DrawText(glyph, r, Token(wui::Token::TextOnAccent), 12.0f,
-                                 wui::WeightBold, wui::TextAlign::Center, kUi);
-                    hots_.push_back({table_.block, hover_.row, hover_.col, id, r});
-                };
-                button(colX[cols] - 46, L"+", 1);
-                button(colX[cols] - 24, L"−", 2);
-            }
-            if (hover_.block == table_.block && hover_.col < cols) {
-                const wui::Rect r{colX[hover_.col], y + table_.rect.h - 2,
-                                  colX[hover_.col + 1] - colX[hover_.col], 18};
-                ctx.FillRoundRect(r, 3.0f, Token(wui::Token::Accent));
-                ctx.DrawText(L"+   −", r, Token(wui::Token::TextOnAccent), 11.0f,
-                             wui::WeightNormal, wui::TextAlign::Center, kUi);
-                hots_.push_back({table_.block, 0, hover_.col, 3,
-                                 wui::Rect{r.x, r.y, r.w * 0.5f, r.h}});
-                hots_.push_back({table_.block, 0, hover_.col, 4,
-                                 wui::Rect{r.x + r.w * 0.5f, r.y, r.w * 0.5f, r.h}});
+            if (selHere) {
+                const wui::Rect rangeRect{
+                    colX[selC0], table_.rowY[selR0],
+                    colX[selC1 + 1] - colX[selC0],
+                    table_.rowY[selR1] + rowH[selR1] - table_.rowY[selR0]};
+                ctx.StrokeRect(rangeRect, Token(wui::Token::Accent), 1.5f, 0.0f);
             }
             return table_.rect.h + 22.0f;
         }
@@ -3010,9 +3078,9 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
 void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
     const wui::Rect b = Bounds();
     ctx.FillRect(b, Token(wui::Token::AppBackground));
-    hots_.clear();
     editRows_.clear();
     table_ = {};
+    langTags_.clear();
 
     // Numeric labels keep their number; the definitions are collected below the
     // document, sorted by that number, so [^2] always follows [^1].

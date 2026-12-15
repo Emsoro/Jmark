@@ -29,7 +29,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.2.4.0";
+constexpr wchar_t kAppVersion[] = L"2.3.2.0";
 
 constexpr wchar_t kMarkdownSyntaxHelp[] =
     L"标题        # 一级    ## 二级    ### 三级（最多六级）\n"
@@ -45,9 +45,10 @@ constexpr wchar_t kMarkdownSyntaxHelp[] =
     L"分割线      --- 或 ***\n"
     L"链接/图片   [文字](https://…)    ![说明](图片路径或 https://…)\n"
     L"数学公式    $E=mc^2$ 行内         $$ 单独成块 $$\n"
-    L"Mermaid     ```mermaid 换行 flowchart TD 等 换行 ```\n"
+    L"Mermaid     ```mermaid 换行 flowchart TD / sequenceDiagram / mindmap / gantt 换行 ```\n"
     L"\n"
-    L"编辑表格时可从「编辑」菜单插入/删除行列；Ctrl+F 打开查找替换。\n";
+    L"编辑表格时可在表格上右键插入/删除行列、清空选中区域；拖动选择单元格后 Ctrl+C / Ctrl+V 可整块复制粘贴。\n"
+    L"即时模式与分栏预览中，点击代码块（含 Mermaid）右上角的语言标签可切换编程语言。\n";
 
 std::wstring StartupPath() {
     int argc = 0;
@@ -96,45 +97,6 @@ size_t TableCellOffset(const std::string& text, size_t line, size_t col) {
         }
     }
     return std::min(text.size(), start);
-}
-
-void ApplyTableCommand(jrim::AppState& state, jrim::Command cmd) {
-    if (state.tableBlock >= state.doc.blocks.size()) return;
-    const jrim::Block block = state.doc.blocks[state.tableBlock];
-    if (block.kind != jrim::BlockKind::Table || block.end <= block.start) return;
-
-    jrim::TableData table = jrim::ParseTable(
-        state.buffer.Slice(block.start, block.end - block.start));
-    const size_t row = std::min(state.tableRow, table.rows.size() > 0 ? table.rows.size() - 1 : 0);
-    const size_t col = std::min(state.tableCol, table.header.size() > 0 ? table.header.size() - 1 : 0);
-    size_t targetRow = row;
-    size_t targetCol = col;
-    switch (cmd) {
-        case jrim::Command::RowAbove:
-            jrim::InsertRow(table, row, true); targetRow = row; targetCol = 0; break;
-        case jrim::Command::RowBelow:
-            jrim::InsertRow(table, row, false); targetRow = row + 1; targetCol = 0; break;
-        case jrim::Command::RowDelete:
-            jrim::DeleteRow(table, row); targetRow = row; targetCol = 0; break;
-        case jrim::Command::ColLeft:
-            jrim::InsertColumn(table, col, true); break;
-        case jrim::Command::ColRight:
-            jrim::InsertColumn(table, col, false); targetCol = col + 1; break;
-        case jrim::Command::ColDelete:
-            jrim::DeleteColumn(table, col); break;
-        default: return;
-    }
-    targetRow = std::min(targetRow, table.rows.empty() ? 0 : table.rows.size() - 1);
-    targetCol = std::min(targetCol, table.header.empty() ? 0 : table.header.size() - 1);
-    const std::string serialized = jrim::SerializeTable(table);
-    const size_t line = table.rows.empty() ? 0 : targetRow + 2;
-    const size_t cell = TableCellOffset(serialized, line, targetCol);
-
-    state.EditAt(block.start, block.end - block.start, serialized);
-    state.caret = block.start + cell;
-    state.selAnchor = static_cast<size_t>(-1);
-    state.tableRow = targetRow;
-    state.tableCol = targetCol;
 }
 
 } // namespace
@@ -319,14 +281,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                     L"标题栏分屏图标在源码 / 即时 / 分栏三种模式间循环切换；文件/编辑/视图菜单包含全部命令；"
                     L"支持拖拽 md 文件到窗口打开。",
                     L"Jmark 快捷键", MB_OK | MB_ICONINFORMATION);
-                break;
-            case Command::RowAbove: case Command::RowBelow: case Command::RowDelete:
-            case Command::ColLeft: case Command::ColRight: case Command::ColDelete:
-                ApplyTableCommand(*state, cmd);
-                if (source) {
-                    host->FocusWidget(source.get());
-                    source->RevealCaret();
-                }
                 break;
         }
         if (auto* root = host->Window()) InvalidateRect(root, nullptr, FALSE);
@@ -593,14 +547,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 wui::PopupMenuItem findItem;
                 findItem.text = L"查找 / 替换 / 标记"; findItem.hint = L"Ctrl+F";
                 findItem.command = command(openFind);
-                items = {undoItem, redoItem, separator(), findItem, separator(),
-                         menuItem(L"在上方插入行", nullptr, Command::RowAbove),
-                         menuItem(L"在下方插入行", nullptr, Command::RowBelow),
-                         menuItem(L"删除当前行", nullptr, Command::RowDelete),
-                         separator(),
-                         menuItem(L"在左侧插入列", nullptr, Command::ColLeft),
-                         menuItem(L"在右侧插入列", nullptr, Command::ColRight),
-                         menuItem(L"删除当前列", nullptr, Command::ColDelete)};
+                items = {undoItem, redoItem, separator(), findItem};
                 break;
             }
             case 2: { // 视图
@@ -626,15 +573,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 items = {menuItem(L"快捷键与帮助", nullptr, Command::Help), syntax, about};
                 break;
             }
-            case 4: // 表格
-                items = {menuItem(L"在上方插入行", nullptr, Command::RowAbove),
-                         menuItem(L"在下方插入行", nullptr, Command::RowBelow),
-                         menuItem(L"删除当前行", nullptr, Command::RowDelete),
-                         separator(),
-                         menuItem(L"在左侧插入列", nullptr, Command::ColLeft),
-                         menuItem(L"在右侧插入列", nullptr, Command::ColRight),
-                         menuItem(L"删除当前列", nullptr, Command::ColDelete)};
-                break;
             default: return;
         }
         host->ShowMenu(std::move(items), anchor);
@@ -776,7 +714,78 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         host->ShowMenu(std::move(items), anchor);
     };
 
+    // --- table editing helpers -------------------------------------------------
+    // The preview (instant mode and split preview) exposes table cell selection
+    // and a PingCode-style table context menu. These helpers parse the table
+    // block, mutate the pure TableData and write the serialised Markdown back in
+    // one edit, keeping the caret and the selected cell range in step.
+    auto loadTableAt = [&](size_t blockIndex, jrim::TableData& table) -> bool {
+        if (blockIndex >= state->doc.blocks.size()) return false;
+        const jrim::Block block = state->doc.blocks[blockIndex];
+        if (block.kind != jrim::BlockKind::Table || block.end <= block.start) return false;
+        table = jrim::ParseTable(state->buffer.Slice(block.start, block.end - block.start));
+        return !table.header.empty();
+    };
+    auto setTableSelection = [&](size_t blockIndex, const jrim::TableCellRange& range) {
+        state->tableSelActive = true;
+        state->tableSelBlock = blockIndex;
+        state->tableSelRow0 = range.row0;
+        state->tableSelCol0 = range.col0;
+        state->tableSelRow1 = range.row1;
+        state->tableSelCol1 = range.col1;
+        state->tableRow = range.row0;
+        state->tableCol = range.col0;
+    };
+    auto commitTable = [&](size_t blockIndex, const jrim::TableData& table,
+                           const jrim::TableCellRange& sel) {
+        if (blockIndex >= state->doc.blocks.size()) return;
+        const jrim::Block block = state->doc.blocks[blockIndex];
+        if (block.kind != jrim::BlockKind::Table || block.end <= block.start) return;
+        jrim::TableCellRange range = sel;
+        range.Normalize();
+        const std::string serialized = jrim::SerializeTable(table);
+        // Visual row 0 is the header (line 0), visual row N is line N+1
+        // (line 1 is the | --- | delimiter).
+        const size_t line = range.row0 == 0 ? 0 : range.row0 + 1;
+        const size_t cell = TableCellOffset(serialized, line, range.col0);
+        state->EditAt(block.start, block.end - block.start, serialized);
+        state->caret = block.start + cell;
+        state->selAnchor = static_cast<size_t>(-1);
+        state->ParseBudget(2000, 4.0);
+        setTableSelection(blockIndex, range);
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+    auto currentTableSelection = [&](jrim::TableData& table,
+                                     jrim::TableCellRange& range) -> bool {
+        if (!state->tableSelActive) return false;
+        if (state->mode != Mode::Preview && state->mode != Mode::Split) return false;
+        if (!loadTableAt(state->tableSelBlock, table)) return false;
+        range.row0 = state->tableSelRow0;
+        range.col0 = state->tableSelCol0;
+        range.row1 = state->tableSelRow1;
+        range.col1 = state->tableSelCol1;
+        range.Normalize();
+        range.row0 = std::min(range.row0, table.rows.size());
+        range.row1 = std::min(range.row1, table.rows.size());
+        range.col0 = std::min(range.col0, table.header.size() - 1);
+        range.col1 = std::min(range.col1, table.header.size() - 1);
+        return range.row0 <= range.row1 && range.col0 <= range.col1;
+    };
+
     auto copySelection = [&](bool cut) {
+        {
+            jrim::TableData table;
+            jrim::TableCellRange range;
+            if (currentTableSelection(table, range)) {
+                const std::wstring tsv = jrim::TableRangeToTsv(table, range);
+                if (auto* cb = wui::ClipboardSystem::Get()) cb->SetText(tsv);
+                if (cut) {
+                    jrim::ClearTableRange(table, range);
+                    commitTable(state->tableSelBlock, table, range);
+                }
+                return;
+            }
+        }
         const size_t anchor = state->selAnchor == static_cast<size_t>(-1)
                                   ? state->caret : state->selAnchor;
         const size_t a = std::min(anchor, state->caret);
@@ -881,6 +890,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return files;
     };
     auto pasteText = [&]() {
+        {
+            jrim::TableData table;
+            jrim::TableCellRange range;
+            if (currentTableSelection(table, range)) {
+                if (auto* cb = wui::ClipboardSystem::Get()) {
+                    const std::wstring text = cb->GetText();
+                    if (!text.empty()) {
+                        const jrim::TableCellRange pasted =
+                            jrim::PasteTableTsv(table, range.row0, range.col0, text);
+                        commitTable(state->tableSelBlock, table, pasted);
+                        return;
+                    }
+                }
+            }
+        }
         // A screenshot on the clipboard becomes an attachment rather than text.
         if (ClipboardHasImage() && requireSavedDoc()) {
             const auto assets = assetsDirForDoc();
@@ -935,8 +959,170 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         add(L"插入图片…", insertImageFromFile);
         host->ShowMenu(std::move(items), anchor);
     };
+    // PingCode-style table context menu for the preview surfaces. Items act on
+    // the right-clicked cell and on the current cell-range selection.
+    auto showTableMenu = [&](wui::Point anchor) {
+        const size_t blockIndex = state->tableBlock;
+        jrim::TableData table;
+        if (!loadTableAt(blockIndex, table)) {
+            showInsertMenu(anchor);
+            return;
+        }
+        const size_t row = std::min(state->tableRow, table.rows.size());
+        const size_t col = std::min(state->tableCol, table.header.size() - 1);
+        jrim::TableCellRange sel;
+        sel.row0 = state->tableSelRow0;
+        sel.col0 = state->tableSelCol0;
+        sel.row1 = state->tableSelRow1;
+        sel.col1 = state->tableSelCol1;
+        sel.Normalize();
+        sel.row0 = std::min(sel.row0, table.rows.size());
+        sel.row1 = std::min(sel.row1, table.rows.size());
+        sel.col0 = std::min(sel.col0, table.header.size() - 1);
+        sel.col1 = std::min(sel.col1, table.header.size() - 1);
+
+        std::vector<wui::PopupMenuItem> items;
+        auto add = [&](const wchar_t* text, const wchar_t* icon, bool enabled,
+                       std::function<void()> fn) {
+            wui::PopupMenuItem item;
+            item.kind = wui::PopupMenuItem::Kind::Command;
+            item.text = text;
+            item.icon = wui::WideToUtf8(icon);
+            item.enabled = enabled;
+            item.command = command(std::move(fn));
+            items.push_back(std::move(item));
+        };
+        auto addSep = [&]() { items.push_back(separator()); };
+
+        add(L"向下插入 1 行", L"↓", true, [&, blockIndex, row]() {
+            jrim::TableData t;
+            if (!loadTableAt(blockIndex, t)) return;
+            const size_t r = std::min(row, t.rows.size());
+            size_t newRow = 0;
+            if (r == 0) { jrim::InsertRow(t, 0, true); newRow = 1; }
+            else { jrim::InsertRow(t, r - 1, false); newRow = r + 1; }
+            newRow = std::min(newRow, t.rows.size());
+            commitTable(blockIndex, t, {newRow, 0, newRow, 0});
+        });
+        add(L"向左插入 1 列", L"←", true, [&, blockIndex, row, col]() {
+            jrim::TableData t;
+            if (!loadTableAt(blockIndex, t)) return;
+            const size_t r = std::min(row, t.rows.size());
+            const size_t c = std::min(col, t.header.size() - 1);
+            jrim::InsertColumn(t, c, true);
+            commitTable(blockIndex, t, {r, c, r, c});
+        });
+        add(L"向右插入 1 列", L"→", true, [&, blockIndex, row, col]() {
+            jrim::TableData t;
+            if (!loadTableAt(blockIndex, t)) return;
+            const size_t r = std::min(row, t.rows.size());
+            const size_t c = std::min(col, t.header.size() - 1);
+            jrim::InsertColumn(t, c, false);
+            const size_t nc = std::min(c + 1, t.header.size() - 1);
+            commitTable(blockIndex, t, {r, nc, r, nc});
+        });
+        addSep();
+        add(L"清空选中区域", L"×", true, [&, blockIndex, sel]() {
+            jrim::TableData t;
+            if (!loadTableAt(blockIndex, t)) return;
+            jrim::ClearTableRange(t, sel);
+            commitTable(blockIndex, t, sel);
+        });
+        addSep();
+        add(L"删除所在行", L"−", row >= 1, [&, blockIndex, row, col]() {
+            if (row < 1) return;
+            jrim::TableData t;
+            if (!loadTableAt(blockIndex, t) || row - 1 >= t.rows.size()) return;
+            jrim::DeleteRow(t, row - 1);
+            const size_t nr = std::min(row, t.rows.size());
+            const size_t c = std::min(col, t.header.size() - 1);
+            commitTable(blockIndex, t, {nr, c, nr, c});
+        });
+        add(L"删除所在列", L"−", table.header.size() > 1,
+            [&, blockIndex, row, col]() {
+                jrim::TableData t;
+                if (!loadTableAt(blockIndex, t) || t.header.size() <= 1) return;
+                const size_t r = std::min(row, t.rows.size());
+                const size_t c = std::min(col, t.header.size() - 1);
+                jrim::DeleteColumn(t, c);
+                const size_t nc = std::min(c, t.header.size() - 1);
+                commitTable(blockIndex, t, {r, nc, r, nc});
+            });
+        addSep();
+        add(L"删除表格", L"×", true, [&, blockIndex]() {
+            if (blockIndex >= state->doc.blocks.size()) return;
+            const jrim::Block block = state->doc.blocks[blockIndex];
+            if (block.kind != jrim::BlockKind::Table || block.end <= block.start) return;
+            const size_t at = block.start;
+            state->EditAt(block.start, block.end - block.start, "");
+            state->caret = std::min(at, state->buffer.Size());
+            state->selAnchor = static_cast<size_t>(-1);
+            state->tableSelActive = false;
+            state->ParseBudget(2000, 4.0);
+            if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+        });
+        host->ShowMenu(std::move(items), anchor);
+    };
+    // Code block language picker: the preview paints a clickable pill at the
+    // top-right of every code block (Mermaid included). Picking an entry
+    // rewrites the opening fence line through AppState, so highlighting, the
+    // Mermaid detector, undo and the dirty flag all follow the edit.
+    auto showLanguageMenu = [&](size_t blockIndex, wui::Point anchor) {
+        if (blockIndex >= state->doc.blocks.size()) return;
+        const jrim::Block block = state->doc.blocks[blockIndex];
+        if (block.kind != jrim::BlockKind::Code) return;
+        std::string current = block.language;
+        std::transform(current.begin(), current.end(), current.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto sameLanguage = [&](const char* id) {
+            const std::string want = id;
+            if (want.empty()) return current.empty();
+            if (current == want) return true;
+            if (want == "cpp") {
+                return current == "c++" || current == "c" ||
+                       current == "h" || current == "hpp";
+            }
+            if (want == "python") return current == "py";
+            if (want == "javascript") {
+                return current == "js" || current == "ts" || current == "typescript";
+            }
+            if (want == "rust") return current == "rs";
+            return false;
+        };
+        struct Choice {
+            const char* id;
+            const wchar_t* label;
+        };
+        static const Choice kChoices[] = {
+            {"", L"纯文本"},        {"cpp", L"cpp"},
+            {"python", L"python"},  {"javascript", L"javascript"},
+            {"java", L"java"},      {"go", L"go"},
+            {"rust", L"rust"},      {"sql", L"sql"},
+            {"json", L"json"},      {"mermaid", L"mermaid"},
+        };
+        std::vector<wui::PopupMenuItem> items;
+        wui::PopupMenuItem header;
+        header.kind = wui::PopupMenuItem::Kind::Header;
+        header.text = L"代码块语言";
+        items.push_back(std::move(header));
+        for (const Choice& choice : kChoices) {
+            wui::PopupMenuItem item;
+            item.kind = wui::PopupMenuItem::Kind::Command;
+            item.text = choice.label;
+            if (sameLanguage(choice.id)) item.icon = wui::WideToUtf8(L"✓");
+            item.command = command([&, blockIndex, id = std::string(choice.id)]() {
+                if (state->SetCodeLanguage(blockIndex, id)) {
+                    if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+                }
+            });
+            items.push_back(std::move(item));
+        }
+        host->ShowMenu(std::move(items), anchor);
+    };
     source->OnContextMenuRequest = showInsertMenu;
     preview->OnContextMenuRequest = showInsertMenu;
+    preview->OnTableContextMenuRequest = showTableMenu;
+    preview->OnCodeLanguageRequest = showLanguageMenu;
     source->OnPaste = [pasteText]() { pasteText(); };
     openFind = [&]() {
         state->findOpen = true;
