@@ -115,6 +115,10 @@ struct AppState {
     size_t tableSelCol0 = 0;
     size_t tableSelRow1 = 0;
     size_t tableSelCol1 = 0;
+    // True while the drag is selecting characters inside one cell (selAnchor /
+    // caret) rather than a rectangular range of cells. Copy then uses the text
+    // selection instead of serialising whole cells to TSV.
+    bool tableTextSel = false;
 
     // Math / Mermaid block whose source is being edited in the preview. While
     // set, the block shows its source above the rendered result; clicking any

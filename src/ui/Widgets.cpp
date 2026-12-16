@@ -1554,6 +1554,7 @@ void SourceEditorWidget::OnContextMenu(const wui::Point& p) {
 
 void SourceEditorWidget::OnPointerDown(const wui::Point& p) {
     state_->tableSelActive = false;
+    state_->tableTextSel = false;
     if (InScrollbar(Bounds(), p, ContentHeight())) {
         const ScrollGeom g = ScrollGeomFor(Bounds(), state_->sourceScroll, ContentHeight());
         if (g.thumb.Contains(p)) {
@@ -2437,6 +2438,7 @@ void PreviewWidget::OnContextMenu(const wui::Point& p) {
         if (!state_->tableSelActive || state_->tableSelBlock != cell.block ||
             cell.row < r0 || cell.row > r1 || cell.col < c0 || cell.col > c1) {
             state_->tableSelActive = true;
+            state_->tableTextSel = false;
             state_->tableSelBlock = cell.block;
             state_->tableSelRow0 = state_->tableSelRow1 = cell.row;
             state_->tableSelCol0 = state_->tableSelCol1 = cell.col;
@@ -2453,6 +2455,7 @@ void PreviewWidget::OnContextMenu(const wui::Point& p) {
         }
     } else {
         state_->tableSelActive = false;
+        state_->tableTextSel = false;
     }
     if (OnContextMenuRequest) OnContextMenuRequest(p);
 }
@@ -2484,6 +2487,7 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
         state_->tableRow = cell.row;
         state_->tableCol = cell.col;
         state_->tableSelActive = true;
+        state_->tableTextSel = false;
         state_->tableSelBlock = cell.block;
         state_->tableSelRow0 = state_->tableSelRow1 = cell.row;
         state_->tableSelCol0 = state_->tableSelCol1 = cell.col;
@@ -2498,6 +2502,7 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
         return;
     }
     state_->tableSelActive = false;
+    state_->tableTextSel = false;
     if ((state_->mode == Mode::Preview || state_->mode == Mode::Split) &&
         p.x >= TextLeft() && p.x <= TextLeft() + TextWidth()) {
         state_->caret = CaretFromPoint(p);
@@ -2542,10 +2547,32 @@ void PreviewWidget::OnPointerMove(const wui::Point& p) {
                                         table_.rect.Bottom() - 0.5f);
             const Hot cell = TableCellAt(cx, cy);
             if (cell.block != static_cast<size_t>(-1)) {
-                if (cell.row != state_->tableSelRow1 || cell.col != state_->tableSelCol1) {
-                    state_->tableSelRow1 = cell.row;
-                    state_->tableSelCol1 = cell.col;
-                    Invalidate(wui::AffectsRender);
+                const bool atStart = cell.row == state_->tableSelRow0 &&
+                                     cell.col == state_->tableSelCol0;
+                if (atStart) {
+                    // A drag inside the cell the press started in selects that
+                    // cell's characters (selAnchor .. caret) instead of growing
+                    // a rectangular cell range.
+                    if (!state_->tableTextSel) {
+                        state_->tableTextSel = true;
+                        state_->selAnchor = state_->caret;
+                    }
+                    const size_t before = state_->caret;
+                    state_->caret = TableCellCaret(cell, wui::Point{cx, cy});
+                    if (state_->caret != before) {
+                        SyncCaretView();
+                        Invalidate(wui::AffectsRender);
+                    }
+                } else {
+                    if (state_->tableTextSel) {
+                        state_->tableTextSel = false;
+                        state_->selAnchor = static_cast<size_t>(-1);
+                    }
+                    if (cell.row != state_->tableSelRow1 || cell.col != state_->tableSelCol1) {
+                        state_->tableSelRow1 = cell.row;
+                        state_->tableSelCol1 = cell.col;
+                        Invalidate(wui::AffectsRender);
+                    }
                 }
                 return;
             }
@@ -2667,6 +2694,7 @@ bool PreviewWidget::OnKeyDown(int vk, int modifiers) {
         state_->caret = state_->buffer.Size();
         state_->selAnchor = 0;
         state_->tableSelActive = false;
+        state_->tableTextSel = false;
         Invalidate(wui::AffectsRender);
         return true;
     }
@@ -2961,8 +2989,12 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             };
             // Cell-range selection (drag across cells) is painted as a translucent
             // band per selected cell plus one accent border around the whole range.
+            // A character selection inside one cell is painted below as a text
+            // band; painting the whole-cell range on top of it would stack two
+            // translucent highlights and hide what was actually selected.
             bool selHere = (state_->mode == Mode::Preview || state_->mode == Mode::Split) &&
-                           state_->tableSelActive && state_->tableSelBlock == table_.block;
+                           state_->tableSelActive && state_->tableSelBlock == table_.block &&
+                           !state_->tableTextSel;
             size_t selR0 = 0, selR1 = 0, selC0 = 0, selC1 = 0;
             if (selHere) {
                 selR0 = std::min(state_->tableSelRow0, state_->tableSelRow1);
@@ -2977,6 +3009,23 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 palette.colors[static_cast<int>(wui::Token::Selection)];
             const wui::Color selFill{selBase.r, selBase.g, selBase.b, 0.34f,
                                      wui::Token::None};
+            // The character band sits alone (no cell fill under it), so make it
+            // stronger than the range fill to stay visible on light themes.
+            const wui::Color textSelFill{selBase.r, selBase.g, selBase.b, 0.68f,
+                                         wui::Token::None};
+            // A drag inside a single cell selects characters (selAnchor..caret)
+            // rather than whole cells; DrawSelectionRows skips table rows, so
+            // paint that range here, over the cell background and under the text.
+            const bool textSelHere = (state_->mode == Mode::Preview ||
+                                      state_->mode == Mode::Split) &&
+                state_->tableTextSel && state_->tableSelActive &&
+                state_->tableSelBlock == table_.block &&
+                state_->selAnchor != static_cast<size_t>(-1) &&
+                state_->selAnchor != state_->caret;
+            const size_t textSelLo = textSelHere
+                ? std::min(state_->selAnchor, state_->caret) : 0;
+            const size_t textSelHi = textSelHere
+                ? std::max(state_->selAnchor, state_->caret) : 0;
             ctx.FillRect(rowRect(0), Token(wui::Token::ControlFill));
             for (size_t r = 0; r < visualRows; ++r) {
                 const wui::Rect rr = rowRect(r);
@@ -3006,6 +3055,44 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                     // Clip each cell so an over-long token cannot paint over the
                     // neighbouring column or row.
                     ctx.PushClip(wui::Rect{colX[c] + kTableCellPadX, rr.y, cellW, rr.h});
+                    if (textSelHere && !cellLines[r][c].empty()) {
+                        const size_t srcLine = r == 0 ? block.lineBegin
+                                                      : block.lineBegin + 1 + r;
+                        if (srcLine < state_->buffer.LineCount()) {
+                            const std::string lineText = state_->buffer.Line(srcLine);
+                            const auto spans = TableCellSpans(lineText);
+                            if (c < spans.size()) {
+                                const size_t lineBase = state_->buffer.LineStart(srcLine);
+                                const size_t cellBegin = lineBase + spans[c].contentBegin;
+                                const size_t cellEnd = lineBase + spans[c].contentEnd;
+                                const size_t from = std::max(textSelLo, cellBegin);
+                                const size_t to = std::min(textSelHi, cellEnd);
+                                if (to > from) {
+                                    const int weight = header ? wui::WeightSemiBold
+                                                              : wui::WeightNormal;
+                                    const std::wstring full = Widen(state_->buffer.Slice(
+                                        cellBegin, cellEnd - cellBegin));
+                                    const float fullW = MeasureText(
+                                        full, kTableCellSize, weight, kUi);
+                                    float xStart = colX[c] + kTableCellPadX;
+                                    if (align == wui::TextAlign::Center)
+                                        xStart += std::max(0.0f, (cellW - fullW) * 0.5f);
+                                    else if (align == wui::TextAlign::Right)
+                                        xStart += std::max(0.0f, cellW - fullW);
+                                    const std::wstring before = Widen(state_->buffer.Slice(
+                                        cellBegin, from - cellBegin));
+                                    const std::wstring picked = Widen(state_->buffer.Slice(
+                                        from, to - from));
+                                    const float x0 = xStart + MeasureText(
+                                        before, kTableCellSize, weight, kUi);
+                                    const float bw = MeasureText(
+                                        picked, kTableCellSize, weight, kUi);
+                                    ctx.FillRect(wui::Rect{x0, rr.y + cellPadY - 3.0f,
+                                                           bw, lineH + 6.0f}, textSelFill);
+                                }
+                            }
+                        }
+                    }
                     for (size_t line = 0; line < cellLines[r][c].size(); ++line) {
                         // Each wrapped line gets its own run; the rect is slightly
                         // taller than the slot because DrawText clips to the rect

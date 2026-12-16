@@ -56,6 +56,7 @@ void AppState::SetText(std::string text, bool resetUndo) {
     previewScroll = 0.0f;
     activeVerbatim = static_cast<size_t>(-1);
     tableSelActive = false;
+    tableTextSel = false;
     tableSelBlock = 0;
     tableSelRow0 = tableSelCol0 = 0;
     tableSelRow1 = tableSelCol1 = 0;
@@ -132,6 +133,7 @@ void AppState::Restore(const DocSnapshot& s) {
     tableRow = s.tableRow;
     tableCol = s.tableCol;
     tableSelActive = false;
+    tableTextSel = false;
     tableSelBlock = 0;
     tableSelRow0 = tableSelCol0 = 0;
     tableSelRow1 = tableSelCol1 = 0;

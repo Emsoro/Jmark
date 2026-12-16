@@ -746,6 +746,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     };
     auto setTableSelection = [&](size_t blockIndex, const jrim::TableCellRange& range) {
         state->tableSelActive = true;
+        state->tableTextSel = false;
         state->tableSelBlock = blockIndex;
         state->tableSelRow0 = range.row0;
         state->tableSelCol0 = range.col0;
@@ -794,7 +795,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         {
             jrim::TableData table;
             jrim::TableCellRange range;
-            if (currentTableSelection(table, range)) {
+            if (!state->tableTextSel && currentTableSelection(table, range)) {
                 const std::wstring tsv = jrim::TableRangeToTsv(table, range);
                 if (auto* cb = wui::ClipboardSystem::Get()) cb->SetText(tsv);
                 if (cut) {
@@ -911,7 +912,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         {
             jrim::TableData table;
             jrim::TableCellRange range;
-            if (currentTableSelection(table, range)) {
+            if (!state->tableTextSel && currentTableSelection(table, range)) {
                 if (auto* cb = wui::ClipboardSystem::Get()) {
                     const std::wstring text = cb->GetText();
                     if (!text.empty()) {

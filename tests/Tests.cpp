@@ -1946,6 +1946,66 @@ TEST("preview: dragging across table cells selects a range for copy") {
     CHECK(!state->tableSelActive);
 }
 
+TEST("preview: dragging inside one cell selects its characters, not the cell range") {
+    InstallServices();
+    auto state = MakeState(
+        "| 甲乙丙丁 | 戊己 |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext warm;
+    preview.PaintTree(warm, palette);
+
+    // Header row, first cell. A press starts a cell selection; moving inside
+    // that same cell must switch to a character selection (selAnchor/caret).
+    preview.OnPointerDown(wui::Point{80.0f, 30.0f});
+    CHECK(state->tableSelActive);
+    CHECK(!state->tableTextSel);
+    CHECK_EQ(state->selAnchor, static_cast<size_t>(-1));
+    const size_t start = state->caret;
+
+    preview.OnPointerMove(wui::Point{140.0f, 30.0f});
+    CHECK(state->tableTextSel);
+    CHECK_EQ(state->selAnchor, start);
+    CHECK(state->caret > start);
+    CHECK_EQ(state->tableSelRow0, 0u);
+    CHECK_EQ(state->tableSelRow1, 0u);
+    preview.OnPointerUp(wui::Point{140.0f, 30.0f});
+
+    // DrawSelectionRows skips table rows, so PaintBlock must paint the
+    // character range itself. Compare paints with and without the flag.
+    wui::RecordingPaintContext withSel;
+    preview.PaintTree(withSel, palette);
+    state->tableTextSel = false;
+    wui::RecordingPaintContext withoutSel;
+    preview.PaintTree(withoutSel, palette);
+    state->tableTextSel = true;
+    int added = 0;
+    float tallest = 0.0f;
+    AddedFills(withoutSel.Text(), withSel.Text(), &added, &tallest);
+    CHECK(added >= 1);
+    // The whole-cell range highlight and its accent border must NOT be painted
+    // on top of the character band, otherwise the two translucent fills overlap.
+    const auto strokeCount = [](const std::string& text) {
+        size_t n = 0, pos = 0;
+        while ((pos = text.find("stroke ", pos)) != std::string::npos) { ++n; pos += 7; }
+        return n;
+    };
+    CHECK(strokeCount(withSel.Text()) < strokeCount(withoutSel.Text()));
+
+    // Moving into another cell returns to range selection.
+    preview.OnPointerDown(wui::Point{80.0f, 30.0f});
+    preview.OnPointerMove(wui::Point{430.0f, 70.0f});
+    CHECK(!state->tableTextSel);
+    CHECK_EQ(state->selAnchor, static_cast<size_t>(-1));
+}
+
 TEST("preview: right-clicking a table cell opens the table menu") {
     InstallServices();
     auto state = MakeState(
