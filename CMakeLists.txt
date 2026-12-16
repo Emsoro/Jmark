@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.3.2.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.3.3.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -98,6 +98,7 @@ target_link_libraries(Jmark PRIVATE wui_framework)
 # main.cpp (wWinMain) and the Win32 host are deliberately not linked.
 add_executable(JmarkTests
     tests/Tests.cpp
+    src/app/Persist.cpp
     src/md/Buffer.cpp
     src/md/Parser.cpp
     src/md/Highlight.cpp

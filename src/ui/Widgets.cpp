@@ -865,8 +865,24 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
             x = area.x;
             y += lineH;
         }
+        // Strip the trailing whitespace consumed with the word: an explicit
+        // newline would hand DWrite a two-line run centred half a row too high.
+        // `width` still advances x (and bounds links) so hit-testing is unchanged.
+        std::wstring painted = word;
+        while (!painted.empty() && (painted.back() == L' ' || painted.back() == L'\t' ||
+                                    painted.back() == L'\r' || painted.back() == L'\n')) {
+            painted.pop_back();
+        }
         const wui::Rect r{x, y, width, lineH};
-        ctx.DrawText(word, r, color, fontSize, weight, wui::TextAlign::Left, family);
+        if (!painted.empty()) {
+            // DWrite wraps inside the draw rect, and a rect exactly as wide as
+            // MeasureText reported can round down just enough to push the last
+            // glyph onto a second row ("驱动方式" became "驱动方" / "式"). Give
+            // the draw rect a little slack; the glyphs themselves still occupy
+            // `width`, so only the (empty) right edge grows.
+            ctx.DrawText(painted, wui::Rect{x, y, width + 8.0f, lineH}, color,
+                         fontSize, weight, wui::TextAlign::Left, family);
+        }
         if (flags & 4) {
             ctx.DrawLine(wui::Point{x, y + lineH * 0.5f}, wui::Point{x + width, y + lineH * 0.5f},
                          color, 1.0f);

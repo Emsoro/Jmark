@@ -232,10 +232,8 @@ JsonValue ParseJson(const std::string& text) {
     return parser.Value();
 }
 
-PersistSettings LoadSettings() {
+PersistSettings DeserializeSettings(const std::string& text) {
     PersistSettings result;
-    std::string text;
-    if (!ReadFile(JmarkDir() + L"\\settings.json", text)) return result;
     const JsonValue root = ParseJson(text);
     const int mode = static_cast<int>(root.NumberOr("mode", 1));
     if (mode >= 0 && mode <= 2) result.mode = static_cast<Mode>(mode);
@@ -260,10 +258,25 @@ PersistSettings LoadSettings() {
             }
         }
     }
+    if (const JsonValue* modes = root.Find("tabModes")) {
+        for (const auto& item : modes->array) {
+            if (item.kind != JsonValue::Kind::Number) continue;
+            const int value = static_cast<int>(item.number);
+            result.tabModes.push_back(value >= 0 && value <= 2
+                                          ? static_cast<Mode>(value) : Mode::Split);
+        }
+    }
     return result;
 }
 
-void SaveSettings(const PersistSettings& settings) {
+PersistSettings LoadSettings() {
+    PersistSettings result;
+    std::string text;
+    if (!ReadFile(JmarkDir() + L"\\settings.json", text)) return result;
+    return DeserializeSettings(text);
+}
+
+std::string SerializeSettings(const PersistSettings& settings) {
     std::string json = "{\n  \"theme\": " + std::to_string(static_cast<int>(settings.theme)) +
         ",\n  \"mode\": " + std::to_string(static_cast<int>(settings.mode)) +
         ",\n  \"splitRatio\": " + std::to_string(settings.splitRatio) +
@@ -281,8 +294,17 @@ void SaveSettings(const PersistSettings& settings) {
         if (i) json += ", ";
         json += QuoteJson(WideUtf8(settings.tabPaths[i]));
     }
+    json += "],\n  \"tabModes\": [";
+    for (size_t i = 0; i < settings.tabModes.size(); ++i) {
+        if (i) json += ", ";
+        json += std::to_string(static_cast<int>(settings.tabModes[i]));
+    }
     json += "]\n}\n";
-    WriteFileAtomic(JmarkDir() + L"\\settings.json", json);
+    return json;
+}
+
+void SaveSettings(const PersistSettings& settings) {
+    WriteFileAtomic(JmarkDir() + L"\\settings.json", SerializeSettings(settings));
 }
 
 std::vector<RecentEntry> LoadRecent() {

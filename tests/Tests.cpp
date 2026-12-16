@@ -33,6 +33,7 @@
 #include "Mermaid.h"
 #include "Model.h"
 #include "Parser.h"
+#include "Persist.h"
 #include "SoftwareRender.h"
 #include "Table.h"
 #include "TextInput.h"
@@ -2117,6 +2118,65 @@ TEST("shell render: the whole window paints into a recording context") {
     CHECK(recorder.OpCount() > 40); // title bar, tabs, sidebar, both editor panes, status bar
     CHECK(Contains(ops, "text \"大纲\""));
     CHECK(Contains(ops, "text \"目录\""));
+}
+
+TEST("preview: a short CJK paragraph draws with right-side slack") {
+    InstallServices();
+    auto state = MakeState("驱动方式"); // no trailing newline, like the reported file
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+
+    const std::string& ops = recorder.Text();
+    CHECK(Contains(ops, "驱动方式"));
+    // DWrite wraps inside the draw rect; a rect exactly as wide as MeasureText
+    // reported pushed the last glyph onto a second row ("驱动方" / "式"). The
+    // paint rect must carry right-side slack beyond the measured advance.
+    const float measured = static_cast<float>(wui::TextSystem::Get()->Measure(
+        L"驱动方式", 14.0f, wui::WeightNormal, L"Segoe UI").w);
+    float runW = -1.0f;
+    const size_t pos = ops.find("text \"驱动方式\"");
+    if (pos != std::string::npos) {
+        // Skip past the closing quote (Chinese text is multi-byte, so a fixed
+        // offset from `text "` would land inside a glyph).
+        const size_t quoteEnd = ops.find('"', pos + 6);
+        if (quoteEnd != std::string::npos) {
+            float x = 0, y = 0, w = 0, h = 0;
+            if (std::sscanf(ops.c_str() + quoteEnd + 2, "%f %f %f %f", &x, &y, &w, &h) == 4) runW = w;
+        }
+    }
+    CHECK(runW > 0.0f);
+    CHECK(runW >= measured + 4.0f);
+}
+
+TEST("workspace: each file keeps its own view mode across save/load") {
+    PersistSettings saved;
+    saved.mode = Mode::Source; // session-wide fallback, e.g. for an untitled tab
+    saved.activeTab = 1;       // the active file is b.md -> instant mode
+    saved.tabPaths = {L"C:\\notes\\a.md", L"C:\\notes\\b.md", L"C:\\notes\\c.md"};
+    saved.tabModes = {Mode::Source, Mode::Preview, Mode::Split};
+
+    const PersistSettings loaded = DeserializeSettings(SerializeSettings(saved));
+    CHECK_EQ(loaded.tabPaths.size(), loaded.tabModes.size());
+    CHECK_EQ(static_cast<int>(loaded.tabModes[0]), static_cast<int>(Mode::Source));
+    CHECK_EQ(static_cast<int>(loaded.tabModes[1]), static_cast<int>(Mode::Preview));
+    CHECK_EQ(static_cast<int>(loaded.tabModes[2]), static_cast<int>(Mode::Split));
+    CHECK_EQ(static_cast<int>(loaded.activeTab), 1);
+
+    // Settings written before per-file modes existed fall back to `mode`, and
+    // a corrupt mode value is treated as split rather than applied verbatim.
+    const PersistSettings legacy = DeserializeSettings(
+        "{\"mode\":2,\"tabPaths\":[\"C:/notes/a.md\"],\"activeTab\":0}");
+    CHECK(legacy.tabModes.empty());
+    CHECK_EQ(static_cast<int>(legacy.mode), static_cast<int>(Mode::Preview));
+    const PersistSettings odd = DeserializeSettings("{\"tabModes\":[0,9,-1]}");
+    CHECK_EQ(odd.tabModes.size(), static_cast<size_t>(3));
+    CHECK_EQ(static_cast<int>(odd.tabModes[1]), static_cast<int>(Mode::Split));
+    CHECK_EQ(static_cast<int>(odd.tabModes[2]), static_cast<int>(Mode::Split));
 }
 
 int main(int argc, char** argv) {

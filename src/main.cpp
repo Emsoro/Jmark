@@ -29,7 +29,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.3.2.0";
+constexpr wchar_t kAppVersion[] = L"2.3.3.0";
 
 constexpr wchar_t kMarkdownSyntaxHelp[] =
     L"标题        # 一级    ## 二级    ### 三级（最多六级）\n"
@@ -148,34 +148,48 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (!temp.OpenFile(path)) return DocSnapshot{};
         return temp.Capture();
     };
+    // Every file remembers its own view mode. tabModes is aligned with
+    // tabPaths; settings written before per-file modes existed fall back to
+    // the old single session-wide mode.
+    auto savedModeFor = [&](size_t index) -> Mode {
+        return index < settings.tabModes.size() ? settings.tabModes[index] : settings.mode;
+    };
     if (!startup.empty()) {
         // A path passed on the command line (or dragged onto the exe) must win
         // over the restored session. It is already loaded into `state`, so
         // keep that snapshot and never reopen the same file a second time.
         tabs.push_back(state->Capture());
         activeTab = 0;
-        for (const auto& path : settings.tabPaths) {
-            if (path == state->filePath) continue;
+        for (size_t i = 0; i < settings.tabPaths.size(); ++i) {
+            const auto& path = settings.tabPaths[i];
+            if (path == state->filePath) {
+                // The startup file was saved with a mode of its own too.
+                state->mode = savedModeFor(i);
+                tabs[0].mode = state->mode;
+                continue;
+            }
             DocSnapshot snapshot = snapshotFromFile(path);
-            if (!snapshot.filePath.empty()) tabs.push_back(std::move(snapshot));
+            if (!snapshot.filePath.empty()) {
+                snapshot.mode = savedModeFor(i);
+                tabs.push_back(std::move(snapshot));
+            }
         }
         // No Restore(): that would read the startup file back in byte-for-byte
         // and rebuild its line index all over again.
     } else {
-        if (!settings.tabPaths.empty()) {
-            for (const auto& path : settings.tabPaths) {
-                DocSnapshot snapshot = snapshotFromFile(path);
-                if (!snapshot.filePath.empty()) tabs.push_back(std::move(snapshot));
+        for (size_t i = 0; i < settings.tabPaths.size(); ++i) {
+            DocSnapshot snapshot = snapshotFromFile(settings.tabPaths[i]);
+            if (!snapshot.filePath.empty()) {
+                snapshot.mode = savedModeFor(i);
+                tabs.push_back(std::move(snapshot));
             }
         }
         if (tabs.empty()) tabs.push_back(state->Capture());
         activeTab = std::min(settings.activeTab, tabs.size() - 1);
         if (!settings.tabPaths.empty()) state->Restore(tabs[activeTab]);
     }
-    // The view mode and split position are session-wide, but a tab snapshot
-    // carries its own defaults; re-apply the saved ones so the app reopens in
-    // the mode the user left it in.
-    state->mode = settings.mode;
+    // Restoring the active tab already set its view mode; never overwrite it
+    // with a session-wide value. The split position is still session-wide.
     state->splitRatio = settings.splitRatio;
 
     auto dialogs = std::unique_ptr<wui::IFileDialogService>(wui::CreateWin32FileDialogService());
@@ -193,8 +207,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         out.sidebarOpen = state->sidebarOpen;
         out.sidebarPage = state->sidebarPage;
         out.menuExpanded = state->menuExpanded;
-        for (const auto& tab : tabs) {
-            if (!tab.filePath.empty()) out.tabPaths.push_back(tab.filePath);
+        for (size_t i = 0; i < tabs.size(); ++i) {
+            if (tabs[i].filePath.empty()) continue;
+            out.tabPaths.push_back(tabs[i].filePath);
+            // The mode buttons update `state` without refreshing the active
+            // snapshot, so read the active tab's mode from there.
+            out.tabModes.push_back(i == activeTab ? state->mode : tabs[i].mode);
         }
         if (host->Window()) {
             host->GetWindowFrame(out.winX, out.winY, out.winW, out.winH, out.maximized);

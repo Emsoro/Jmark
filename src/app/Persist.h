@@ -44,6 +44,11 @@ struct PersistSettings {
     int winX = 0, winY = 0, winW = 0, winH = 0;
     bool maximized = false;
     std::vector<std::wstring> tabPaths;
+    // View mode of each restored file, aligned with tabPaths. Saved separately
+    // from the session-wide `mode` so every file reopens in the view the user
+    // left it in (source / split / instant). Older settings files omit it and
+    // fall back to `mode`.
+    std::vector<Mode> tabModes;
 };
 
 struct RecentEntry {
@@ -60,6 +65,11 @@ struct DraftState {
     long long mtime = 0;
     long long at = 0;
 };
+
+// Pure JSON conversion, split out of the file I/O so the format (including
+// the per-tab modes) can be round-tripped in headless tests.
+PersistSettings DeserializeSettings(const std::string& text);
+std::string SerializeSettings(const PersistSettings& settings);
 
 PersistSettings LoadSettings();
 void SaveSettings(const PersistSettings& settings);
