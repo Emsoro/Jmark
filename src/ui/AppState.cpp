@@ -48,7 +48,7 @@ void AppState::SetText(std::string text, bool resetUndo) {
     parser = std::make_unique<Parser>(buffer, doc);
     appliedBlocks_ = 0;
     parsedBlocks = 0;
-    rows.Init(buffer.LineCount(), kLineHeight);
+    rows.Init(buffer.LineCount(), kPreviewRowHeight);
     caret = 0;
     selAnchor = static_cast<size_t>(-1);
     caretColumn = 0;
@@ -105,7 +105,7 @@ void AppState::Restore(const DocSnapshot& s) {
     parser = std::make_unique<Parser>(buffer, doc);
     appliedBlocks_ = 0;
     parsedBlocks = 0;
-    rows.Init(buffer.LineCount(), kLineHeight);
+    rows.Init(buffer.LineCount(), kPreviewRowHeight);
     filePath = s.filePath;
     fileName = s.fileName;
     dirty = s.dirty;
@@ -196,13 +196,13 @@ void AppState::InvalidateFrom(size_t firstLine) {
     // Keep the existing heights: RowFenwick::Resize is O(changed rows × log n)
     // and the parser re-applies the real heights for the re-parsed spans on the
     // next frame. A full Init() here made every keystroke O(total lines).
-    rows.Resize(lineCount, kLineHeight);
+    rows.Resize(lineCount, kPreviewRowHeight);
     if (oldLineCount != lineCount) {
         // A newline shifted every later line, so the cached heights from here on
         // belong to the old lines. A blank line could inherit a tall table row
         // and the preview showed a huge gap above it. Drop the suffix to the
         // default and let ParseBudget re-measure the blocks that live there.
-        rows.ResetFrom(start, kLineHeight);
+        rows.ResetFrom(start, kPreviewRowHeight);
     }
 }
 
@@ -404,8 +404,19 @@ bool AppState::ParseBudget(size_t maxLines, double maxMs) {
             rows.Update(b.lineBegin, 0.0f);
         } else {
             const size_t lines = std::max<size_t>(1, b.lineEnd - b.lineBegin);
-            float first = kLineHeight * static_cast<float>(lines);
-            if (b.kind == BlockKind::Heading) first += 6.0f * b.level;
+            float first;
+            if (b.kind == BlockKind::Paragraph || b.kind == BlockKind::Bullet ||
+                b.kind == BlockKind::Ordered || b.kind == BlockKind::Task ||
+                b.kind == BlockKind::Quote) {
+                // PaintBlock lays these out with a 22 DIP pitch and 6 DIP gap.
+                // Guessing the same height keeps a newly typed paragraph from
+                // growing its row (and shifting the rest of the document) on
+                // the first painted frame.
+                first = kPreviewRowHeight + kPreviewLinePitch * (lines - 1);
+            } else {
+                first = kLineHeight * static_cast<float>(lines);
+                if (b.kind == BlockKind::Heading) first += 6.0f * b.level;
+            }
             rows.Update(b.lineBegin, first);
             for (size_t l = b.lineBegin + 1; l < b.lineEnd && l < rows.Count(); ++l) {
                 rows.Update(l, 0.0f);

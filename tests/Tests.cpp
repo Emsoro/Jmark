@@ -2222,6 +2222,7 @@ TEST("workspace: each file keeps its own view mode across save/load") {
     saved.activeTab = 1;       // the active file is b.md -> instant mode
     saved.tabPaths = {L"C:\\notes\\a.md", L"C:\\notes\\b.md", L"C:\\notes\\c.md"};
     saved.tabModes = {Mode::Source, Mode::Preview, Mode::Split};
+    saved.statusMetricsVisible = false;
 
     const PersistSettings loaded = DeserializeSettings(SerializeSettings(saved));
     CHECK_EQ(loaded.tabPaths.size(), loaded.tabModes.size());
@@ -2229,6 +2230,7 @@ TEST("workspace: each file keeps its own view mode across save/load") {
     CHECK_EQ(static_cast<int>(loaded.tabModes[1]), static_cast<int>(Mode::Preview));
     CHECK_EQ(static_cast<int>(loaded.tabModes[2]), static_cast<int>(Mode::Split));
     CHECK_EQ(static_cast<int>(loaded.activeTab), 1);
+    CHECK(!loaded.statusMetricsVisible);
 
     // Settings written before per-file modes existed fall back to `mode`, and
     // a corrupt mode value is treated as split rather than applied verbatim.
@@ -2236,6 +2238,7 @@ TEST("workspace: each file keeps its own view mode across save/load") {
         "{\"mode\":2,\"tabPaths\":[\"C:/notes/a.md\"],\"activeTab\":0}");
     CHECK(legacy.tabModes.empty());
     CHECK_EQ(static_cast<int>(legacy.mode), static_cast<int>(Mode::Preview));
+    CHECK(legacy.statusMetricsVisible); // older settings keep metrics visible
     const PersistSettings odd = DeserializeSettings("{\"tabModes\":[0,9,-1]}");
     CHECK_EQ(odd.tabModes.size(), static_cast<size_t>(3));
     CHECK_EQ(static_cast<int>(odd.tabModes[1]), static_cast<int>(Mode::Split));
@@ -2498,9 +2501,9 @@ TEST("state: Enter above a table does not leave a giant blank line") {
     // huge empty band above the table (JmarkSample.md, after "#可能").
     state->EditAt(state->buffer.LineEnd(0), 0, "\n");
     state->ParseBudget(10000, 500.0);
-    CHECK_NEAR(state->rows.Get(1), static_cast<float>(AppState::kLineHeight), 1.0f);
-    CHECK_NEAR(state->rows.Get(2), static_cast<float>(AppState::kLineHeight), 1.0f);
-    CHECK_NEAR(state->rows.Get(3), static_cast<float>(AppState::kLineHeight), 1.0f);
+    CHECK_NEAR(state->rows.Get(1), AppState::kPreviewRowHeight, 1.0f);
+    CHECK_NEAR(state->rows.Get(2), AppState::kPreviewRowHeight, 1.0f);
+    CHECK_NEAR(state->rows.Get(3), AppState::kPreviewRowHeight, 1.0f);
     CHECK(state->rows.Get(4) > 40.0f); // the table header moved here
 }
 
@@ -2832,6 +2835,96 @@ TEST("shortcuts help card: aligned rows, selection and copy button") {
     help.OnPointerDown(wui::Point{758.0f, 514.0f});
     help.OnPointerUp(wui::Point{758.0f, 514.0f});
     CHECK(!help.Active());
+}
+
+TEST("status bar: counters keep a fixed width and the mode chip folds them away") {
+    InstallServices();
+    auto state = MakeState("正文\n");
+    state->menuExpanded = false;
+    state->mode = Mode::Preview;
+    StatusBarWidget bar(state);
+    bar.Arrange(wui::Rect{0.0f, 758.0f, 1000.0f, 42.0f});
+    const auto paint = [&]() {
+        wui::RecordingPaintContext recorder;
+        bar.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+        return recorder.Text();
+    };
+    const auto statusText = [](const std::string& ops) {
+        const size_t marker = ops.find(" 字符");
+        CHECK(marker != std::string::npos);
+        const size_t begin = ops.rfind("text \"", marker);
+        CHECK(begin != std::string::npos);
+        const size_t end = ops.find('"', begin + 6);
+        CHECK(end != std::string::npos);
+        return ops.substr(begin + 6, end - (begin + 6));
+    };
+
+    const std::string before = paint();
+    const size_t beforeLen = statusText(before).size();
+    const float chipX = bar.ModeChipRect().x;
+
+    // Typing changes several counters; none of them may resize the strip or
+    // drag the mode chip sideways.
+    state->EditAt(state->buffer.LineEnd(0), 0, "更多文字");
+    const std::string after = paint();
+    CHECK_EQ(statusText(after).size(), beforeLen);
+    CHECK_NEAR(bar.ModeChipRect().x, chipX, 0.5f);
+
+    // Clicking the chip folds / unfolds the metrics and reports the change so
+    // the host can persist it.
+    int toggles = 0;
+    bar.OnStatusToggle = [&]() { ++toggles; };
+    const auto clickChip = [&]() {
+        const wui::Rect chip = bar.ModeChipRect();
+        bar.OnPointerDown(wui::Point{chip.x + chip.w * 0.5f, chip.y + chip.h * 0.5f});
+        bar.OnPointerUp(wui::Point{chip.x + chip.w * 0.5f, chip.y + chip.h * 0.5f});
+    };
+    clickChip();
+    CHECK(!state->statusMetricsVisible);
+    CHECK_EQ(toggles, 1);
+    const std::string folded = paint();
+    CHECK(folded.find(" 字符") == std::string::npos);
+    CHECK(Contains(folded, "预览"));
+
+    clickChip();
+    CHECK(state->statusMetricsVisible);
+    CHECK_EQ(toggles, 2);
+    CHECK_EQ(statusText(paint()).size(), beforeLen);
+}
+
+TEST("preview: typing on a fresh empty line does not shift the rows below") {
+    InstallServices();
+    auto state = MakeState("第一行\n第二行\n");
+    state->mode = Mode::Preview;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    const auto paintFrame = [&]() {
+        wui::RecordingPaintContext frame;
+        preview.PaintTree(frame, MakeThemePalette(kDefaultTheme));
+    };
+
+    // Enter in the middle of the document inserts a blank line. Its row has no
+    // block, so it keeps the default preview row height.
+    state->EditAt(state->buffer.LineEnd(0), 0, "\n");
+    state->ParseBudget(10000, 500.0);
+    paintFrame();
+    const float blankH = state->rows.Get(1);
+    const float belowTop = state->rows.Prefix(2);
+
+    // Typing the first character turns the blank line into a paragraph block.
+    // The parser/measurement must agree on the row height, otherwise every row
+    // below drops by a few pixels on this one keystroke.
+    state->EditAt(state->buffer.LineStart(1), 0, "x");
+    paintFrame();
+    CHECK_NEAR(state->rows.Get(1), blankH, 0.5f);
+    CHECK_NEAR(state->rows.Prefix(2), belowTop, 0.5f);
+
+    // More characters on the same line do not change the layout either.
+    state->EditAt(state->buffer.LineEnd(1), 0, "yz");
+    paintFrame();
+    CHECK_NEAR(state->rows.Get(1), blankH, 0.5f);
+    CHECK_NEAR(state->rows.Prefix(2), belowTop, 0.5f);
 }
 
 TEST("mermaid: the starter flowchart inserted from the context menu is valid") {

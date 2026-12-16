@@ -329,6 +329,11 @@ public:
     void OnPointerMove(const wui::Point& p) override;
     std::function<void(int, wui::Point)> OnMenu;
     std::function<void()> OnMenuToggle;
+    std::function<void()> OnStatusToggle;
+
+    // Window-space rect of the leading mode chip in the right-hand status
+    // strip. Clicking it folds / unfolds the metrics.
+    wui::Rect ModeChipRect() const;
 
     // Fold/unfold feedback: the chevron spins and the mark bounces. The host
     // pumps this once per 16 ms frame while it returns true.
@@ -356,6 +361,7 @@ private:
     mutable size_t statusChars_ = 0;
     mutable Mode statusMode_ = Mode::Split;
     mutable bool statusMenu_ = false;
+    mutable bool statusVisible_ = true;
     mutable std::chrono::steady_clock::time_point statusTextAt_{};
 };
 

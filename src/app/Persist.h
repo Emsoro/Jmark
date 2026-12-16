@@ -40,6 +40,7 @@ struct PersistSettings {
     bool sidebarOpen = false;
     int sidebarPage = 0; // 0 = files, 1 = outline
     bool menuExpanded = true;
+    bool statusMetricsVisible = true;
     // Last window frame, in physical pixels. winW/winH == 0 means "not saved".
     int winX = 0, winY = 0, winW = 0, winH = 0;
     bool maximized = false;

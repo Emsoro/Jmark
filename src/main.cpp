@@ -124,6 +124,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     state->sidebarOpen = settings.sidebarOpen;
     state->sidebarPage = settings.sidebarPage;
     state->menuExpanded = settings.menuExpanded;
+    state->statusMetricsVisible = settings.statusMetricsVisible;
     auto snapshotFromFile = [](const std::wstring& path) {
         AppState temp;
         if (!temp.OpenFile(path)) return DocSnapshot{};
@@ -188,6 +189,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         out.sidebarOpen = state->sidebarOpen;
         out.sidebarPage = state->sidebarPage;
         out.menuExpanded = state->menuExpanded;
+        out.statusMetricsVisible = state->statusMetricsVisible;
         for (size_t i = 0; i < tabs.size(); ++i) {
             if (tabs[i].filePath.empty()) continue;
             out.tabPaths.push_back(tabs[i].filePath);
@@ -285,6 +287,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     auto splitter = std::make_shared<SplitterWidget>(state);
     auto status = std::make_shared<StatusBarWidget>(state);
     status->OnMenuToggle = [&]() {
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+    };
+    status->OnStatusToggle = [&]() {
         if (saveWorkspaceSettings) saveWorkspaceSettings();
     };
     auto findBar = std::make_shared<FindBarWidget>(state);

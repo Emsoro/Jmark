@@ -87,6 +87,9 @@ struct AppState {
     bool sidebarOpen = false;
     int sidebarPage = 0; // 0 = files, 1 = outline
     bool menuExpanded = true;
+    // Status bar: click the leading mode chip to fold away the right-hand
+    // metrics (characters / blocks / timings). Persisted across sessions.
+    bool statusMetricsVisible = true;
 
     size_t caret = 0;
     size_t selAnchor = static_cast<size_t>(-1);
@@ -169,7 +172,15 @@ struct AppState {
 
     void MarkDirty();
 
+    // Source editor pitch; the preview lays text out on its own rhythm.
     static constexpr float kLineHeight = 21.0f;
+    // Preview paragraph rows: 22 DIP text pitch + 6 DIP inter-block gap. A blank
+    // line has no block, so it must use the same height as an empty paragraph
+    // or typing the first character would grow the row and push everything
+    // below it down.
+    static constexpr float kPreviewLinePitch = 22.0f;
+    static constexpr float kPreviewRowGap = 6.0f;
+    static constexpr float kPreviewRowHeight = kPreviewLinePitch + kPreviewRowGap;
 
 private:
     void InvalidateFrom(size_t firstLine);

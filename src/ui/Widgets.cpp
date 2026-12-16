@@ -71,6 +71,16 @@ float ModeButtonX(float windowWidth) {
     return windowWidth - kWindowButtonsSpan - kModeButtonW - kModeButtonGap;
 }
 
+// Status counters change on every keystroke. Zero-padding each field keeps the
+// whole right-hand string (and therefore the mode chip in front of it) at a
+// fixed width, so typing never makes the status strip twitch.
+std::wstring FixedDigits(long long value, size_t width) {
+    if (value < 0) value = 0;
+    std::wstring digits = std::to_wstring(value);
+    if (digits.size() >= width) return digits;
+    return std::wstring(width - digits.size(), L'0') + digits;
+}
+
 // The title mark ships inside the executable: the bytes come from RCDATA (see
 // src/app.rc) and WIC decodes them in memory, so a released Jmark.exe runs with
 // no image file beside it.
@@ -3281,8 +3291,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             ctx.FillRect(wui::Rect{q.x, q.y, 3, q.h}, Token(wui::Token::Accent));
             float yy = y;
             const float used = LayoutSegments(ctx, source,
-                wui::Rect{q.x + 12, y, q.w - 12, 4000}, yy, 22.0f, kBodySize, theme,
-                nullptr, footnotes);
+                wui::Rect{q.x + 12, y, q.w - 12, 4000}, yy, AppState::kPreviewLinePitch,
+                kBodySize, theme, nullptr, footnotes);
             return std::max<float>(used, 26.0f) + 8.0f;
         }
         case BlockKind::Bullet:
@@ -3330,8 +3340,9 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             }
             float yy = y;
             LayoutSegments(ctx, source, wui::Rect{xx, y, left + avail - xx, 4000}, yy,
-                           22.0f, kBodySize, theme, nullptr, footnotes);
-            return std::max<float>(yy - y, 22.0f) + 6.0f;
+                           AppState::kPreviewLinePitch, kBodySize, theme, nullptr, footnotes);
+            return std::max<float>(yy - y, AppState::kPreviewLinePitch) +
+                   AppState::kPreviewRowGap;
         }
     }
 }
@@ -3442,7 +3453,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                 const std::string line = state_->buffer.Slice(start, end - start);
                 e.words = LayoutWords(line, start, TextLeft() + avail - e.textLeft,
                                       e.fontSize, e.weight, &footnotes);
-                e.pitch = 22.0f; // the text layout's fixed row pitch
+                e.pitch = AppState::kPreviewLinePitch; // the text layout's fixed row pitch
             }
             editRows_.push_back(std::move(e));
         }
@@ -3571,6 +3582,7 @@ StatusBarWidget::StatusBarWidget(std::shared_ptr<AppState> state) : state_(std::
 
 int StatusBarWidget::Hit(float x, float y) const {
     const wui::Rect b = Bounds();
+    if (ModeChipRect().Contains(wui::Point{x, y})) return 16;
     x -= b.x;
     y -= b.y;
     if (y < 0 || y > b.h) return 0;
@@ -3587,6 +3599,16 @@ int StatusBarWidget::Hit(float x, float y) const {
 
 void StatusBarWidget::OnPointerDown(const wui::Point& p) {
     pressed_ = Hit(p.x, p.y);
+    if (pressed_ == 16) {
+        // The leading mode chip doubles as the fold control for the metrics.
+        state_->statusMetricsVisible = !state_->statusMetricsVisible;
+        statusText_.clear();
+        statusTextWidth_ = 0.0f;
+        pressed_ = 0;
+        if (OnStatusToggle) OnStatusToggle();
+        Invalidate(wui::AffectsRender);
+        return;
+    }
     if (pressed_ == 14) {
         state_->menuExpanded = !state_->menuExpanded;
         // Folding only flips the chevron; the mark has its own toy.
@@ -3633,6 +3655,20 @@ bool StatusBarWidget::AdvanceAnimations(float dt) {
         busy = true;
     }
     return busy;
+}
+
+wui::Rect StatusBarWidget::ModeChipRect() const {
+    const wui::Rect b = Bounds();
+    const float statusX = state_->menuExpanded ? kMenuStart + kMenuStep * 4.0f - 4.0f
+                                               : kMenuStart;
+    const float statusW = b.w - statusX - 12.0f;
+    const wchar_t* mode = state_->mode == Mode::Source ? L"源码" :
+                          (state_->mode == Mode::Split ? L"分栏" : L"预览");
+    const float modeW = MeasureText(mode, 11.5f, wui::WeightNormal, kUi);
+    const float textW = state_->statusMetricsVisible ? statusTextWidth_ : modeW;
+    const float textStart = b.x + statusX + statusW - textW;
+    return wui::Rect{textStart - 4.0f, b.y + (b.h - 18.0f) * 0.5f,
+                     modeW + 8.0f, 18.0f};
 }
 
 void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
@@ -3735,15 +3771,22 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
     const auto now = std::chrono::steady_clock::now();
     const bool metricsChanged = statusWidth_ != statusW || statusLine_ != line ||
         statusCol_ != col || statusChars_ != chars || statusMode_ != state_->mode ||
-        statusMenu_ != state_->menuExpanded;
+        statusMenu_ != state_->menuExpanded || statusVisible_ != state_->statusMetricsVisible;
     if (metricsChanged || statusText_.empty() ||
         now - statusTextAt_ >= std::chrono::milliseconds(100)) {
-        std::wstring right = std::wstring(mode) + L"    行 " + std::to_wstring(line) +
-            L", 列 " + std::to_wstring(col) + L"    " + std::to_wstring(chars) + L" 字符    " +
-            std::to_wstring(state_->parsedBlocks) + L" 块    首屏 " +
-            std::to_wstring(static_cast<int>(state_->firstFrameMs)) + L" ms    解析 " +
-            std::to_wstring(static_cast<int>(state_->parseMs)) + L" ms    帧 " +
-            std::to_wstring(static_cast<int>(state_->frameMs)) + L" ms";
+        std::wstring right = std::wstring(mode);
+        if (state_->statusMetricsVisible) {
+            // Every number is padded to a fixed number of digits, so counting
+            // one more character while typing cannot change the width of the
+            // strip or drag the mode chip left and right.
+            right += L"    行 " + FixedDigits(static_cast<long long>(line), 4) +
+                L", 列 " + FixedDigits(static_cast<long long>(col), 4) + L"    " +
+                FixedDigits(static_cast<long long>(chars), 6) + L" 字符    " +
+                FixedDigits(static_cast<long long>(state_->parsedBlocks), 4) + L" 块    首屏 " +
+                FixedDigits(static_cast<long long>(state_->firstFrameMs), 4) + L" ms    解析 " +
+                FixedDigits(static_cast<long long>(state_->parseMs), 4) + L" ms    帧 " +
+                FixedDigits(static_cast<long long>(state_->frameMs), 4) + L" ms";
+        }
         // The status strip is a single line: when the window is narrow the tail
         // is ellipsised instead of wrapping onto a second row.
         if (MeasureText(right, 11.5f, wui::WeightNormal, kUi) > statusW) {
@@ -3761,16 +3804,17 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         statusChars_ = chars;
         statusMode_ = state_->mode;
         statusMenu_ = state_->menuExpanded;
+        statusVisible_ = state_->statusMetricsVisible;
         statusTextAt_ = now;
     }
     // Mode chip: a small tinted pill behind the leading 源码/分栏/预览 word.
-    const float textW = statusTextWidth_;
-    const float textStart = b.x + statusX + statusW - textW;
-    const float modeW = MeasureText(mode, 11.5f, wui::WeightNormal, kUi);
-    if (statusW > modeW + 16.0f) {
-        ctx.FillRoundRect(wui::Rect{textStart - 4.0f, b.y + (b.h - 18.0f) * 0.5f,
-                                    modeW + 8.0f, 18.0f}, 4.0f,
-                          Token(wui::Token::ControlFillHover));
+    // It doubles as the fold button for the right-hand metrics.
+    const wui::Rect chip = ModeChipRect();
+    if (statusW > chip.w + 8.0f) {
+        const bool chipHot = hover_ == 16 || pressed_ == 16;
+        ctx.FillRoundRect(chip, 4.0f,
+                          Token(chipHot ? wui::Token::ControlFill
+                                        : wui::Token::ControlFillHover));
     }
     ctx.DrawText(statusText_, wui::Rect{b.x + statusX, b.y, statusW, b.h},
                  Token(wui::Token::TextSecondary), 11.5f, wui::WeightNormal,

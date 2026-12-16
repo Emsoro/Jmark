@@ -246,6 +246,7 @@ PersistSettings DeserializeSettings(const std::string& text) {
     result.sidebarPage = static_cast<int>(std::clamp(root.NumberOr("sidebarPage", 0),
                                                      0.0, 1.0));
     result.menuExpanded = root.BoolOr("menuExpanded", true);
+    result.statusMetricsVisible = root.BoolOr("statusMetricsVisible", true);
     result.winX = static_cast<int>(root.NumberOr("winX", 0));
     result.winY = static_cast<int>(root.NumberOr("winY", 0));
     result.winW = static_cast<int>(root.NumberOr("winW", 0));
@@ -284,6 +285,7 @@ std::string SerializeSettings(const PersistSettings& settings) {
         ",\n  \"sidebarOpen\": " + (settings.sidebarOpen ? "true" : "false") +
         ",\n  \"sidebarPage\": " + std::to_string(settings.sidebarPage) +
         ",\n  \"menuExpanded\": " + (settings.menuExpanded ? "true" : "false") +
+        ",\n  \"statusMetricsVisible\": " + (settings.statusMetricsVisible ? "true" : "false") +
         ",\n  \"winX\": " + std::to_string(settings.winX) +
         ",\n  \"winY\": " + std::to_string(settings.winY) +
         ",\n  \"winW\": " + std::to_string(settings.winW) +
