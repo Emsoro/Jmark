@@ -101,7 +101,7 @@ public:
     bool Composing() const override { return !composition_.empty(); }
     void OnContextMenu(const wui::Point& p);
 
-    // Right-click insert menu (headings, links, images) anchored in window space.
+    // Right-click insert menu (headings, tables, links, images) anchored in window space.
     std::function<void(wui::Point)> OnContextMenuRequest;
 
     // Paste is delegated to the host so a clipboard image can be saved into the
@@ -175,7 +175,7 @@ public:
     // Outline clicks jump the page to the block that starts on `line`.
     void RevealLine(size_t line);
 
-    // Right-click insert menu (headings, links, images) anchored in window space.
+    // Right-click insert menu (headings, tables, links, images) anchored in window space.
     std::function<void(wui::Point)> OnContextMenuRequest;
     // Right-click on a table cell opens the table menu instead of the insert menu.
     std::function<void(wui::Point)> OnTableContextMenuRequest;
@@ -199,6 +199,7 @@ private:
         std::vector<float> colX;
         std::vector<float> rowY;
         std::vector<float> rowH;   // per-row height after wrapping cell text
+        std::vector<int> align;    // painted column alignment, for the cell caret
         size_t cols = 0;
         size_t rows = 0;
     };
@@ -419,6 +420,79 @@ private:
     bool pressedButton_ = false;
     std::shared_ptr<const wui::Bitmap> logo_;
     bool logoTried_ = false;
+};
+
+// ---------------------------------------------------------------------------
+// Help card: structured two-column reference (shortcuts or Markdown syntax) so
+// the examples line up regardless of the UI font. Body text is selectable with
+// the mouse and Ctrl+C / 复制所选 copies the selected range, not the whole page.
+// ---------------------------------------------------------------------------
+class HelpLayer final : public wui::OverlayLayer {
+public:
+    enum class Page { Shortcuts, Syntax };
+    explicit HelpLayer(Page page);
+
+    wui::Rect Bounds() const override { return bounds_; }
+    void SetBounds(const wui::Rect& bounds) { bounds_ = bounds; }
+    void Paint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) override;
+    bool OnPointerDown(const wui::Point& p) override;
+    void OnPointerUp(const wui::Point& p) override;
+    void OnPointerMove(const wui::Point& p) override;
+    bool OnKeyDown(int vk, int modifiers) override;
+    bool Active() const override { return active_; }
+    bool LightDismiss() const override { return false; }
+
+    // Plain-text form of the current selection (empty when nothing is selected).
+    std::wstring SelectedText() const;
+
+private:
+    struct SelPos {
+        size_t line = 0;
+        size_t ch = 0;
+    };
+    struct LineBox {
+        std::wstring text;
+        float x = 0.0f;
+        float y = 0.0f;
+        float h = 18.0f;
+        float fontSize = 12.5f;
+        int weight = 0;
+        bool mono = false;
+        wui::Token token = wui::Token::TextPrimary;
+    };
+    struct LabelBox {
+        std::wstring text;
+        float x = 0.0f;
+        float y = 0.0f;
+        float h = 18.0f;
+    };
+    struct Layout {
+        std::vector<LabelBox> labels;
+        std::vector<LineBox> lines;
+        float rule2Y = 0.0f;
+    };
+
+    wui::Rect Card() const;
+    wui::Rect CopyRect() const;
+    wui::Rect CloseRect() const;
+    Layout BuildLayout() const;
+    SelPos PosAt(const wui::Point& p, const Layout& layout) const;
+    float CharX(const LineBox& line, size_t ch) const;
+    bool HasSelection() const;
+    void CopySelection();
+    void ClearSelection();
+
+    Page page_;
+    wui::Rect bounds_{};
+    bool active_ = true;
+    bool hoverCopy_ = false;
+    bool pressedCopy_ = false;
+    bool hoverClose_ = false;
+    bool pressedClose_ = false;
+    bool copied_ = false;
+    bool selecting_ = false;
+    SelPos anchor_{};
+    SelPos focus_{};
 };
 
 // ---------------------------------------------------------------------------

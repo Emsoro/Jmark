@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -1962,21 +1963,23 @@ TEST("preview: dragging inside one cell selects its characters, not the cell ran
     wui::RecordingPaintContext warm;
     preview.PaintTree(warm, palette);
 
-    // Header row, first cell. A press starts a cell selection; moving inside
-    // that same cell must switch to a character selection (selAnchor/caret).
-    preview.OnPointerDown(wui::Point{80.0f, 30.0f});
+    // Header row, first cell. The header is centred, so the painted run starts
+    // around x=152; press inside the run and drag forward inside that same cell.
+    // A press starts a cell selection; moving inside it must switch to a
+    // character selection (selAnchor/caret).
+    preview.OnPointerDown(wui::Point{160.0f, 30.0f});
     CHECK(state->tableSelActive);
     CHECK(!state->tableTextSel);
     CHECK_EQ(state->selAnchor, static_cast<size_t>(-1));
     const size_t start = state->caret;
 
-    preview.OnPointerMove(wui::Point{140.0f, 30.0f});
+    preview.OnPointerMove(wui::Point{205.0f, 30.0f});
     CHECK(state->tableTextSel);
     CHECK_EQ(state->selAnchor, start);
     CHECK(state->caret > start);
     CHECK_EQ(state->tableSelRow0, 0u);
     CHECK_EQ(state->tableSelRow1, 0u);
-    preview.OnPointerUp(wui::Point{140.0f, 30.0f});
+    preview.OnPointerUp(wui::Point{205.0f, 30.0f});
 
     // DrawSelectionRows skips table rows, so PaintBlock must paint the
     // character range itself. Compare paints with and without the flag.
@@ -2000,7 +2003,7 @@ TEST("preview: dragging inside one cell selects its characters, not the cell ran
     CHECK(strokeCount(withSel.Text()) < strokeCount(withoutSel.Text()));
 
     // Moving into another cell returns to range selection.
-    preview.OnPointerDown(wui::Point{80.0f, 30.0f});
+    preview.OnPointerDown(wui::Point{160.0f, 30.0f});
     preview.OnPointerMove(wui::Point{430.0f, 70.0f});
     CHECK(!state->tableTextSel);
     CHECK_EQ(state->selAnchor, static_cast<size_t>(-1));
@@ -2237,6 +2240,606 @@ TEST("workspace: each file keeps its own view mode across save/load") {
     CHECK_EQ(odd.tabModes.size(), static_cast<size_t>(3));
     CHECK_EQ(static_cast<int>(odd.tabModes[1]), static_cast<int>(Mode::Split));
     CHECK_EQ(static_cast<int>(odd.tabModes[2]), static_cast<int>(Mode::Split));
+}
+
+// ===========================================================================
+// 5. Regression guards for hand-typed tables and live input
+// ===========================================================================
+
+TEST("state: typing a table character by character keeps one table block") {
+    auto state = MakeState("");
+    const std::string typed =
+        "| A | B |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n"
+        "| 3 | 4 |\n";
+    for (const char ch : typed) {
+        state->EditAt(state->caret, 0, std::string(1, ch));
+        state->ParseBudget(10000, 500.0);
+    }
+    size_t tables = 0;
+    const Block* table = nullptr;
+    for (const auto& b : state->doc.blocks) {
+        if (b.kind == BlockKind::Table) { ++tables; table = &b; }
+    }
+    // Without rewinding the parser to the preceding table / pipe line, every
+    // new row was left as its own paragraph and the preview came apart.
+    CHECK_EQ(tables, static_cast<size_t>(1));
+    CHECK(table != nullptr);
+    if (!table) return;
+    CHECK_EQ(table->lineBegin, static_cast<size_t>(0));
+    CHECK_EQ(table->lineEnd, static_cast<size_t>(4));
+    const TableData parsed =
+        ParseTable(state->buffer.Slice(table->start, table->end - table->start));
+    CHECK_EQ(parsed.header.size(), static_cast<size_t>(2));
+    CHECK_EQ(parsed.rows.size(), static_cast<size_t>(2));
+    CHECK_EQ(parsed.rows[0][0], std::wstring(L"1"));
+    CHECK_EQ(parsed.rows[1][1], std::wstring(L"4"));
+}
+
+TEST("table: the insert skeleton is a valid editable grid") {
+    const std::string md = MakeTableSkeleton(2, 1);
+    CHECK(Contains(md, "| --- | --- |"));
+    const TableData t = ParseTable(md);
+    CHECK_EQ(t.header.size(), static_cast<size_t>(2));
+    CHECK_EQ(t.header[0], std::wstring(L"列1"));
+    CHECK_EQ(t.header[1], std::wstring(L"列2"));
+    CHECK_EQ(t.rows.size(), static_cast<size_t>(1));
+    CHECK(t.rows[0].size() == t.header.size());
+    for (const auto& cell : t.rows[0]) CHECK(cell.empty());
+}
+
+TEST("preview: right-click outside a table asks for the insert menu in instant mode") {
+    InstallServices();
+    auto state = MakeState(
+        "普通文本\n"
+        "\n"
+        "| A | B |\n"
+        "| --- | --- |\n"
+        "| 1 | 2 |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    int inserts = 0;
+    int tableMenus = 0;
+    preview.OnContextMenuRequest = [&](wui::Point) { ++inserts; };
+    preview.OnTableContextMenuRequest = [&](wui::Point) { ++tableMenus; };
+    preview.OnContextMenu(wui::Point{70.0f, 18.0f}); // the first paragraph
+    CHECK_EQ(inserts, 1);
+    CHECK_EQ(tableMenus, 0);
+    CHECK_EQ(state->buffer.LineOf(state->caret), static_cast<size_t>(0));
+    // A table cell still routes to the table menu, not the insert menu.
+    preview.OnContextMenu(wui::Point{160.0f, 90.0f});
+    CHECK_EQ(tableMenus, 1);
+    CHECK(state->buffer.LineOf(state->caret) >= 2);
+}
+
+namespace {
+
+struct PaintText {
+    std::string text;
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+};
+
+std::vector<PaintText> PaintTexts(const std::string& ops) {
+    std::vector<PaintText> out;
+    size_t pos = 0;
+    while ((pos = ops.find("text \"", pos)) != std::string::npos) {
+        const size_t quote = ops.find('"', pos + 6);
+        if (quote == std::string::npos) break;
+        PaintText item;
+        item.text = ops.substr(pos + 6, quote - pos - 6);
+        if (std::sscanf(ops.c_str() + quote + 2, "%f %f %f %f",
+                        &item.x, &item.y, &item.w, &item.h) == 4) {
+            out.push_back(std::move(item));
+        }
+        pos = quote + 1;
+    }
+    return out;
+}
+
+float PaintedCaretY(const std::string& ops) {
+    size_t pos = 0;
+    while ((pos = ops.find("fill ", pos)) != std::string::npos) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(ops.c_str() + pos + 5, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+            std::fabs(w - 1.5f) < 0.01f) {
+            return y;
+        }
+        pos += 5;
+    }
+    return -100000.0f;
+}
+
+} // namespace
+
+TEST("preview: the caret sits on the wrapped line inside a table cell") {
+    InstallServices();
+    auto state = MakeState(
+        "| H1 | H2 |\n"
+        "| --- | --- |\n"
+        "| one two three four five six seven eight nine ten | z |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 320.0f, 600.0f});
+    preview.ForceLayout(wui::Size{320.0f, 600.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext warm;
+    preview.PaintTree(warm, palette);
+
+    // The long cell wraps into several painted runs. Pick the first two.
+    std::vector<PaintText> cellLines;
+    for (const auto& item : PaintTexts(warm.Text())) {
+        if (item.text.find("one") != std::string::npos ||
+            item.text.find("two") != std::string::npos ||
+            item.text.find("three") != std::string::npos ||
+            item.text.find("four") != std::string::npos ||
+            item.text.find("five") != std::string::npos ||
+            item.text.find("six") != std::string::npos ||
+            item.text.find("seven") != std::string::npos ||
+            item.text.find("eight") != std::string::npos ||
+            item.text.find("nine") != std::string::npos ||
+            item.text.find("ten") != std::string::npos) {
+            cellLines.push_back(item);
+        }
+    }
+    CHECK(cellLines.size() >= 2);
+    if (cellLines.size() < 2) return;
+    std::sort(cellLines.begin(), cellLines.end(),
+              [](const PaintText& a, const PaintText& b) { return a.y < b.y; });
+
+    preview.OnPointerDown(wui::Point{cellLines[0].x + 3.0f, cellLines[0].y + 6.0f});
+    const size_t firstCaret = state->caret;
+    wui::RecordingPaintContext firstPaint;
+    preview.PaintTree(firstPaint, palette);
+    const float firstY = PaintedCaretY(firstPaint.Text());
+
+    preview.OnPointerDown(wui::Point{cellLines[1].x + 3.0f, cellLines[1].y + 6.0f});
+    const size_t secondCaret = state->caret;
+    wui::RecordingPaintContext secondPaint;
+    preview.PaintTree(secondPaint, palette);
+    const float secondY = PaintedCaretY(secondPaint.Text());
+
+    CHECK(secondCaret > firstCaret); // the click maps into the later wrapped text
+    CHECK(firstY > -100000.0f);
+    CHECK(secondY > -100000.0f);
+    CHECK(secondY > firstY + 15.0f); // ...and the caret moved down a visual row
+}
+
+TEST("fuzz: random live input keeps the caret and document in step") {
+    InstallServices();
+    static const wchar_t kAlphabet[] = {L'a', L'b', L' ', L'|', L'-', L'中', L'x'};
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    for (int mode = 0; mode < 2; ++mode) {
+        auto state = MakeState("# 标题\n\n普通段落\n");
+        state->mode = mode == 0 ? Mode::Preview : Mode::Split;
+        state->showWelcome = false;
+        PreviewWidget preview(state);
+        preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+        preview.ForceLayout(wui::Size{420.0f, 600.0f});
+        preview.SetFocused(true);
+        {
+            wui::RecordingPaintContext warm;
+            preview.PaintTree(warm, palette);
+        }
+        std::mt19937 rng(20261216u + static_cast<unsigned>(mode));
+        for (int step = 0; step < 120; ++step) {
+            const size_t before = state->caret;
+            const std::string beforeText = state->buffer.Slice(0, state->buffer.Size());
+            const int pick = static_cast<int>(rng() % 12);
+            if (pick < 6) {
+                const wchar_t ch = kAlphabet[rng() % (sizeof(kAlphabet) / sizeof(kAlphabet[0]))];
+                const std::string utf8 = wui::WideToUtf8(std::wstring(1, ch));
+                CHECK(preview.OnChar(ch));
+                CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+                         beforeText.substr(0, before) + utf8 + beforeText.substr(before));
+                CHECK_EQ(state->caret, before + utf8.size());
+            } else if (pick == 6) {
+                CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
+                CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+                         beforeText.substr(0, before) + "\n" + beforeText.substr(before));
+                CHECK_EQ(state->caret, before + 1);
+            } else if (pick == 7 && before > 0) {
+                const size_t prev = state->buffer.PrevCodePoint(before);
+                CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+                CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+                         beforeText.substr(0, prev) + beforeText.substr(before));
+            } else {
+                // Navigation never rewrites the document; it only moves the caret.
+                static const int kKeys[] = {wui::KeyLeft, wui::KeyRight,
+                                            wui::KeyUp, wui::KeyDown};
+                preview.OnKeyDown(kKeys[rng() % 4], 0);
+                CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), beforeText);
+            }
+            CHECK(state->caret <= state->buffer.Size());
+            CHECK(state->buffer.LineOf(state->caret) < state->buffer.LineCount());
+
+            // Every frame the host parses a budget then paints. Keep the caret
+            // visible and make sure its painted geometry stays finite.
+            state->ParseBudget(10000, 500.0);
+            preview.RevealLine(std::min(state->buffer.LineOf(state->caret),
+                                        state->rows.Count() - 1));
+            wui::RecordingPaintContext frame;
+            preview.PaintTree(frame, palette);
+            const std::string ops = frame.Text();
+            const size_t caret = ops.find("fill ");
+            CHECK(caret != std::string::npos);
+            float x = 0, y = 0, w = 0, h = 0;
+            if (caret != std::string::npos) {
+                std::sscanf(ops.c_str() + caret + 5, "%f %f %f %f", &x, &y, &w, &h);
+                CHECK(std::isfinite(x) && std::isfinite(y));
+            }
+        }
+    }
+}
+
+TEST("state: Enter above a table does not leave a giant blank line") {
+    InstallServices();
+    auto state = MakeState(
+        "#可能\n"
+        "\n"
+        "\n"
+        "| 甲 | 乙 |\n"
+        "| --- | --- |\n");
+    state->mode = Mode::Split;
+    CHECK(state->rows.Get(3) > 40.0f); // the table header owns a tall row
+
+    // Pressing Enter at the end of the heading shifts the old lines (including
+    // the table) down. Row heights are indexed by line, so without a reset the
+    // blank line at row 3 inherits the table's height and the preview shows a
+    // huge empty band above the table (JmarkSample.md, after "#可能").
+    state->EditAt(state->buffer.LineEnd(0), 0, "\n");
+    state->ParseBudget(10000, 500.0);
+    CHECK_NEAR(state->rows.Get(1), static_cast<float>(AppState::kLineHeight), 1.0f);
+    CHECK_NEAR(state->rows.Get(2), static_cast<float>(AppState::kLineHeight), 1.0f);
+    CHECK_NEAR(state->rows.Get(3), static_cast<float>(AppState::kLineHeight), 1.0f);
+    CHECK(state->rows.Get(4) > 40.0f); // the table header moved here
+}
+
+TEST("table: a grid without a leading pipe keeps every cell") {
+    const TableData t = ParseTable("1|2|\n|--|--|\n|||\n");
+    CHECK_EQ(t.header.size(), static_cast<size_t>(2));
+    CHECK_EQ(t.header[0], std::wstring(L"1"));
+    CHECK_EQ(t.header[1], std::wstring(L"2"));
+    CHECK_EQ(t.rows.size(), static_cast<size_t>(1));
+    CHECK_EQ(t.rows[0].size(), static_cast<size_t>(2));
+    // The ordinary | a | b | form must not gain an empty first cell.
+    const TableData bordered = ParseTable("| a | b |\n| --- | --- |\n| c | d |\n");
+    CHECK_EQ(bordered.header.size(), static_cast<size_t>(2));
+    CHECK_EQ(bordered.header[0], std::wstring(L"a"));
+    CHECK_EQ(bordered.rows[0][1], std::wstring(L"d"));
+}
+
+TEST("preview: a pipe table without spaces paints all of its cells") {
+    InstallServices();
+    auto state = MakeState("1|2|\n|--|--|\n|||\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    wui::RecordingPaintContext paint;
+    preview.PaintTree(paint, MakeThemePalette(kDefaultTheme));
+    const std::string ops = paint.Text();
+    // Both header cells and the bordered variant must be present as draw ops.
+    CHECK(ops.find("\"1\"") != std::string::npos);
+    CHECK(ops.find("\"2\"") != std::string::npos);
+    CHECK(ops.find("size=14.00 weight=2") != std::string::npos);
+}
+
+TEST("preview: caret on a header-only table sits in a cell, not over the header") {
+    InstallServices();
+    auto state = MakeState("|12|34|\n|--|--|\n");
+    state->mode = Mode::Split;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 900.0f, 700.0f});
+    preview.ForceLayout(wui::Size{900.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, palette);
+    }
+    // Typing `| -- | -- |` leaves the caret on the delimiter line. A header-only
+    // table paints one row; the caret must land in the last header cell rather
+    // than being drawn at the document's left margin over the header text.
+    state->caret = state->buffer.LineEnd(1);
+    wui::RecordingPaintContext paint;
+    preview.PaintTree(paint, palette);
+    float cx = -1.0f, cy = -1.0f;
+    const std::string ops = paint.Text();
+    size_t pos = 0;
+    while ((pos = ops.find("fill ", pos)) != std::string::npos) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(ops.c_str() + pos + 5, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+            std::fabs(w - 1.5f) < 0.01f) {
+            cx = x; cy = y;
+            break;
+        }
+        pos += 5;
+    }
+    CHECK(cx > 400.0f); // the last header cell, not the left margin (old: ~144)
+    CHECK(cy > 0.0f && cy < 100.0f);
+}
+
+
+TEST("preview: clicking right of a line puts the caret at that line's end") {
+    InstallServices();
+    // Each line is one block; the inline parser consumes image/math/bold markup,
+    // and the block's byte span ends with its newline. Clicking in the blank area
+    // to the right must stay on the clicked line's end in both preview modes.
+    const std::string doc =
+        "# 标题一\n"
+        "普通一行文字\n"
+        "![图](missing.png)\n"
+        "$x=1$\n"
+        "包含公式 $x=1$ 的行\n"
+        "**粗体** 文本\n"
+        "- 列表项\n"
+        "> 引用行\n"
+        "行尾是数学 $y=2$\n"
+        "plain english line\n";
+    for (int pass = 0; pass < 2; ++pass) {
+        auto state = MakeState(doc);
+        state->mode = pass == 0 ? Mode::Preview : Mode::Split;
+        state->showWelcome = false;
+        PreviewWidget preview(state);
+        preview.Arrange(wui::Rect{0.0f, 0.0f, 900.0f, 900.0f});
+        preview.ForceLayout(wui::Size{900.0f, 900.0f});
+        {
+            wui::RecordingPaintContext warm;
+            preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+        }
+        // Painted text column for a 900 DIP wide widget: available = 890.
+        // Preview centres an 820 column and pads 18 on each side; split pads 18.
+        const float textLeft = pass == 0 ? 53.0f : 18.0f;
+        const float textRight = pass == 0 ? 837.0f : 872.0f;
+        for (size_t line = 0; line + 1 < state->buffer.LineCount(); ++line) {
+            const float y = 10.0f + state->rows.Prefix(line) + 6.0f;
+            state->caret = 0;
+            // 8 DIP from the painted right edge: inside the column in both modes
+            // (the instant column's old TextWidth clamp stopped 26 DIP short).
+            preview.OnPointerDown(wui::Point{textRight - 8.0f, y});
+            CHECK_EQ(state->caret, state->buffer.LineEnd(line));
+            CHECK_EQ(state->buffer.LineOf(state->caret), line);
+        }
+        (void)textLeft;
+    }
+}
+
+TEST("preview: a wrapped line's right blank maps to its own visual row") {
+    InstallServices();
+    std::string line;
+    for (int i = 0; i < 40; ++i) line += "word" + std::to_string(i) + " ";
+    auto state = MakeState(line + "\nnext line\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 700.0f});
+    preview.ForceLayout(wui::Size{420.0f, 700.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    // available = 410; column = min(820, 410 - 64) = 346; left = (410-346)/2 + 18.
+    const float textLeft = (410.0f - 346.0f) * 0.5f + 18.0f;
+    const float textWidth = 346.0f - 36.0f;
+    const float top = 10.0f;
+    const float height = state->rows.Get(0);
+    const int rows = static_cast<int>((height - 6.0f) / 22.0f);
+    CHECK(rows >= 2);
+    const size_t lineEnd = state->buffer.LineEnd(0);
+    size_t previous = 0;
+    for (int r = 0; r < rows; ++r) {
+        state->caret = 0;
+        preview.OnPointerDown(wui::Point{textLeft + textWidth - 8.0f,
+                                         top + 22.0f * static_cast<float>(r) + 11.0f});
+        CHECK_EQ(state->buffer.LineOf(state->caret), static_cast<size_t>(0));
+        CHECK(state->caret > previous); // every visual row advances through the line
+        previous = state->caret;
+    }
+    // Right blank of the last visual row reaches the source line end, never the
+    // next line's start (the trailing newline used to act as a phantom last word).
+    CHECK_EQ(previous, lineEnd);
+    // A click in the bottom padding still belongs to the last visual row.
+    state->caret = 0;
+    preview.OnPointerDown(wui::Point{textLeft + textWidth - 8.0f,
+                                     top + 22.0f * static_cast<float>(rows) + 3.0f});
+    CHECK_EQ(state->buffer.LineOf(state->caret), static_cast<size_t>(0));
+    CHECK_EQ(state->caret, lineEnd);
+}
+
+TEST("preview: typing a closing ~~ or == paints the parsed line on the first frame") {
+    InstallServices();
+    for (const std::string marker : {std::string("~~"), std::string("==")}) {
+        // Start with one closing marker already typed; the next keystroke closes
+        // the span, so the inline parser drops the markers from the rendered text.
+        auto state = MakeState(marker + "abc" + marker.substr(0, 1) + "\n");
+        state->mode = Mode::Preview;
+        state->showWelcome = false;
+        PreviewWidget preview(state);
+        preview.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 400.0f});
+        preview.ForceLayout(wui::Size{600.0f, 400.0f});
+        preview.SetFocused(true);
+        state->caret = state->buffer.LineEnd(0);
+        {
+            wui::RecordingPaintContext warm;
+            preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+        }
+        const float beforeHeight = state->rows.Get(0);
+        preview.OnChar(static_cast<wchar_t>(marker[0]));
+        // Paint immediately, before any timer frame could run ParseBudget: the
+        // edited line used to have no Block yet and was painted once as raw text
+        // (markers visible), then reflowed to the styled run on the next frame.
+        wui::RecordingPaintContext paint;
+        preview.PaintTree(paint, MakeThemePalette(kDefaultTheme));
+        const std::string& ops = paint.Text();
+        CHECK(ops.find("text \"" + marker) == std::string::npos);
+        CHECK(ops.find("text \"abc\"") != std::string::npos);
+        CHECK_NEAR(state->rows.Get(0), beforeHeight, 0.5f);
+    }
+}
+
+TEST("preview: typing in the split source pane parses before the preview paints") {
+    InstallServices();
+    auto state = MakeState("~~abc~\n");
+    state->mode = Mode::Split;
+    state->showWelcome = false;
+    SourceEditorWidget source(state);
+    PreviewWidget preview(state);
+    source.Arrange(wui::Rect{0.0f, 0.0f, 400.0f, 400.0f});
+    source.ForceLayout(wui::Size{400.0f, 400.0f});
+    preview.Arrange(wui::Rect{400.0f, 0.0f, 500.0f, 400.0f});
+    preview.ForceLayout(wui::Size{500.0f, 400.0f});
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    state->caret = state->buffer.LineEnd(0);
+    source.OnChar(L'~');
+    // No ParseBudget call here: the edit itself has to leave the block parsed so
+    // the right-hand preview paints the styled text on its very next frame.
+    wui::RecordingPaintContext paint;
+    preview.PaintTree(paint, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = paint.Text();
+    CHECK(ops.find("text \"~~") == std::string::npos);
+    CHECK(ops.find("text \"abc\"") != std::string::npos);
+}
+
+TEST("syntax help card: aligned rows paint and mouse selection copies the selected text") {
+    InstallServices();
+    HelpLayer help(HelpLayer::Page::Syntax);
+    help.SetBounds(wui::Rect{0.0f, 0.0f, 1000.0f, 700.0f});
+    CHECK(help.Active());
+
+    wui::RecordingPaintContext recorder;
+    help.Paint(recorder, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = recorder.Text();
+    CHECK(Contains(ops, "Markdown 输入语法"));
+    CHECK(Contains(ops, "复制所选"));
+    CHECK(Contains(ops, "标题"));
+    CHECK(Contains(ops, "# 一级"));
+    CHECK(Contains(ops, "**粗体**"));
+    CHECK(Contains(ops, "```mermaid"));
+    CHECK(Contains(ops, "flowchart TD"));
+    CHECK(Contains(ops, "关闭"));
+
+    // Card is 660x642 centred in 1000x700: x 170..830, y 29..671.
+    // First body line sits at x=298, y=115..133 (mono, 18 high).
+    // Dragging across the first line selects exactly that line's text.
+    help.OnPointerDown(wui::Point{298.0f, 124.0f});
+    help.OnPointerMove(wui::Point{820.0f, 124.0f});
+    help.OnPointerUp(wui::Point{820.0f, 124.0f});
+    const std::wstring firstLine = help.SelectedText();
+    CHECK(firstLine == L"# 一级    ## 二级    ### 三级（最多六级）");
+
+    // Ctrl+C copies only the selection, never the whole page.
+    g_fakeClipboard.Clear();
+    CHECK(help.OnKeyDown('C', wui::ModCtrl));
+    CHECK(g_fakeClipboard.GetText() == firstLine);
+    CHECK(g_fakeClipboard.GetText().find(L"Markdown 输入语法") == std::wstring::npos);
+
+    // Dragging onto the next visual line includes the line break.
+    help.OnPointerDown(wui::Point{298.0f, 124.0f});
+    help.OnPointerMove(wui::Point{820.0f, 142.0f});
+    help.OnPointerUp(wui::Point{820.0f, 142.0f});
+    const std::wstring twoLines = help.SelectedText();
+    CHECK(twoLines.find(L"# 一级") == 0);
+    CHECK(twoLines.find(L"\n**粗体**") != std::wstring::npos);
+
+    // The 复制所选 button (centre 652,635) copies the current selection.
+    g_fakeClipboard.Clear();
+    help.OnPointerDown(wui::Point{652.0f, 635.0f});
+    help.OnPointerUp(wui::Point{652.0f, 635.0f});
+    CHECK(g_fakeClipboard.GetText() == twoLines);
+
+    // With no selection Ctrl+C copies nothing (no whole-page copy fallback).
+    help.OnPointerDown(wui::Point{300.0f, 60.0f});
+    help.OnPointerUp(wui::Point{300.0f, 60.0f});
+    CHECK(help.SelectedText().empty());
+    g_fakeClipboard.Clear();
+    CHECK(help.OnKeyDown('C', wui::ModCtrl));
+    CHECK(g_fakeClipboard.GetText().empty());
+
+    // Ctrl+A selects every body line; Ctrl+C then copies the whole reference body.
+    CHECK(help.OnKeyDown('A', wui::ModCtrl));
+    g_fakeClipboard.Clear();
+    CHECK(help.OnKeyDown('C', wui::ModCtrl));
+    const std::wstring all = g_fakeClipboard.GetText();
+    CHECK(all.find(L"# 一级") != std::wstring::npos);
+    CHECK(all.find(L"**粗体**") != std::wstring::npos);
+    CHECK(all.find(L"```mermaid") != std::wstring::npos);
+    CHECK(all.find(L"右键可插入") != std::wstring::npos);
+
+    // Escape closes the card.
+    CHECK(help.OnKeyDown(VK_ESCAPE, 0));
+    CHECK(!help.Active());
+}
+
+TEST("shortcuts help card: aligned rows, selection and copy button") {
+    InstallServices();
+    HelpLayer help(HelpLayer::Page::Shortcuts);
+    help.SetBounds(wui::Rect{0.0f, 0.0f, 1000.0f, 700.0f});
+    CHECK(help.Active());
+
+    wui::RecordingPaintContext recorder;
+    help.Paint(recorder, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = recorder.Text();
+    CHECK(Contains(ops, "Jmark 快捷键"));
+    CHECK(Contains(ops, "复制所选"));
+    CHECK(Contains(ops, "文件"));
+    CHECK(Contains(ops, "编辑"));
+    CHECK(Contains(ops, "视图"));
+    CHECK(Contains(ops, "其他"));
+    CHECK(Contains(ops, "Ctrl+N"));
+    CHECK(Contains(ops, "Ctrl+Shift+S"));
+    CHECK(Contains(ops, "关闭"));
+
+    // Card is 660x400 centred in 1000x700: x 170..830, y 150..550.
+    // First body line sits at x=298, y=236..254.
+    const std::wstring firstLine = L"新建 Ctrl+N    打开 Ctrl+O    保存 Ctrl+S    另存为 Ctrl+Shift+S";
+
+    // No selection: Ctrl+C and the copy button do not copy anything.
+    g_fakeClipboard.Clear();
+    CHECK(help.OnKeyDown('C', wui::ModCtrl));
+    CHECK(g_fakeClipboard.GetText().empty());
+    help.OnPointerDown(wui::Point{652.0f, 514.0f});
+    help.OnPointerUp(wui::Point{652.0f, 514.0f});
+    CHECK(g_fakeClipboard.GetText().empty());
+
+    // Drag-select the first line, then copy through the button.
+    help.OnPointerDown(wui::Point{298.0f, 245.0f});
+    help.OnPointerMove(wui::Point{820.0f, 245.0f});
+    help.OnPointerUp(wui::Point{820.0f, 245.0f});
+    CHECK(help.SelectedText() == firstLine);
+
+    g_fakeClipboard.Clear();
+    help.OnPointerDown(wui::Point{652.0f, 514.0f});
+    help.OnPointerUp(wui::Point{652.0f, 514.0f});
+    CHECK(g_fakeClipboard.GetText() == firstLine);
+    CHECK(g_fakeClipboard.GetText().find(L"Jmark 快捷键") == std::wstring::npos);
+
+    // 关闭 button (centre 758,514) dismisses the card.
+    help.OnPointerDown(wui::Point{758.0f, 514.0f});
+    help.OnPointerUp(wui::Point{758.0f, 514.0f});
+    CHECK(!help.Active());
+}
+
+TEST("mermaid: the starter flowchart inserted from the context menu is valid") {
+    const std::string body = "flowchart TD\n    A[开始] --> B[结束]\n";
+    const MermaidGraph graph = ParseMermaid(body);
+    CHECK(graph.valid);
+    CHECK(graph.kind == MermaidKind::Flowchart);
+    CHECK(graph.nodes.size() >= 2);
 }
 
 int main(int argc, char** argv) {

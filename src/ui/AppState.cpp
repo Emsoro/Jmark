@@ -145,13 +145,36 @@ void AppState::Restore(const DocSnapshot& s) {
 
 void AppState::InvalidateFrom(size_t firstLine) {
     const Block* containing = doc.BlockForLine(firstLine);
-    const size_t start = containing ? containing->lineBegin : firstLine;
+    size_t start = containing ? containing->lineBegin : firstLine;
+
+    // A hand-typed table is built one character at a time. The line being typed
+    // is not part of the table block yet (it is an empty paragraph or a lone
+    // "|"), so rewinding only to that line makes the parser lose the open table
+    // and each finished row becomes its own paragraph. Pull the previous block
+    // back into the re-parse whenever it is a table ending exactly at this line,
+    // or a single pipe-bearing line that can pair with this one into a table
+    // header + delimiter. The edit stays O(one block), not O(document).
+    if (start < buffer.LineCount()) {
+        const auto next = std::lower_bound(doc.blocks.begin(), doc.blocks.end(), start,
+            [](const Block& b, size_t line) { return b.lineBegin < line; });
+        if (next != doc.blocks.begin()) {
+            const Block& prev = *(next - 1);
+            if (prev.lineEnd == start) {
+                const bool prevTable = prev.kind == BlockKind::Table;
+                const bool prevPipe = prev.lineBegin + 1 == prev.lineEnd &&
+                    buffer.Line(prev.lineBegin).find('|') != std::string::npos;
+                const bool herePipe = buffer.Line(start).find('|') != std::string::npos;
+                if (prevTable || (prevPipe && herePipe)) start = prev.lineBegin;
+            }
+        }
+    }
     const size_t lineCount = buffer.LineCount();
 
     // The line -> block map has to follow the new line count. Without this the
     // lines an edit inserted stayed unmapped (-1) and the preview kept drawing
     // them as raw text until the whole document was reloaded.
-    if (doc.lineToBlock.size() != lineCount) {
+    const size_t oldLineCount = doc.lineToBlock.size();
+    if (oldLineCount != lineCount) {
         doc.lineToBlock.resize(lineCount, -1);
     }
 
@@ -174,6 +197,13 @@ void AppState::InvalidateFrom(size_t firstLine) {
     // and the parser re-applies the real heights for the re-parsed spans on the
     // next frame. A full Init() here made every keystroke O(total lines).
     rows.Resize(lineCount, kLineHeight);
+    if (oldLineCount != lineCount) {
+        // A newline shifted every later line, so the cached heights from here on
+        // belong to the old lines. A blank line could inherit a tall table row
+        // and the preview showed a huge gap above it. Drop the suffix to the
+        // default and let ParseBudget re-measure the blocks that live there.
+        rows.ResetFrom(start, kLineHeight);
+    }
 }
 
 void AppState::AdjustFindAfterEdit(size_t offset, size_t removeLen, size_t insertLen) {
@@ -223,6 +253,12 @@ void AppState::EditAt(size_t offset, size_t removeLen, const std::string& insert
 
     AdjustFindAfterEdit(offset, removeLen, insert.size());
     InvalidateFrom(firstLine);
+    // Re-parse the touched span now (bounded) instead of waiting for the next
+    // timer frame. Until the parser runs the edited line has no Block, so the
+    // preview painted it once as raw text and then reflowed it on the following
+    // frame: typing `~~` or `==` made the formatted text flash between the raw
+    // markers and the styled run even though the row height never changed.
+    ParseBudget(2000, 4.0);
     caret = offset + insert.size();
     caretColumn = 0;
     selAnchor = static_cast<size_t>(-1);
@@ -280,6 +316,7 @@ void AppState::Undo() {
     redo.push_back(op);
     AdjustFindAfterEdit(op.offset, op.inserted.size(), op.removed.size());
     InvalidateFrom(firstLine);
+    ParseBudget(2000, 4.0);
     caret = op.caretBefore;
     selAnchor = static_cast<size_t>(-1);
     dirty = true;
@@ -294,6 +331,7 @@ void AppState::Redo() {
     const size_t firstLine = buffer.LineOf(op.offset);
     AdjustFindAfterEdit(op.offset, op.removed.size(), op.inserted.size());
     InvalidateFrom(firstLine);
+    ParseBudget(2000, 4.0);
     caret = op.caretAfter;
     dirty = true;
 }

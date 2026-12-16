@@ -13,6 +13,10 @@ public:
     // Grows/shrinks the row count while keeping existing heights: O(added rows
     // × log n) instead of the full rebuild Init() performs.
     void Resize(size_t count, float height);
+    // After a structural edit (newline inserted/removed) the heights in this
+    // suffix belong to old line indices. Drop them back to `height` so the
+    // parser can re-measure the blocks that now live there.
+    void ResetFrom(size_t from, float height);
     size_t Count() const { return heights_.size(); }
     float Total() const { return total_; }
     float Get(size_t i) const { return i < heights_.size() ? heights_[i] : 0.0f; }

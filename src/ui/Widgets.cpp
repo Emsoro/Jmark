@@ -60,6 +60,8 @@ constexpr float kBodySize = 14.0f;
 constexpr float kTableRowH = 40.0f;
 constexpr float kTableCellSize = 14.0f;
 constexpr float kTableCellPadX = 14.0f;
+constexpr float kTableCellLineH = kTableCellSize * 1.85f;
+constexpr float kTableCellPadY = 9.0f;
 const std::wstring kMono = L"Consolas";
 const std::wstring kUi = L"Segoe UI";
 const std::wstring kMath = L"Cambria Math";
@@ -552,7 +554,11 @@ std::vector<TableCellSpan> TableCellSpans(const std::string& line) {
     std::vector<TableCellSpan> spans;
     const size_t first = line.find('|');
     if (first == std::string::npos) return spans;
-    size_t pos = first + 1;
+    bool leadingBorder = true;
+    for (size_t i = 0; i < first; ++i) {
+        if (line[i] != ' ') { leadingBorder = false; break; }
+    }
+    size_t pos = leadingBorder ? first + 1 : 0; // text before a non-border pipe is cell 0
     while (pos <= line.size()) {
         const size_t bar = line.find('|', pos);
         const size_t end = bar == std::string::npos ? line.size() : bar;
@@ -571,21 +577,6 @@ std::vector<TableCellSpan> TableCellSpans(const std::string& line) {
     return spans;
 }
 
-size_t TableCaretInSpan(const std::string& line, const TableCellSpan& span, float targetX) {
-    if (targetX <= 0.0f) return span.contentBegin;
-    size_t i = span.contentBegin;
-    std::wstring prefix;
-    wchar_t ch = 0;
-    while (i < span.contentEnd && NextUtf8(line, i, ch)) {
-        const size_t before = i;
-        prefix.push_back(ch);
-        if (MeasureText(prefix, kTableCellSize, wui::WeightNormal, kUi) > targetX) {
-            return before;
-        }
-    }
-    return span.contentEnd;
-}
-
 size_t TableSpanForOffset(const std::vector<TableCellSpan>& spans, size_t offset) {
     if (spans.empty()) return 0;
     for (size_t i = 0; i < spans.size(); ++i) {
@@ -596,6 +587,74 @@ size_t TableSpanForOffset(const std::vector<TableCellSpan>& spans, size_t offset
         if (spans[i].begin <= offset) best = i;
     }
     return best;
+}
+
+// A wrapped line of a table cell, with the byte range in the source Markdown
+// line it came from. The caret has to use the same wraps as the painter, or a
+// long cell draws its text on several rows while the caret sits on the first.
+struct CellWrapLine {
+    std::wstring text;
+    size_t begin = 0; // byte offset inside the source line
+    size_t end = 0;   // one past the last byte inside the source line
+};
+
+// Mirrors WrapPlain chunk-for-chunk but remembers source offsets, so both
+// "click -> caret" and "caret -> pixel" can agree on the wrapped line.
+std::vector<CellWrapLine> WrapCellSpan(const std::string& line,
+                                       const TableCellSpan& span,
+                                       float size, int weight, float maxW) {
+    std::vector<CellWrapLine> lines;
+    if (maxW <= 1.0f || span.contentEnd <= span.contentBegin) {
+        lines.push_back({Widen(line.substr(span.contentBegin,
+                                          span.contentEnd - span.contentBegin)),
+                         span.contentBegin, span.contentEnd});
+        return lines;
+    }
+    struct Glyph { wchar_t ch; size_t from; size_t to; };
+    std::vector<Glyph> glyphs;
+    for (size_t i = span.contentBegin; i < span.contentEnd;) {
+        wchar_t ch = 0;
+        const size_t from = i;
+        if (!NextUtf8(line, i, ch)) break;
+        glyphs.push_back({ch, from, i});
+    }
+    std::wstring current;
+    size_t currentBegin = span.contentBegin;
+    size_t currentEnd = span.contentBegin;
+    for (size_t g = 0; g < glyphs.size();) {
+        const bool cjk = glyphs[g].ch > 0x2E80;
+        size_t h = g + 1;
+        if (!cjk && glyphs[g].ch != L' ') {
+            while (h < glyphs.size() && glyphs[h].ch != L' ' && glyphs[h].ch <= 0x2E80) ++h;
+        }
+        if (current.empty() && glyphs[g].ch == L' ') { g = h; continue; }
+        const bool noStart = h == g + 1 &&
+            std::wcschr(L"、。，．！？；：）」』】》〉…—", glyphs[g].ch) != nullptr;
+        std::wstring chunk;
+        for (size_t k = g; k < h; ++k) chunk.push_back(glyphs[k].ch);
+        if (!noStart || current.empty()) {
+            if (!current.empty() && MeasureText(current + chunk, size, weight, kUi) > maxW) {
+                lines.push_back({current, currentBegin, currentEnd});
+                current.clear();
+                if (glyphs[g].ch == L' ') { g = h; continue; }
+            }
+        }
+        if (current.empty()) currentBegin = glyphs[g].from;
+        current += chunk;
+        currentEnd = glyphs[h - 1].to;
+        g = h;
+    }
+    if (!current.empty() || lines.empty()) {
+        lines.push_back({current, currentBegin, currentEnd});
+    }
+    return lines;
+}
+
+// Per-line horizontal offset used by DrawText for centred / right-aligned cells.
+float CellAlignOffset(int align, float cellW, float lineW) {
+    if (align == 0) return std::max(0.0f, (cellW - lineW) * 0.5f);
+    if (align == 1) return std::max(0.0f, cellW - lineW);
+    return 0.0f;
 }
 
 // Footnote label -> 1-based ordinal shown in the document.
@@ -723,12 +782,15 @@ std::vector<Segment> ParseInline(const std::string& s,
     };
     // Rewritten text (math, image badge) has no per-character source: point every
     // glyph at the construct it replaced.
-    auto synth = [&](std::wstring text, unsigned flags, size_t at) {
+    auto synth = [&](std::wstring text, unsigned flags, size_t at, size_t until) {
         Segment seg;
         seg.text = std::move(text);
         seg.flags = flags;
         seg.src.assign(seg.text.size(), at);
-        seg.srcEnd.assign(seg.text.size(), at);
+        // Keep the whole source range the construct replaced, so a click past its
+        // painted text lands after the construct instead of at its first byte
+        // (which, for a line that is just an image or a formula, is the line start).
+        seg.srcEnd.assign(seg.text.size(), until);
         return seg;
     };
     size_t i = 0;
@@ -767,7 +829,7 @@ std::vector<Segment> ParseInline(const std::string& s,
             const size_t end = s.find('$', i + 1);
             if (end != std::string::npos && end > i + 1) {
                 flush();
-                append(synth(MathToDisplay(Widen(s.substr(i + 1, end - i - 1))), 0, i));
+                append(synth(MathToDisplay(Widen(s.substr(i + 1, end - i - 1))), 0, i, end + 1));
                 i = end + 1; continue;
             }
         }
@@ -777,7 +839,7 @@ std::vector<Segment> ParseInline(const std::string& s,
             const size_t end = paren == std::string::npos ? std::string::npos : s.find(')', paren);
             if (end != std::string::npos) {
                 flush();
-                append(synth(L"[图] " + Widen(s.substr(i + 2, close - i - 2)), 16, i));
+                append(synth(L"[图] " + Widen(s.substr(i + 2, close - i - 2)), 16, i, end + 1));
                 i = end + 1; continue;
             }
         }
@@ -787,7 +849,7 @@ std::vector<Segment> ParseInline(const std::string& s,
                 const auto found = footnotes->find(s.substr(i + 2, close - i - 2));
                 if (found != footnotes->end()) {
                     flush();
-                    append(synth(L"[" + std::to_wstring(found->second) + L"]", 64, i));
+                    append(synth(L"[" + std::to_wstring(found->second) + L"]", 64, i, close + 1));
                     i = close + 1;
                     continue;
                 }
@@ -1549,6 +1611,15 @@ void SourceEditorWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& pa
 }
 
 void SourceEditorWidget::OnContextMenu(const wui::Point& p) {
+    // Right-click insert commands act at the caret; park it where the menu was
+    // opened so "插入表格 / 链接 / 图片" lands in the line the user pointed at.
+    if (!InScrollbar(Bounds(), p, ContentHeight())) {
+        const size_t row = RowAt(p.y);
+        const auto [off, x] = CharAtRow(row, p.x, wui::ThemePalette{});
+        (void)x;
+        MoveCaretTo(off, false, row);
+        Invalidate(wui::AffectsRender);
+    }
     if (OnContextMenuRequest) OnContextMenuRequest(p);
 }
 
@@ -1851,9 +1922,11 @@ float PreviewWidget::TextLeft() const {
 
 float PreviewWidget::TextWidth() const {
     const float available = Bounds().w - kScrollbarW;
-    if (state_->mode != Mode::Preview) return available - 36.0f;
-    const float column = std::max(120.0f, std::min(kA4ContentW, available - 96.0f));
-    return column - 36.0f;
+    if (state_->mode != Mode::Preview) return std::max(120.0f, available - 36.0f);
+    // Same column as TextLeft and PaintBlock: using a narrower clamp here left
+    // the right edge of the painted text column outside the clickable range.
+    const float column = std::max(120.0f, std::min(kA4ContentW, available - 64.0f));
+    return std::max(120.0f, column - 36.0f);
 }
 
 // Replays the painter's inline layout: same markup scan (ParseInline), same
@@ -1865,9 +1938,19 @@ std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
     const FootnoteMap* footnotes) {
     std::vector<EditRow::Word> words;
     if (source.empty() || width <= 0.0f) return words;
+    // LayoutSegments drops the line break that terminates a block before parsing.
+    // Keeping it here made the painter and the hit-tester disagree: the newline
+    // became an extra word whose end is the start of the next line, so a click in
+    // the right-hand blank returned the next line's offset (and could even wrap
+    // into a phantom visual row).
+    size_t bodyEnd = source.size();
+    while (bodyEnd > 0 && (source[bodyEnd - 1] == '\r' || source[bodyEnd - 1] == '\n')) {
+        --bodyEnd;
+    }
+    const std::string body = source.substr(0, bodyEnd);
     int visual = 0;
     float x = 0.0f;
-    for (const Segment& seg : ParseInline(source, footnotes)) {
+    for (const Segment& seg : ParseInline(body, footnotes)) {
         const int runWeight = (seg.flags & 1) ? wui::WeightSemiBold : weight;
         const std::wstring& family = (seg.flags & 8) ? kMono : kUi;
         size_t i = 0;
@@ -1986,14 +2069,20 @@ size_t PreviewWidget::CaretFromPoint(const wui::Point& p) const {
             lastOnRow = &w;
             if (target >= w.x0 && target < w.x1) { under = &w; break; }
         }
-        if (!firstOnRow) return hit->words.back().end;
+        if (!firstOnRow) return end;
         if (target <= firstOnRow->x0) {
             // Clicking a leading marker (#, -, >, 1.) puts the caret before it; a click
             // left of a continuation row belongs to that row's first character.
             if (visual == 0 && firstOnRow->begin > lineStart) return lineStart;
             return firstOnRow->begin;
         }
-        if (!under) return lastOnRow->end;
+        // Right of the last painted word: the final visual row belongs to the end
+        // of the source line (trailing markup / an inline image or formula is
+        // consumed by the inline parser, so its closing bytes are not a word);
+        // an earlier wrapped row ends at its last painted word.
+        if (!under) {
+            return visual == maxVisual ? end : std::min(end, lastOnRow->end);
+        }
         // Inside a word, snap to the glyph boundary nearest the pointer. The same
         // boundary table paints the highlight edges, so the caret and the band agree,
         // and rounding to the nearest edge keeps a drag from growing about a glyph
@@ -2008,7 +2097,7 @@ size_t PreviewWidget::CaretFromPoint(const wui::Point& p) const {
                 best = boundary.first;
             }
         }
-        return under->begin + best;
+        return std::min(end, under->begin + best);
     }
     // Rows without painted words (math, images) keep the plain single-line mapping.
     // Use the same family the painter used for this row: the expanded source of a
@@ -2049,10 +2138,40 @@ size_t PreviewWidget::TableCellCaret(const Hot& cell, const wui::Point& p) const
     const auto spans = TableCellSpans(source);
     if (spans.empty()) return lineStart;
     const size_t col = std::min(cell.col, spans.size() - 1);
-    const float left = table_.colX.size() < 2
-        ? TextLeft() + kTableCellPadX
-        : table_.colX[std::min(col, table_.colX.size() - 2)] + kTableCellPadX;
-    return lineStart + TableCaretInSpan(source, spans[col], p.x - left);
+    if (table_.colX.size() < 2) return lineStart + spans[col].contentBegin;
+    const size_t c = std::min(col, table_.colX.size() - 2);
+    const float cellW = std::max(0.0f,
+        table_.colX[c + 1] - table_.colX[c] - kTableCellPadX * 2.0f);
+    const int weight = cell.row == 0 ? wui::WeightSemiBold : wui::WeightNormal;
+    const auto lines = WrapCellSpan(source, spans[col], kTableCellSize, weight,
+                                    cellW * 0.97f);
+    // A tall cell paints one run per wrapped line; use the click's row inside
+    // the cell instead of collapsing every row onto the first one.
+    size_t wrapped = 0;
+    if (cell.row < table_.rowY.size()) {
+        const float y = p.y - (table_.rowY[cell.row] + kTableCellPadY);
+        if (y > 0.0f) {
+            wrapped = std::min(lines.size() - 1,
+                               static_cast<size_t>(y / kTableCellLineH));
+        }
+    }
+    const auto& picked = lines[wrapped];
+    const float lineW = MeasureText(picked.text, kTableCellSize, weight, kUi);
+    const int align = cell.row == 0 ? 0
+        : (c < table_.align.size() ? table_.align[c] : -1);
+    const float left = table_.colX[c] + kTableCellPadX +
+                       CellAlignOffset(align, cellW, lineW);
+    if (p.x <= left) return lineStart + picked.begin;
+    std::wstring prefix;
+    wchar_t ch = 0;
+    for (size_t i = picked.begin; i < picked.end && NextUtf8(source, i, ch);) {
+        const size_t before = i;
+        prefix.push_back(ch);
+        if (MeasureText(prefix, kTableCellSize, weight, kUi) > p.x - left) {
+            return lineStart + before;
+        }
+    }
+    return lineStart + picked.end;
 }
 
 void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float fallbackHeight) {
@@ -2177,32 +2296,60 @@ void PreviewWidget::SyncCaretView() {
     const Block* block = state_->doc.BlockForLine(line);
     if (block && block->kind == BlockKind::Table) {
         const size_t blockIndex = static_cast<size_t>(block - state_->doc.blocks.data());
-        if (table_.block == blockIndex && table_.rowY.size() > 1 && table_.colX.size() >= 2) {
+        if (table_.block == blockIndex && !table_.rowY.empty() && table_.colX.size() >= 2) {
             const size_t visual = line == block->lineBegin
                 ? 0 : line - block->lineBegin - 1;
             if (visual < table_.rowY.size()) {
-                const size_t lineStart = state_->buffer.LineStart(line);
-                const std::string source = state_->buffer.Line(line);
+                // The delimiter row has no painted cell. Park its caret at the
+                // end of the header row instead of drawing it on top of the
+                // header text: typing in the preview lands on that line after
+                // the user finishes `| --- |`, and a caret floating in the
+                // header looked like broken layout.
+                const bool delimiter = line == block->lineBegin + 1;
+                const size_t sourceLine = delimiter ? block->lineBegin : line;
+                const size_t lineStart = state_->buffer.LineStart(sourceLine);
+                const std::string source = state_->buffer.Line(sourceLine);
                 const auto spans = TableCellSpans(source);
-                const size_t col = TableSpanForOffset(
+                size_t col = TableSpanForOffset(
                     spans, state_->caret >= lineStart ? state_->caret - lineStart : 0);
-                const size_t cellCol = std::min(col, table_.colX.size() - 2);
-                std::wstring prefix;
-                if (col < spans.size() && state_->caret >= lineStart + spans[col].contentBegin) {
-                    const size_t from = lineStart + spans[col].contentBegin;
-                    prefix = Widen(state_->buffer.Slice(from, std::min(state_->caret, state_->buffer.Size()) - from));
+                if (delimiter && !spans.empty()) col = spans.size() - 1;
+                if (!spans.empty()) {
+                    const size_t cellCol = std::min(col, table_.colX.size() - 2);
+                    const float cellW = std::max(0.0f,
+                        table_.colX[cellCol + 1] - table_.colX[cellCol] - kTableCellPadX * 2.0f);
+                    const int weight = visual == 0 ? wui::WeightSemiBold : wui::WeightNormal;
+                    const auto lines = WrapCellSpan(source, spans[col], kTableCellSize, weight,
+                                                    cellW * 0.97f);
+                    const size_t lo = lineStart + spans[col].contentBegin;
+                    const size_t hi = lineStart + spans[col].contentEnd;
+                    const size_t at = delimiter ? hi
+                        : std::min(std::max(state_->caret, lo), hi);
+                    size_t wrapped = 0;
+                    for (size_t i = 0; i < lines.size(); ++i) {
+                        if (at - lineStart <= lines[i].end) { wrapped = i; break; }
+                        wrapped = i;
+                    }
+                    const auto& picked = lines[wrapped];
+                    const std::wstring before = Widen(source.substr(
+                        picked.begin, std::min(at - lineStart, picked.end) - picked.begin));
+                    const float lineW = MeasureText(picked.text, kTableCellSize, weight, kUi);
+                    const int align = visual == 0 ? 0
+                        : (cellCol < table_.align.size() ? table_.align[cellCol] : -1);
+                    caretX_ = table_.colX[cellCol] + kTableCellPadX +
+                              CellAlignOffset(align, cellW, lineW) +
+                              MeasureText(before, kTableCellSize, weight, kUi);
+                    // A long unbreakable token can still outgrow its column; clamp the
+                    // caret to the painted cell so it never drifts into the next one.
+                    const float cellRight = table_.colX[cellCol + 1] - kTableCellPadX;
+                    caretX_ = std::min(caretX_, std::max(cellRight, table_.colX[cellCol]));
+                    // Slot the caret into the wrapped line it belongs to. For a single
+                    // line this reduces to the old vertically-centred row position.
+                    caretY_ = table_.rowY[visual] + kTableCellPadY +
+                              kTableCellLineH * static_cast<float>(wrapped) +
+                              (kTableCellLineH - 20.0f) * 0.5f;
+                    caretH_ = 20.0f;
+                    return;
                 }
-                caretX_ = table_.colX[cellCol] + kTableCellPadX +
-                          MeasureText(prefix, kTableCellSize, wui::WeightNormal, kUi);
-                // Wrapped cells can widen the caret run past its column; clamp it
-                // to the visible cell so the caret never drifts into the next one.
-                const float cellRight = table_.colX[cellCol + 1] - kTableCellPadX;
-                caretX_ = std::min(caretX_, std::max(cellRight, table_.colX[cellCol]));
-                const float rowH = visual < table_.rowH.size() ? table_.rowH[visual]
-                                                               : kTableRowH;
-                caretY_ = table_.rowY[visual] + (rowH - 20.0f) * 0.5f;
-                caretH_ = 20.0f;
-                return;
             }
         }
     }
@@ -2456,6 +2603,16 @@ void PreviewWidget::OnContextMenu(const wui::Point& p) {
     } else {
         state_->tableSelActive = false;
         state_->tableTextSel = false;
+        // The insert menu edits at the caret, so move it to the right-clicked
+        // spot (same mapping a left-click uses) before asking the host to show it.
+        if (state_->mode != Mode::Source && p.x >= TextLeft() &&
+            p.x <= TextLeft() + TextWidth()) {
+            state_->caret = CaretFromPoint(p);
+            state_->selAnchor = static_cast<size_t>(-1);
+            state_->activeVerbatim = static_cast<size_t>(-1);
+            SyncCaretView();
+            Invalidate(wui::AffectsRender);
+        }
     }
     if (OnContextMenuRequest) OnContextMenuRequest(p);
 }
@@ -2944,8 +3101,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             // Wrap every cell to its final column width and let each row grow to
             // its tallest cell; a fixed row height made long cells overlap the
             // rows below them.
-            const float lineH = kTableCellSize * 1.85f;
-            const float cellPadY = 9.0f;
+            const float lineH = kTableCellLineH;
+            const float cellPadY = kTableCellPadY;
             const size_t visualRows = table.rows.size() + 1;
             std::vector<std::vector<std::vector<std::wstring>>> cellLines(visualRows);
             std::vector<float> rowH(visualRows, kTableRowH);
@@ -2973,6 +3130,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             table_.rows = table.rows.size();
             table_.colX = colX;
             table_.rowH = rowH;
+            table_.align = table.align;
             table_.rowY.clear();
             float tableBottom = y;
             for (size_t r = 0; r < visualRows; ++r) {
@@ -3925,6 +4083,358 @@ void AboutLayer::Paint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
     ctx.DrawText(L"确定", button,
                  token(hot ? wui::Token::TextPrimary : wui::Token::TextOnAccent), 12.5f,
                  wui::WeightSemiBold, wui::TextAlign::Center, kUi);
+}
+
+// ===========================================================================
+// HelpLayer
+// ===========================================================================
+namespace {
+
+struct HelpEntry {
+    const wchar_t* label;
+    std::vector<std::wstring> lines;   // primary column, mono on the syntax page
+    std::vector<std::wstring> notes;   // secondary explanations under the lines
+};
+
+struct HelpPageData {
+    const wchar_t* title;
+    const wchar_t* subtitle;
+    bool monoLines = false;
+    std::vector<HelpEntry> entries;
+    std::vector<std::wstring> notes;
+};
+
+const HelpPageData& HelpPageFor(HelpLayer::Page page) {
+    static const HelpPageData syntax = {
+        L"Markdown 输入语法",
+        L"拖动鼠标选择文字，按 Ctrl+C 或“复制所选”复制选中的内容",
+        true,
+        {
+            {L"标题", {L"# 一级    ## 二级    ### 三级（最多六级）"}, {}},
+            {L"强调", {L"**粗体**    *斜体*    ~~删除线~~    `行内代码`"}, {}},
+            {L"列表", {L"- 项目    1. 有序项    - [ ] 待办    - [x] 已完成"}, {}},
+            {L"引用", {L"> 引用文字（可嵌套多层）"}, {}},
+            {L"代码块", {L"```语言", L"写代码…", L"```"},
+             {L"语言可选 cpp / java / go / python / javascript / rust / sql / json / mermaid；",
+              L"写了语言就会按关键字着色"}},
+            {L"表格", {L"| 表头 | 表头 |", L"| --- | --- |", L"| 数据 | 数据 |"}, {}},
+            {L"分割线", {L"---    或    ***"}, {}},
+            {L"链接 / 图片", {L"[文字](https://…)    ![说明](图片路径或 https://…)"}, {}},
+            {L"数学公式", {L"$E=mc^2$  行内    $$  单独成块  $$"}, {}},
+            {L"Mermaid", {L"```mermaid", L"flowchart TD", L"```"},
+             {L"支持 flowchart TD / sequenceDiagram / mindmap / gantt"}},
+        },
+        {
+            L"在正文上右键可插入标题 / 表格 / 代码段 / Mermaid / 链接 / 图片；在表格上右键插入/删除行列、清空选中区域；",
+            L"拖动选择单元格后 Ctrl+C / Ctrl+V 可整块复制粘贴。",
+            L"即时模式与分栏预览中，点击代码块（含 Mermaid）右上角的语言标签可切换编程语言。",
+        },
+    };
+    static const HelpPageData shortcuts = {
+        L"Jmark 快捷键",
+        L"拖动鼠标选择文字，按 Ctrl+C 或“复制所选”复制选中的内容",
+        false,
+        {
+            {L"文件", {L"新建 Ctrl+N    打开 Ctrl+O    保存 Ctrl+S    另存为 Ctrl+Shift+S"}, {}},
+            {L"编辑", {L"撤销 Ctrl+Z    重做 Ctrl+Y / Ctrl+Shift+Z    全选 Ctrl+A",
+                       L"复制 Ctrl+C    剪切 Ctrl+X    粘贴 Ctrl+V",
+                       L"查找 / 替换 Ctrl+F    下一个 F3    上一个 Shift+F3"}, {}},
+            {L"视图", {L"切换模式：标题栏分屏图标（源码 / 即时 / 分栏）",
+                       L"主题循环：视图菜单 → 主题（宣纸 / 薄荷 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 曜石）"}, {}},
+            {L"其他", {L"正文右键：插入标题 / 表格 / 代码段 / Mermaid / 链接 / 图片",
+                       L"表格右键：插入 / 删除行列、清空选中区域",
+                       L"拖拽 .md 文件到窗口打开"}, {}},
+        },
+        {
+            L"编辑内容会自动保存到原文件；未命名文档保存在本地草稿中。",
+            L"标题栏分屏图标在源码 / 即时 / 分栏三种模式间循环切换；文件 / 编辑 / 视图菜单包含全部命令。",
+        },
+    };
+    return page == HelpLayer::Page::Syntax ? syntax : shortcuts;
+}
+
+} // namespace
+
+HelpLayer::HelpLayer(Page page) : page_(page) {}
+
+wui::Rect HelpLayer::Card() const {
+    const HelpPageData& data = HelpPageFor(page_);
+    float contentH = 0.0f;
+    for (const auto& entry : data.entries) {
+        contentH += static_cast<float>(entry.lines.size()) * 18.0f;
+        contentH += static_cast<float>(entry.notes.size()) * 17.0f;
+        contentH += 8.0f;
+    }
+    const float notesH = static_cast<float>(data.notes.size()) * 17.0f;
+    const float wantH = 86.0f + contentH + 16.0f + notesH + 70.0f;
+    const float w = std::min(660.0f, std::max(320.0f, bounds_.w - 24.0f));
+    const float h = std::min(wantH, std::max(240.0f, bounds_.h - 24.0f));
+    return wui::Rect{bounds_.x + (bounds_.w - w) * 0.5f, bounds_.y + (bounds_.h - h) * 0.5f, w,
+                     h};
+}
+
+wui::Rect HelpLayer::CopyRect() const {
+    const wui::Rect close = CloseRect();
+    return wui::Rect{close.x - 10.0f - 104.0f, close.y, 104.0f, 32.0f};
+}
+
+wui::Rect HelpLayer::CloseRect() const {
+    const wui::Rect card = Card();
+    return wui::Rect{card.Right() - 28.0f - 88.0f, card.Bottom() - 20.0f - 32.0f, 88.0f, 32.0f};
+}
+
+HelpLayer::Layout HelpLayer::BuildLayout() const {
+    const wui::Rect card = Card();
+    const HelpPageData& data = HelpPageFor(page_);
+    Layout layout;
+    const float padX = 28.0f;
+    const float labelX = card.x + padX;
+    const float codeX = card.x + 128.0f;
+    float y = card.y + 86.0f;
+    for (const auto& entry : data.entries) {
+        layout.labels.push_back({entry.label, labelX, y, 18.0f});
+        float cy = y;
+        for (const auto& line : entry.lines) {
+            layout.lines.push_back({line, codeX, cy, 18.0f, 12.5f, wui::WeightNormal,
+                                    data.monoLines, wui::Token::TextPrimary});
+            cy += 18.0f;
+        }
+        for (const auto& note : entry.notes) {
+            layout.lines.push_back({note, codeX, cy, 17.0f, 11.5f, wui::WeightNormal, false,
+                                    wui::Token::TextSecondary});
+            cy += 17.0f;
+        }
+        y = cy + 8.0f;
+    }
+    layout.rule2Y = y + 6.0f;
+    float noteY = layout.rule2Y + 10.0f;
+    for (const auto& note : data.notes) {
+        layout.lines.push_back({note, labelX, noteY, 17.0f, 11.5f, wui::WeightNormal, false,
+                                wui::Token::TextSecondary});
+        noteY += 17.0f;
+    }
+    return layout;
+}
+
+float HelpLayer::CharX(const LineBox& line, size_t ch) const {
+    ch = std::min(ch, line.text.size());
+    const std::wstring prefix = line.text.substr(0, ch);
+    return line.x + MeasureText(prefix, line.fontSize, line.weight,
+                                line.mono ? kMono : kUi);
+}
+
+HelpLayer::SelPos HelpLayer::PosAt(const wui::Point& p, const Layout& layout) const {
+    if (layout.lines.empty()) return {};
+    if (p.y < layout.lines.front().y) return {0, 0};
+    const LineBox& last = layout.lines.back();
+    if (p.y >= last.y + last.h) return {layout.lines.size() - 1, last.text.size()};
+    size_t idx = layout.lines.size() - 1;
+    for (size_t i = 0; i < layout.lines.size(); ++i) {
+        if (p.y < layout.lines[i].y + layout.lines[i].h) {
+            idx = i;
+            break;
+        }
+    }
+    const LineBox& line = layout.lines[idx];
+    if (p.x <= line.x) return {idx, 0};
+    std::wstring prefix;
+    float prev = 0.0f;
+    for (size_t i = 0; i < line.text.size(); ++i) {
+        prefix.push_back(line.text[i]);
+        const float w = MeasureText(prefix, line.fontSize, line.weight,
+                                    line.mono ? kMono : kUi);
+        if (p.x < line.x + w) {
+            const float before = p.x - (line.x + prev);
+            const float after = (line.x + w) - p.x;
+            return {idx, before <= after ? i : i + 1};
+        }
+        prev = w;
+    }
+    return {idx, line.text.size()};
+}
+
+bool HelpLayer::HasSelection() const {
+    return anchor_.line != focus_.line || anchor_.ch != focus_.ch;
+}
+
+std::wstring HelpLayer::SelectedText() const {
+    if (!HasSelection()) return {};
+    const Layout layout = BuildLayout();
+    if (layout.lines.empty()) return {};
+    const bool forward = anchor_.line < focus_.line ||
+        (anchor_.line == focus_.line && anchor_.ch <= focus_.ch);
+    SelPos lo = forward ? anchor_ : focus_;
+    SelPos hi = forward ? focus_ : anchor_;
+    lo.line = std::min(lo.line, layout.lines.size() - 1);
+    hi.line = std::min(hi.line, layout.lines.size() - 1);
+    std::wstring out;
+    for (size_t i = lo.line; i <= hi.line; ++i) {
+        const std::wstring& text = layout.lines[i].text;
+        const size_t from = i == lo.line ? std::min(lo.ch, text.size()) : 0;
+        const size_t to = i == hi.line ? std::min(hi.ch, text.size()) : text.size();
+        if (to > from) out.append(text, from, to - from);
+        if (i < hi.line) out.push_back(L'\n');
+    }
+    return out;
+}
+
+void HelpLayer::CopySelection() {
+    if (!HasSelection()) return;
+    const std::wstring text = SelectedText();
+    if (text.empty()) return;
+    bool ok = false;
+    if (auto* cb = wui::ClipboardSystem::Get()) ok = cb->SetText(text);
+    copied_ = ok;
+}
+
+void HelpLayer::ClearSelection() {
+    anchor_ = {};
+    focus_ = {};
+    selecting_ = false;
+    copied_ = false;
+}
+
+bool HelpLayer::OnPointerDown(const wui::Point& p) {
+    if (CopyRect().Contains(p)) {
+        pressedCopy_ = true;
+        return true;
+    }
+    if (CloseRect().Contains(p)) {
+        pressedClose_ = true;
+        return true;
+    }
+    const Layout layout = BuildLayout();
+    const SelPos pos = PosAt(p, layout);
+    anchor_ = pos;
+    focus_ = pos;
+    selecting_ = true;
+    copied_ = false;
+    return true; // modal: swallow every press
+}
+
+void HelpLayer::OnPointerUp(const wui::Point& p) {
+    const bool copy = pressedCopy_ && CopyRect().Contains(p) && HasSelection();
+    const bool close = pressedClose_ && CloseRect().Contains(p);
+    pressedCopy_ = false;
+    pressedClose_ = false;
+    selecting_ = false;
+    if (copy) CopySelection();
+    if (close) active_ = false;
+}
+
+void HelpLayer::OnPointerMove(const wui::Point& p) {
+    hoverCopy_ = CopyRect().Contains(p);
+    hoverClose_ = CloseRect().Contains(p);
+    if (selecting_) {
+        const Layout layout = BuildLayout();
+        const SelPos pos = PosAt(p, layout);
+        if (pos.line != focus_.line || pos.ch != focus_.ch) {
+            focus_ = pos;
+            copied_ = false;
+        }
+    }
+}
+
+bool HelpLayer::OnKeyDown(int vk, int modifiers) {
+    if (modifiers & wui::ModCtrl) {
+        if (vk == 'C' || vk == 'c') {
+            CopySelection(); // selected range only; never copies the whole page
+            return true;
+        }
+        if (vk == 'A' || vk == 'a') {
+            const Layout layout = BuildLayout();
+            if (!layout.lines.empty()) {
+                anchor_ = {0, 0};
+                focus_ = {layout.lines.size() - 1, layout.lines.back().text.size()};
+                copied_ = false;
+            }
+            return true;
+        }
+    }
+    if (vk == VK_ESCAPE || vk == VK_RETURN) active_ = false;
+    return true; // modal: swallow every key
+}
+
+void HelpLayer::Paint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
+    (void)palette;
+    const auto token = [&palette](wui::Token t) { return palette.colors[static_cast<int>(t)]; };
+    const wui::Color primary = token(wui::Token::TextPrimary);
+    const wui::Color secondary = token(wui::Token::TextSecondary);
+    const HelpPageData& data = HelpPageFor(page_);
+
+    ctx.FillRect(bounds_, Fixed(0.0f, 0.0f, 0.0f, 0.32f));
+    const wui::Rect card = Card();
+    ctx.FillRoundRect(card, 12.0f, token(wui::Token::CardBackground));
+    ctx.StrokeRect(card, token(wui::Token::CardBorder), 1.0f, 12.0f);
+
+    const float padX = 28.0f;
+    const float innerW = card.w - padX * 2.0f;
+    ctx.DrawText(data.title, wui::Rect{card.x + padX, card.y + 22.0f, innerW, 24.0f},
+                 primary, 17.0f, wui::WeightSemiBold, wui::TextAlign::Left, kUi);
+    ctx.DrawText(data.subtitle, wui::Rect{card.x + padX, card.y + 48.0f, innerW, 18.0f},
+                 secondary, 11.5f, wui::WeightNormal, wui::TextAlign::Left, kUi);
+    const float rule1 = card.y + 74.0f;
+    ctx.DrawLine(wui::Point{card.x + padX, rule1}, wui::Point{card.Right() - padX, rule1},
+                 token(wui::Token::CardBorder), 1.0f);
+
+    const Layout layout = BuildLayout();
+
+    // Selection bands sit under the text, one rect per selected line range.
+    if (HasSelection()) {
+        const wui::Color base = token(wui::Token::Selection);
+        const wui::Color highlight{base.r, base.g, base.b, 0.42f, wui::Token::None};
+        const bool forward = anchor_.line < focus_.line ||
+            (anchor_.line == focus_.line && anchor_.ch <= focus_.ch);
+        const SelPos lo = forward ? anchor_ : focus_;
+        const SelPos hi = forward ? focus_ : anchor_;
+        for (size_t i = lo.line; i <= hi.line && i < layout.lines.size(); ++i) {
+            const LineBox& line = layout.lines[i];
+            const size_t from = i == lo.line ? std::min(lo.ch, line.text.size()) : 0;
+            const size_t to = i == hi.line ? std::min(hi.ch, line.text.size()) : line.text.size();
+            if (to <= from) continue;
+            const float x0 = CharX(line, from);
+            const float x1 = CharX(line, to);
+            if (x1 > x0) {
+                ctx.FillRect(wui::Rect{x0, line.y, x1 - x0, line.h}, highlight);
+            }
+        }
+    }
+
+    for (const auto& label : layout.labels) {
+        ctx.DrawText(label.text, wui::Rect{label.x, label.y, 92.0f, label.h}, secondary, 12.5f,
+                     wui::WeightSemiBold, wui::TextAlign::Left, kUi);
+    }
+    for (const auto& line : layout.lines) {
+        const float avail = card.Right() - padX - line.x;
+        const std::wstring shown = Ellipsize(
+            line.text, line.fontSize, line.weight, line.mono ? kMono : kUi, avail);
+        ctx.DrawText(shown, wui::Rect{line.x, line.y, avail, line.h}, token(line.token),
+                     line.fontSize, line.weight, wui::TextAlign::Left,
+                     line.mono ? kMono : kUi);
+    }
+
+    ctx.DrawLine(wui::Point{card.x + padX, layout.rule2Y},
+                 wui::Point{card.Right() - padX, layout.rule2Y},
+                 token(wui::Token::CardBorder), 1.0f);
+
+    const wui::Rect copy = CopyRect();
+    const wui::Rect close = CloseRect();
+    const bool hasSel = HasSelection();
+    const bool hotCopy = hasSel && (hoverCopy_ || pressedCopy_);
+    ctx.FillRoundRect(copy, 6.0f, token(hotCopy ? wui::Token::ControlFillHover
+                                        : hasSel ? wui::Token::Accent
+                                                 : wui::Token::ControlFill));
+    if (!hasSel) ctx.StrokeRect(copy, token(wui::Token::CardBorder), 1.0f, 6.0f);
+    ctx.DrawText(copied_ ? L"已复制" : L"复制所选", copy,
+                 token(hasSel ? (hotCopy ? wui::Token::TextPrimary : wui::Token::TextOnAccent)
+                              : wui::Token::TextSecondary),
+                 12.5f, wui::WeightSemiBold, wui::TextAlign::Center, kUi);
+    const bool hotClose = hoverClose_ || pressedClose_;
+    ctx.FillRoundRect(close, 6.0f, token(hotClose ? wui::Token::ControlFillHover
+                                                  : wui::Token::ControlFill));
+    ctx.StrokeRect(close, token(wui::Token::CardBorder), 1.0f, 6.0f);
+    ctx.DrawText(L"关闭", close, primary, 12.5f, wui::WeightSemiBold, wui::TextAlign::Center,
+                 kUi);
 }
 
 WelcomeWidget::WelcomeWidget(std::shared_ptr<AppState> state) : state_(std::move(state)) {}

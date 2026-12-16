@@ -494,6 +494,7 @@ wui::OverlayLayer* JmarkHost::CurrentOverlay() {
         menu_.reset();
         confirm_.reset();
         about_.reset();
+        help_.reset();
         return nullptr;
     }
     return layer;
@@ -507,6 +508,8 @@ void JmarkHost::PrepareOverlay() {
             wui::PrepareDialogLayerSizing(layer, available);
         } else if (about_.get() == layer) {
             about_->SetBounds(root_->Bounds());
+        } else if (help_.get() == layer) {
+            help_->SetBounds(root_->Bounds());
         } else {
             wui::PrepareMenuLayerSizing(layer, available);
         }
@@ -565,9 +568,32 @@ void JmarkHost::ShowAbout(const std::wstring& version) {
     if (!root_) return;
     menu_.reset();
     confirm_.reset();
+    help_.reset();
     about_ = std::make_unique<AboutLayer>(version);
     about_->SetBounds(root_->Bounds());
     root_->SetOverlay(about_.get());
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void JmarkHost::ShowSyntaxHelp() {
+    if (!root_) return;
+    menu_.reset();
+    confirm_.reset();
+    about_.reset();
+    help_ = std::make_unique<HelpLayer>(HelpLayer::Page::Syntax);
+    help_->SetBounds(root_->Bounds());
+    root_->SetOverlay(help_.get());
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void JmarkHost::ShowShortcuts() {
+    if (!root_) return;
+    menu_.reset();
+    confirm_.reset();
+    about_.reset();
+    help_ = std::make_unique<HelpLayer>(HelpLayer::Page::Shortcuts);
+    help_->SetBounds(root_->Bounds());
+    root_->SetOverlay(help_.get());
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 

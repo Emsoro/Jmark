@@ -16,6 +16,8 @@ struct TableData {
 
 TableData ParseTable(const std::string& markdown);
 std::string SerializeTable(const TableData& table);
+// A ready-to-edit Markdown grid (one header row plus `bodyRows` empty rows).
+std::string MakeTableSkeleton(size_t columns, size_t bodyRows);
 
 void InsertRow(TableData& t, size_t index, bool above);
 void DeleteRow(TableData& t, size_t index);

@@ -23,6 +23,7 @@
 namespace jrim {
 
 class AboutLayer;
+class HelpLayer;
 
 // Clipboard image support for pasting screenshots into documents: the image is
 // decoded from CF_DIB and encoded as PNG through WIC.
@@ -56,6 +57,10 @@ public:
                      std::function<void(int)> onResult);
     // Modal About card: logo + "Jmark" + version + description.
     void ShowAbout(const std::wstring& version);
+    // Modal reference cards (shortcuts / Markdown syntax) with mouse selection
+    // and copy of the selected range.
+    void ShowSyntaxHelp();
+    void ShowShortcuts();
 
     void Minimize();
     void ToggleMaximize();
@@ -102,6 +107,8 @@ private:
     // About card. Unlike the confirm prompt this one is Jmark-drawn: the card is
     // built around the app logo, which the framework dialog cannot show.
     std::unique_ptr<AboutLayer> about_;
+    // Help reference card (shortcuts or Markdown syntax).
+    std::unique_ptr<HelpLayer> help_;
     std::weak_ptr<wui::Widget> hovered_;
     std::weak_ptr<wui::Widget> pressed_;
     std::weak_ptr<wui::Widget> focused_;

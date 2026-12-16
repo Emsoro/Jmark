@@ -11,10 +11,23 @@ namespace {
 std::vector<std::wstring> SplitRow(const std::string& line) {
     std::wstring w = wui::Utf8ToWide(line);
     const size_t first = w.find(L'|');
-    const size_t last = w.rfind(L'|');
     if (first == std::wstring::npos) return {};
-    const size_t a = first + 1;
-    const size_t b = last > a ? last : w.size();
+    const size_t last = w.rfind(L'|');
+    // Edge pipes are borders, not empty cells. Text before the first pipe (or
+    // after the last) is a real cell: `1|2|` has two cells, not one.
+    bool leadingBorder = true;
+    for (size_t i = 0; i < first; ++i) {
+        if (w[i] != L' ') { leadingBorder = false; break; }
+    }
+    const size_t a = leadingBorder ? first + 1 : 0;
+    size_t b = w.size();
+    if (last >= a) {
+        bool trailingBorder = true;
+        for (size_t i = last + 1; i < w.size(); ++i) {
+            if (w[i] != L' ') { trailingBorder = false; break; }
+        }
+        if (trailingBorder) b = last;
+    }
     std::vector<std::wstring> cells;
     std::wstring cell;
     for (size_t i = a; i < b; ++i) {
@@ -99,6 +112,15 @@ std::string SerializeTable(const TableData& t) {
     out += "\n";
     for (const auto& row : t.rows) emit(row);
     return out;
+}
+
+std::string MakeTableSkeleton(size_t columns, size_t bodyRows) {
+    columns = std::max<size_t>(1, columns);
+    TableData t;
+    for (size_t c = 0; c < columns; ++c) t.header.push_back(L"列" + std::to_wstring(c + 1));
+    t.align.assign(columns, -1);
+    for (size_t r = 0; r < bodyRows; ++r) t.rows.emplace_back(columns, L"");
+    return SerializeTable(t);
 }
 
 void InsertRow(TableData& t, size_t index, bool above) {

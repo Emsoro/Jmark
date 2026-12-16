@@ -29,26 +29,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.3.3.0";
-
-constexpr wchar_t kMarkdownSyntaxHelp[] =
-    L"标题        # 一级    ## 二级    ### 三级（最多六级）\n"
-    L"强调        **粗体**    *斜体*    ~~删除线~~    `行内代码`\n"
-    L"列表        - 项目        1. 有序项        - [ ] 待办 / - [x] 已完成\n"
-    L"引用        > 引用文字（可嵌套多层）\n"
-    L"代码块      ```语言 换行写代码 换行 ```\n"
-    L"            语言可选 cpp / java / go / python / javascript / rust / sql / json，\n"
-    L"            写了语言就会按关键字着色\n"
-    L"表格        | 表头 | 表头 |\n"
-    L"            | --- | --- |\n"
-    L"            | 数据 | 数据 |\n"
-    L"分割线      --- 或 ***\n"
-    L"链接/图片   [文字](https://…)    ![说明](图片路径或 https://…)\n"
-    L"数学公式    $E=mc^2$ 行内         $$ 单独成块 $$\n"
-    L"Mermaid     ```mermaid 换行 flowchart TD / sequenceDiagram / mindmap / gantt 换行 ```\n"
-    L"\n"
-    L"编辑表格时可在表格上右键插入/删除行列、清空选中区域；拖动选择单元格后 Ctrl+C / Ctrl+V 可整块复制粘贴。\n"
-    L"即时模式与分栏预览中，点击代码块（含 Mermaid）右上角的语言标签可切换编程语言。\n";
+constexpr wchar_t kAppVersion[] = L"2.3.5.0";
 
 std::wstring StartupPath() {
     int argc = 0;
@@ -290,15 +271,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 if (saveWorkspaceSettings) saveWorkspaceSettings();
                 break;
             case Command::Help:
-                MessageBoxW(host->Window(),
-                    L"Ctrl+N 新建  Ctrl+O 打开  Ctrl+S 保存  Ctrl+Shift+S 另存为\n"
-                    L"Ctrl+Z/Y 撤销/重做  Ctrl+A/C/V/X 全选/复制/粘贴/剪切\n"
-                    L"Ctrl+F 查找  F3/Shift+F3 下一个/上一个\n"
-                    L"主题循环：宣纸 / 薄荷 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 曜石\n"
-                    L"编辑内容会自动保存到原文件；未命名文档保存在本地草稿中。\n"
-                    L"标题栏分屏图标在源码 / 即时 / 分栏三种模式间循环切换；文件/编辑/视图菜单包含全部命令；"
-                    L"支持拖拽 md 文件到窗口打开。",
-                    L"Jmark 快捷键", MB_OK | MB_ICONINFORMATION);
+                host->ShowShortcuts();
                 break;
         }
         if (auto* root = host->Window()) InvalidateRect(root, nullptr, FALSE);
@@ -581,10 +554,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             case 3: { // 帮助
                 wui::PopupMenuItem syntax;
                 syntax.text = L"Markdown 输入语法";
-                syntax.command = command([&host]() {
-                    MessageBoxW(host->Window(), kMarkdownSyntaxHelp, L"Markdown 输入语法",
-                                MB_OK | MB_ICONINFORMATION);
-                });
+                syntax.command = command([&host]() { host->ShowSyntaxHelp(); });
                 wui::PopupMenuItem about;
                 about.text = L"关于 Jmark";
                 about.command = command([&host]() { host->ShowAbout(kAppVersion); });
@@ -947,6 +917,51 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         const size_t lineStart = state->buffer.LineStart(state->buffer.LineOf(state->caret));
         state->EditAt(lineStart, 0, wui::WideToUtf8(prefix + L" "));
     };
+    // Drop a ready-to-edit 2x2 grid at the current line. A leading newline keeps
+    // an existing line intact; the caret lands in the first header cell so the
+    // user can type straight away. Parsing runs from the edit via EditAt.
+    auto insertTable = [&]() {
+        const size_t line = state->buffer.LineOf(state->caret);
+        const size_t lineStart = state->buffer.LineStart(line);
+        const std::string grid = jrim::MakeTableSkeleton(2, 1);
+        const bool leadingNl = state->buffer.LineEnd(line) > lineStart;
+        const std::string inserted = (leadingNl ? "\n" : "") + grid;
+        const size_t prefix = leadingNl ? 1 : 0;
+        state->EditAt(lineStart, 0, inserted);
+        state->caret = lineStart + prefix + TableCellOffset(inserted, prefix, 0);
+        state->selAnchor = static_cast<size_t>(-1);
+        state->tableSelActive = false;
+        state->ParseBudget(2000, 4.0);
+        source->RevealCaret();
+        if (state->mode == Mode::Split || state->mode == Mode::Preview) preview->RevealLine(line + prefix);
+    };
+    // Insert a fenced block at the start of the current line; an existing line
+    // keeps its text after the closing fence. `caretInBlock` is the byte offset
+    // inside `block` where the caret should land.
+    auto insertBlockAtCaretLine = [&](const std::string& block, size_t caretInBlock) {
+        const size_t line = state->buffer.LineOf(state->caret);
+        const size_t lineStart = state->buffer.LineStart(line);
+        const bool leadingNl = state->buffer.LineEnd(line) > lineStart;
+        const std::string inserted = (leadingNl ? "\n" : "") + block;
+        const size_t prefix = leadingNl ? 1 : 0;
+        state->EditAt(lineStart, 0, inserted);
+        state->caret = lineStart + prefix + caretInBlock;
+        state->selAnchor = static_cast<size_t>(-1);
+        state->activeVerbatim = static_cast<size_t>(-1);
+        source->RevealCaret();
+        if (state->mode == Mode::Split || state->mode == Mode::Preview) {
+            preview->RevealLine(line + prefix);
+        }
+    };
+    auto insertCodeBlock = [&]() {
+        const std::string block = "```\n\n```\n";
+        insertBlockAtCaretLine(block, 4); // empty line between the fences
+    };
+    auto insertMermaidBlock = [&]() {
+        const std::string body = "flowchart TD\n    A[开始] --> B[结束]\n";
+        const std::string block = "```mermaid\n" + body + "\n```\n";
+        insertBlockAtCaretLine(block, std::string("```mermaid\n").size() + body.size());
+    };
     auto insertImageFromFile = [&]() {
         wui::FileDialogRequest req;
         req.title = L"插入图片";
@@ -969,6 +984,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         add(L"插入二级标题", [&]() { insertHeading(2); });
         add(L"插入三级标题", [&]() { insertHeading(3); });
         items.push_back(separator());
+        add(L"插入表格", insertTable);
+        add(L"插入代码段", insertCodeBlock);
+        add(L"插入 Mermaid", insertMermaidBlock);
         auto linkItem = wui::PopupMenuItem{};
         linkItem.text = L"插入链接";
         linkItem.command = command([&]() {
