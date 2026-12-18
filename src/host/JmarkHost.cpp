@@ -210,9 +210,9 @@ public:
     }
     void DrawText(const std::wstring& text, const wui::Rect& r, const wui::Color& c,
                   float fontSize, int weight, wui::TextAlign align,
-                  const std::wstring& family) override {
+                  const std::wstring& family, bool italic = false) override {
         auto* b = Brush(Tint(wui::ResolveColor(c, palette_)));
-        auto* f = Format(fontSize, weight, family);
+        auto* f = Format(fontSize, weight, family, italic);
         if (!b || !f || text.empty()) return;
         f->SetTextAlignment(align == wui::TextAlign::Center ? DWRITE_TEXT_ALIGNMENT_CENTER
                             : align == wui::TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING
@@ -267,16 +267,19 @@ private:
                 D2D1::ColorF(c.r, c.g, c.b, c.a), brush.GetAddressOf()))) return nullptr;
         return app_.brushes.emplace(key, brush).first->second.Get();
     }
-    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family) {
+    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family,
+                              bool italic = false) {
         const std::wstring key = std::to_wstring(static_cast<int>(fontSize * 4)) + L"/" +
-                                 std::to_wstring(weight) + L"/" + family;
+                                 std::to_wstring(weight) + L"/" + family +
+                                 (italic ? L"/i" : L"/n");
         auto it = app_.formats.find(key);
         if (it != app_.formats.end()) return it->second.Get();
         ComPtr<IDWriteTextFormat> format;
         if (FAILED(app_.dwrite->CreateTextFormat(
                 family.empty() ? L"Segoe UI" : family.c_str(), nullptr,
                 static_cast<DWRITE_FONT_WEIGHT>(wui::FontWeightToDWrite(weight)),
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
+                italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
                 format.GetAddressOf()))) return nullptr;
         format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         return app_.formats.emplace(key, format).first->second.Get();

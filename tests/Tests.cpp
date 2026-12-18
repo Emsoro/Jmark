@@ -96,7 +96,7 @@ private:
 class NonAdditiveTextService final : public wui::ITextService {
 public:
     wui::Size Measure(const std::wstring& text, float fontSize, int weight,
-                      const std::wstring&) override {
+                      const std::wstring&, bool italic = false) override {
         float units = 0;
         for (wchar_t c : text) units += (c >= 0x2E80) ? 2.0f : 1.0f;
         float w = units * fontSize * 0.55f;
