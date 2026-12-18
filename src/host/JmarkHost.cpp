@@ -457,8 +457,16 @@ void JmarkHost::EnsureTarget() {
                         static_cast<UINT32>(rc.bottom - rc.top))),
         app_->target.GetAddressOf());
     if (app_->target) {
+        // A per-monitor-aware process keeps GetDpiForSystem() at the primary
+        // monitor's DPI: a DPI-0 target would draw 1 DIP per physical pixel on a
+        // 200% secondary monitor, squeezing the UI into the top-left quarter.
+        const UINT dpi = GetDpiForWindow(hwnd_);
+        const float targetDpi = dpi > 0 ? static_cast<float>(dpi) : scale_ * 96.0f;
+        if (dpi > 0) scale_ = targetDpi / 96.0f;
+        app_->target->SetDpi(targetDpi, targetDpi);
         app_->target->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         app_->brushes.clear();
+        app_->formats.clear();
     }
 }
 
@@ -863,11 +871,15 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{sizeof(mi)};
-        if (GetMonitorInfoW(monitor, &mi)) {
-            mmi->ptMaxPosition.x = mi.rcWork.left;
-            mmi->ptMaxPosition.y = mi.rcWork.top;
+        MONITORINFO primary{sizeof(primary)};
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) &&
+            GetMonitorInfoW(MonitorFromWindow(nullptr, MONITOR_DEFAULTTOPRIMARY), &primary)) {
+            // ptMaxPosition is relative to the PRIMARY monitor; Windows maps it
+            // onto the owning monitor. Feeding absolute rcWork coordinates here
+            // double-counts the monitor offset on a secondary display.
+            mmi->ptMaxPosition.x = primary.rcMonitor.left + mi.rcWork.left - mi.rcMonitor.left;
+            mmi->ptMaxPosition.y = primary.rcMonitor.top + mi.rcWork.top - mi.rcMonitor.top;
             mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
             mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
             mmi->ptMaxTrackSize = mmi->ptMaxSize;
@@ -878,7 +890,10 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED: {
         self->scale_ = static_cast<float>(HIWORD(wp)) / 96.0f;
         const RECT* suggested = reinterpret_cast<const RECT*>(lp);
-        if (suggested) {
+        // The suggested rect is for the restored state; applying it while
+        // maximized clears WS_MAXIMIZE. Let WM_GETMINMAXINFO size the maximized
+        // window on its new monitor instead.
+        if (suggested && !IsZoomed(hwnd)) {
             SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                          suggested->right - suggested->left, suggested->bottom - suggested->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
