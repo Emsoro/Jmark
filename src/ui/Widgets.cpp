@@ -72,16 +72,6 @@ float ModeButtonX(float windowWidth) {
     return windowWidth - kWindowButtonsSpan - kModeButtonW - kModeButtonGap;
 }
 
-// Status counters change on every keystroke. Zero-padding each field keeps the
-// whole right-hand string (and therefore the mode chip in front of it) at a
-// fixed width, so typing never makes the status strip twitch.
-std::wstring FixedDigits(long long value, size_t width) {
-    if (value < 0) value = 0;
-    std::wstring digits = std::to_wstring(value);
-    if (digits.size() >= width) return digits;
-    return std::wstring(width - digits.size(), L'0') + digits;
-}
-
 // The title mark ships inside the executable: the bytes come from RCDATA (see
 // src/app.rc) and WIC decodes them in memory, so a released Jmark.exe runs with
 // no image file beside it.
@@ -311,6 +301,36 @@ float MeasureText(const std::wstring& text, float size, int weight, const std::w
         return width;
     }
     return static_cast<float>(text.size()) * size * 0.56f;
+}
+
+// Status counters change on every keystroke. Each number sits in a fixed-width
+// slot so typing never makes the strip or the mode chip twitch, but the slot is
+// filled with figure spaces (U+2007), not leading zeros: "1" stays "1".
+std::wstring FixedSlot(long long value, size_t width) {
+    if (value < 0) value = 0;
+    const std::wstring digits = std::to_wstring(value);
+    if (digits.size() >= width) return digits;
+    constexpr wchar_t kFigureSpace = L'\u2007';
+    constexpr float kSize = 11.5f;
+    const float figureW =
+        MeasureText(std::wstring(1, kFigureSpace), kSize, wui::WeightNormal, kUi);
+    const float digitW = MeasureText(L"0", kSize, wui::WeightNormal, kUi);
+    if (std::abs(figureW - digitW) < 0.5f) {
+        return std::wstring(width - digits.size(), kFigureSpace) + digits;
+    }
+    // Font without a tabular figure space: pad with measured ordinary spaces to
+    // the same width. Pick the closest fit so the slot still cannot jitter.
+    const float target = digitW * static_cast<float>(width);
+    size_t best = 0;
+    float bestDiff = std::abs(target - MeasureText(digits, kSize, wui::WeightNormal, kUi));
+    for (size_t n = 1; n <= width * 3; ++n) {
+        const float w =
+            MeasureText(std::wstring(n, L' ') + digits, kSize, wui::WeightNormal, kUi);
+        const float diff = std::abs(target - w);
+        if (diff < bestDiff) { bestDiff = diff; best = n; }
+        if (w > target + digitW) break;
+    }
+    return std::wstring(best, L' ') + digits;
 }
 
 float UiLineHeight(float size) {
@@ -2045,19 +2065,20 @@ size_t PreviewWidget::TableCellCaret(const Hot& cell, const wui::Point& p) const
     const std::string source = state_->buffer.Line(line);
     const auto spans = TableCellSpans(source);
     if (spans.empty()) return lineStart;
+    const TableGeom* geom = TableForBlock(cell.block);
+    if (!geom || geom->colX.size() < 2) return lineStart + spans[cell.col].contentBegin;
     const size_t col = std::min(cell.col, spans.size() - 1);
-    if (table_.colX.size() < 2) return lineStart + spans[col].contentBegin;
-    const size_t c = std::min(col, table_.colX.size() - 2);
+    const size_t c = std::min(col, geom->colX.size() - 2);
     const float cellW = std::max(0.0f,
-        table_.colX[c + 1] - table_.colX[c] - kTableCellPadX * 2.0f);
+        geom->colX[c + 1] - geom->colX[c] - kTableCellPadX * 2.0f);
     const int weight = cell.row == 0 ? wui::WeightSemiBold : wui::WeightNormal;
     const auto lines = WrapCellSpan(source, spans[col], kTableCellSize, weight,
                                     cellW * 0.97f);
     // A tall cell paints one run per wrapped line; use the click's row inside
     // the cell instead of collapsing every row onto the first one.
     size_t wrapped = 0;
-    if (cell.row < table_.rowY.size()) {
-        const float y = p.y - (table_.rowY[cell.row] + kTableCellPadY);
+    if (cell.row < geom->rowY.size()) {
+        const float y = p.y - (geom->rowY[cell.row] + kTableCellPadY);
         if (y > 0.0f) {
             wrapped = std::min(lines.size() - 1,
                                static_cast<size_t>(y / kTableCellLineH));
@@ -2066,8 +2087,8 @@ size_t PreviewWidget::TableCellCaret(const Hot& cell, const wui::Point& p) const
     const auto& picked = lines[wrapped];
     const float lineW = MeasureText(picked.text, kTableCellSize, weight, kUi);
     const int align = cell.row == 0 ? 0
-        : (c < table_.align.size() ? table_.align[c] : -1);
-    const float left = table_.colX[c] + kTableCellPadX +
+        : (c < geom->align.size() ? geom->align[c] : -1);
+    const float left = geom->colX[c] + kTableCellPadX +
                        CellAlignOffset(align, cellW, lineW);
     if (p.x <= left) return lineStart + picked.begin;
     std::wstring prefix;
@@ -2084,7 +2105,8 @@ size_t PreviewWidget::TableCellCaret(const Hot& cell, const wui::Point& p) const
 
 void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float fallbackHeight) {
     const size_t blockIndex = static_cast<size_t>(&block - state_->doc.blocks.data());
-    if (table_.block != blockIndex || table_.rowY.empty()) {
+    const TableGeom* geom = TableForBlock(blockIndex);
+    if (!geom || geom->rowY.empty()) {
         EditRow e;
         e.line = block.lineBegin;
         e.top = fallbackY;
@@ -2098,18 +2120,18 @@ void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float 
         editRows_.push_back(e);
         return;
     }
-    for (size_t visual = 0; visual <= table_.rows; ++visual) {
+    for (size_t visual = 0; visual <= geom->rows; ++visual) {
         const size_t line = visual == 0 ? block.lineBegin : block.lineBegin + 1 + visual;
         if (line >= block.lineEnd || line >= state_->buffer.LineCount()) continue;
         EditRow e;
         e.line = line;
-        e.top = table_.rowY[visual];
-        e.height = visual < table_.rowH.size() ? table_.rowH[visual] : kTableRowH;
+        e.top = geom->rowY[visual];
+        e.height = visual < geom->rowH.size() ? geom->rowH[visual] : kTableRowH;
         e.fontSize = kTableCellSize;
         e.weight = visual == 0 ? wui::WeightSemiBold : wui::WeightNormal;
-        e.textLeft = table_.colX.empty()
+        e.textLeft = geom->colX.empty()
             ? TextLeft() + kTableCellPadX
-            : table_.colX[0] + kTableCellPadX;
+            : geom->colX[0] + kTableCellPadX;
         e.contentStart = state_->buffer.LineStart(line);
         e.contentEnd = state_->buffer.LineEnd(line);
         e.kind = BlockKind::Table;
@@ -2199,15 +2221,31 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
     }
 }
 
+const PreviewWidget::TableGeom* PreviewWidget::TableForBlock(size_t block) const {
+    for (auto it = tables_.rbegin(); it != tables_.rend(); ++it) {
+        if (it->block == block) return &*it;
+    }
+    return nullptr;
+}
+
+const PreviewWidget::TableGeom* PreviewWidget::TableAt(float x, float y) const {
+    const wui::Point p{x, y};
+    for (auto it = tables_.rbegin(); it != tables_.rend(); ++it) {
+        if (it->rect.Contains(p)) return &*it;
+    }
+    return nullptr;
+}
+
 void PreviewWidget::SyncCaretView() {
     const size_t line = state_->buffer.LineOf(std::min(state_->caret, state_->buffer.Size()));
     const Block* block = state_->doc.BlockForLine(line);
     if (block && block->kind == BlockKind::Table) {
         const size_t blockIndex = static_cast<size_t>(block - state_->doc.blocks.data());
-        if (table_.block == blockIndex && !table_.rowY.empty() && table_.colX.size() >= 2) {
+        const TableGeom* geom = TableForBlock(blockIndex);
+        if (geom && !geom->rowY.empty() && geom->colX.size() >= 2) {
             const size_t visual = line == block->lineBegin
                 ? 0 : line - block->lineBegin - 1;
-            if (visual < table_.rowY.size()) {
+            if (visual < geom->rowY.size()) {
                 // The delimiter row has no painted cell. Park its caret at the
                 // end of the header row instead of drawing it on top of the
                 // header text: typing in the preview lands on that line after
@@ -2222,9 +2260,9 @@ void PreviewWidget::SyncCaretView() {
                     spans, state_->caret >= lineStart ? state_->caret - lineStart : 0);
                 if (delimiter && !spans.empty()) col = spans.size() - 1;
                 if (!spans.empty()) {
-                    const size_t cellCol = std::min(col, table_.colX.size() - 2);
+                    const size_t cellCol = std::min(col, geom->colX.size() - 2);
                     const float cellW = std::max(0.0f,
-                        table_.colX[cellCol + 1] - table_.colX[cellCol] - kTableCellPadX * 2.0f);
+                        geom->colX[cellCol + 1] - geom->colX[cellCol] - kTableCellPadX * 2.0f);
                     const int weight = visual == 0 ? wui::WeightSemiBold : wui::WeightNormal;
                     const auto lines = WrapCellSpan(source, spans[col], kTableCellSize, weight,
                                                     cellW * 0.97f);
@@ -2242,20 +2280,21 @@ void PreviewWidget::SyncCaretView() {
                         picked.begin, std::min(at - lineStart, picked.end) - picked.begin));
                     const float lineW = MeasureText(picked.text, kTableCellSize, weight, kUi);
                     const int align = visual == 0 ? 0
-                        : (cellCol < table_.align.size() ? table_.align[cellCol] : -1);
-                    caretX_ = table_.colX[cellCol] + kTableCellPadX +
+                        : (cellCol < geom->align.size() ? geom->align[cellCol] : -1);
+                    caretX_ = geom->colX[cellCol] + kTableCellPadX +
                               CellAlignOffset(align, cellW, lineW) +
                               MeasureText(before, kTableCellSize, weight, kUi);
                     // A long unbreakable token can still outgrow its column; clamp the
                     // caret to the painted cell so it never drifts into the next one.
-                    const float cellRight = table_.colX[cellCol + 1] - kTableCellPadX;
-                    caretX_ = std::min(caretX_, std::max(cellRight, table_.colX[cellCol]));
-                    // Slot the caret into the wrapped line it belongs to. For a single
-                    // line this reduces to the old vertically-centred row position.
-                    caretY_ = table_.rowY[visual] + kTableCellPadY +
+                    const float cellRight = geom->colX[cellCol + 1] - kTableCellPadX;
+                    caretX_ = std::min(caretX_, std::max(cellRight, geom->colX[cellCol]));
+                    // Table text is 14 DIP; the old 20 DIP caret towered over it.
+                    // Keep the same vertical centre but size the caret to the glyphs.
+                    const float caretH = kTableCellSize;
+                    caretY_ = geom->rowY[visual] + kTableCellPadY +
                               kTableCellLineH * static_cast<float>(wrapped) +
-                              (kTableCellLineH - 20.0f) * 0.5f;
-                    caretH_ = 20.0f;
+                              (kTableCellLineH - caretH) * 0.5f;
+                    caretH_ = caretH;
                     return;
                 }
             }
@@ -2452,23 +2491,22 @@ size_t PreviewWidget::LangTagAt(float x, float y) const {
 
 PreviewWidget::Hot PreviewWidget::TableCellAt(float x, float y) const {
     Hot h{};
-    if (table_.block == static_cast<size_t>(-1) || !table_.rect.Contains(wui::Point{x, y})) {
-        return h;
-    }
-    h.block = table_.block;
+    const TableGeom* geom = TableAt(x, y);
+    if (!geom) return h;
+    h.block = geom->block;
     // Rows now have per-row heights (wrapped cells), so locate the row through
     // the painted row offsets instead of dividing by a constant height.
     size_t row = 0;
-    if (table_.rowY.size() > 1) {
-        const auto it = std::upper_bound(table_.rowY.begin(), table_.rowY.end(), y);
-        if (it != table_.rowY.begin()) {
-            row = static_cast<size_t>(it - table_.rowY.begin() - 1);
+    if (geom->rowY.size() > 1) {
+        const auto it = std::upper_bound(geom->rowY.begin(), geom->rowY.end(), y);
+        if (it != geom->rowY.begin()) {
+            row = static_cast<size_t>(it - geom->rowY.begin() - 1);
         }
-        row = std::min(row, table_.rows);
+        row = std::min(row, geom->rows);
     }
     h.row = row;
-    for (size_t c = 0; c + 1 < table_.colX.size(); ++c) {
-        if (x >= table_.colX[c] && x < table_.colX[c + 1]) { h.col = c; break; }
+    for (size_t c = 0; c + 1 < geom->colX.size(); ++c) {
+        if (x >= geom->colX[c] && x < geom->colX[c + 1]) { h.col = c; break; }
     }
     return h;
 }
@@ -2605,14 +2643,15 @@ void PreviewWidget::OnPointerMove(const wui::Point& p) {
         return;
     }
     if (selecting_ && (state_->mode == Mode::Preview || state_->mode == Mode::Split)) {
-        if (state_->tableSelActive && table_.block == state_->tableSelBlock &&
-            table_.rect.w > 0.0f && table_.rect.h > 0.0f) {
+        const TableGeom* dragTable = TableForBlock(state_->tableSelBlock);
+        if (state_->tableSelActive && dragTable &&
+            dragTable->rect.w > 0.0f && dragTable->rect.h > 0.0f) {
             // Dragging across cells selects a rectangular range; clamp to the
             // table so pulling past an edge still lands on the nearest cell.
-            const float cx = std::clamp(p.x, table_.rect.x + 0.5f,
-                                        table_.rect.Right() - 0.5f);
-            const float cy = std::clamp(p.y, table_.rect.y + 0.5f,
-                                        table_.rect.Bottom() - 0.5f);
+            const float cx = std::clamp(p.x, dragTable->rect.x + 0.5f,
+                                        dragTable->rect.Right() - 0.5f);
+            const float cy = std::clamp(p.y, dragTable->rect.y + 0.5f,
+                                        dragTable->rect.Bottom() - 0.5f);
             const Hot cell = TableCellAt(cx, cy);
             if (cell.block != static_cast<size_t>(-1)) {
                 const bool atStart = cell.row == state_->tableSelRow0 &&
@@ -3077,6 +3116,10 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 tableBottom += rowH[r];
             }
             table_.rect = wui::Rect{left, y, colX[cols] - left, tableBottom - y};
+            // Keep this table's geometry for hit tests; only the last painted
+            // table used to be reachable, so earlier ones never got the table
+            // context menu or a correctly placed caret.
+            tables_.push_back(table_);
             for (size_t c = 0; c <= cols; ++c) {
                 ctx.DrawLine(wui::Point{colX[c], y}, wui::Point{colX[c], tableBottom},
                              Token(wui::Token::CardBorder), 1.0f);
@@ -3281,6 +3324,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     ctx.FillRect(b, Token(wui::Token::AppBackground));
     editRows_.clear();
     table_ = {};
+    tables_.clear();
     langTags_.clear();
 
     // Numeric labels keep their number; the definitions are collected below the
@@ -3708,16 +3752,16 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         now - statusTextAt_ >= std::chrono::milliseconds(100)) {
         std::wstring right = std::wstring(mode);
         if (state_->statusMetricsVisible) {
-            // Every number is padded to a fixed number of digits, so counting
-            // one more character while typing cannot change the width of the
-            // strip or drag the mode chip left and right.
-            right += L"    行 " + FixedDigits(static_cast<long long>(line), 4) +
-                L", 列 " + FixedDigits(static_cast<long long>(col), 4) + L"    " +
-                FixedDigits(static_cast<long long>(chars), 6) + L" 字符    " +
-                FixedDigits(static_cast<long long>(state_->parsedBlocks), 4) + L" 块    首屏 " +
-                FixedDigits(static_cast<long long>(state_->firstFrameMs), 4) + L" ms    解析 " +
-                FixedDigits(static_cast<long long>(state_->parseMs), 4) + L" ms    帧 " +
-                FixedDigits(static_cast<long long>(state_->frameMs), 4) + L" ms";
+            // Every number occupies a fixed-width slot (figure spaces, never
+            // leading zeros), so counting one more character cannot change the
+            // strip width or drag the mode chip left and right.
+            right += L"    行 " + FixedSlot(static_cast<long long>(line), 4) +
+                L", 列 " + FixedSlot(static_cast<long long>(col), 4) + L"    " +
+                FixedSlot(static_cast<long long>(chars), 6) + L" 字符    " +
+                FixedSlot(static_cast<long long>(state_->parsedBlocks), 4) + L" 块    首屏 " +
+                FixedSlot(static_cast<long long>(state_->firstFrameMs), 4) + L" ms    解析 " +
+                FixedSlot(static_cast<long long>(state_->parseMs), 4) + L" ms    帧 " +
+                FixedSlot(static_cast<long long>(state_->frameMs), 4) + L" ms";
         }
         // The status strip is a single line: when the window is narrow the tail
         // is ellipsised instead of wrapping onto a second row.
@@ -3966,7 +4010,7 @@ AboutLayer::AboutLayer(std::wstring version) : version_(std::move(version)) {}
 
 wui::Rect AboutLayer::Card() const {
     constexpr float w = 460.0f;
-    constexpr float h = 318.0f;
+    constexpr float h = 356.0f;
     return wui::Rect{bounds_.x + (bounds_.w - w) * 0.5f, bounds_.y + (bounds_.h - h) * 0.5f, w,
                      h};
 }
@@ -3976,19 +4020,32 @@ wui::Rect AboutLayer::ButtonRect() const {
     return wui::Rect{card.Right() - 24.0f - 88.0f, card.Bottom() - 24.0f - 32.0f, 88.0f, 32.0f};
 }
 
+wui::Rect AboutLayer::WebsiteRect() const {
+    const wui::Rect card = Card();
+    return wui::Rect{card.x + 26.0f, card.y + 262.0f, card.w - 52.0f, 18.0f};
+}
+
 bool AboutLayer::OnPointerDown(const wui::Point& p) {
     pressedButton_ = ButtonRect().Contains(p);
+    pressedWebsite_ = WebsiteRect().Contains(p);
     return true; // modal: swallow every press
 }
 
 void AboutLayer::OnPointerUp(const wui::Point& p) {
-    const bool wasPressed = pressedButton_;
+    const bool wasButton = pressedButton_;
+    const bool wasWebsite = pressedWebsite_;
     pressedButton_ = false;
-    if (wasPressed && ButtonRect().Contains(p)) active_ = false;
+    pressedWebsite_ = false;
+    if (wasWebsite && WebsiteRect().Contains(p)) {
+        if (OnOpenWebsite) OnOpenWebsite();
+        return;
+    }
+    if (wasButton && ButtonRect().Contains(p)) active_ = false;
 }
 
 void AboutLayer::OnPointerMove(const wui::Point& p) {
     hoverButton_ = ButtonRect().Contains(p);
+    hoverWebsite_ = WebsiteRect().Contains(p);
 }
 
 bool AboutLayer::OnKeyDown(int vk, int /*modifiers*/) {
@@ -4051,6 +4108,16 @@ void AboutLayer::Paint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
         }
         y += 21.0f;
     }
+
+    static constexpr wchar_t kWebsite[] = L"官网 www.emsoro.cn";
+    const wui::Rect link = WebsiteRect();
+    const bool linkHot = hoverWebsite_ || pressedWebsite_;
+    ctx.DrawText(kWebsite, link, token(wui::Token::Accent), 12.5f, wui::WeightNormal,
+                 wui::TextAlign::Left, kUi);
+    ctx.DrawLine(wui::Point{link.x, link.Bottom() - 2.0f},
+                 wui::Point{link.x + MeasureText(kWebsite, 12.5f, wui::WeightNormal, kUi),
+                            link.Bottom() - 2.0f},
+                 token(wui::Token::Accent), linkHot ? 2.0f : 1.0f);
 
     const wui::Rect button = ButtonRect();
     const bool hot = hoverButton_ || pressedButton_;
@@ -4552,6 +4619,12 @@ TabBarWidget::TabBarWidget(std::shared_ptr<AppState> state) : state_(std::move(s
 void TabBarWidget::SetTabs(std::vector<Tab> tabs, size_t active) {
     tabs_ = std::move(tabs);
     active_ = tabs_.empty() ? 0 : std::min(active, tabs_.size() - 1);
+    // A tab can disappear while its path tooltip is up; drop the hover so a
+    // stale index cannot keep a tooltip for a document that is no longer open.
+    if (hoverTab_ != -1) {
+        hoverTab_ = -1;
+        if (OnTabHover) OnTabHover(-1, {});
+    }
     Invalidate(wui::AffectsRender);
 }
 
@@ -4638,6 +4711,24 @@ void TabBarWidget::OnPointerUp(const wui::Point& p) {
 void TabBarWidget::OnPointerMove(const wui::Point& p) {
     const int hit = Hit(p.x, p.y);
     if (hit != hover_) { hover_ = hit; Invalidate(wui::AffectsRender); }
+    // Both the tab body (1000+i) and its close button (2000+i) count as hovering
+    // that tab; only the new-tab / sidebar hits do not.
+    int tab = -1;
+    if (hover_ >= 1000 && hover_ < 2000) tab = hover_ - 1000;
+    else if (hover_ >= 2000 && hover_ < 3000) tab = hover_ - 2000;
+    if (tab == hoverTab_) return;
+    hoverTab_ = tab;
+    if (!OnTabHover) return;
+    if (tab < 0 || static_cast<size_t>(tab) >= tabs_.size()) {
+        OnTabHover(-1, {});
+        return;
+    }
+    // Anchor the tooltip at the tab's foot rather than the pointer so it does
+    // not slide around while the cursor stays on the same tab.
+    const wui::Rect b = Bounds();
+    float x = b.x + (state_->sidebarOpen ? 8.0f : 44.0f);
+    for (int i = 0; i < tab; ++i) x += TabWidth(static_cast<size_t>(i)) + kTabGap;
+    OnTabHover(tab, wui::Point{x, b.Bottom()});
 }
 
 // The host tracks hover per widget: once the pointer crosses into the editor it
@@ -4646,6 +4737,10 @@ void TabBarWidget::OnPointerMove(const wui::Point& p) {
 void TabBarWidget::OnPointerLeave() {
     wui::Widget::OnPointerLeave();
     if (hover_ != -1) { hover_ = -1; Invalidate(wui::AffectsRender); }
+    if (hoverTab_ != -1) {
+        hoverTab_ = -1;
+        if (OnTabHover) OnTabHover(-1, {});
+    }
 }
 
 void TabBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {

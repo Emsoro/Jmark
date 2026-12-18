@@ -20,7 +20,7 @@ namespace jrim {
 enum class Mode : unsigned char { Source, Split, Preview };
 
 enum class Command : unsigned char {
-    New, Open, Save, SaveAs, Exit,
+    New, Open, OpenFolder, Save, SaveAs, Exit,
     ModeSource, ModeSplit, ModePreview,
     Theme, Help,
 };
@@ -39,6 +39,9 @@ struct DocSnapshot {
     // Shares chunks with the live buffer (copy-on-write), so switching tabs or
     // auto-saving no longer duplicates the document text.
     std::shared_ptr<const BufferSnapshot> text;
+    // Content at the last explicit save/open. Auto-save never changes this;
+    // "关闭且不保存" writes this snapshot back over the file.
+    std::shared_ptr<const BufferSnapshot> baseline;
     std::wstring filePath;
     std::wstring fileName = L"未命名.md";
     bool dirty = false;
@@ -70,6 +73,7 @@ struct DocSnapshot {
 
 struct AppState {
     TextBuffer buffer;
+    std::shared_ptr<const BufferSnapshot> baseline;
     Doc doc;
     std::unique_ptr<Parser> parser;
     RowFenwick rows;
@@ -148,6 +152,9 @@ struct AppState {
     bool IsDark() const { return ThemeIsDark(theme); }
 
     void SetText(std::string text, bool resetUndo = true);
+    // Points the rollback baseline at the current buffer. Explicit Save and
+    // Open call this; auto-save deliberately does not.
+    void ResetBaseline();
     DocSnapshot Capture() const;
     void Restore(const DocSnapshot& snapshot);
     void EditAt(size_t offset, size_t removeLen, const std::string& insert);

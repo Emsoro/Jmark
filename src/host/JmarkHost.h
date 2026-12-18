@@ -9,6 +9,7 @@
 #undef CreateWindow
 #undef GetMessage
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -56,6 +57,10 @@ public:
 
     void ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point anchor);
     void CloseMenu();
+    // Transient full-path label for a hovered tab. Painted after the tree but
+    // never installed as the root overlay, so it cannot swallow clicks.
+    void ShowToolTip(std::wstring text, wui::Point anchor);
+    void HideToolTip();
     void ShowConfirm(const std::wstring& title, const std::wstring& message,
                      const std::vector<std::wstring>& buttons,
                      std::function<void(int)> onResult);
@@ -112,11 +117,22 @@ private:
     std::unique_ptr<AboutLayer> about_;
     // Help reference card (shortcuts or Markdown syntax).
     std::unique_ptr<HelpLayer> help_;
+    // Hover tooltip. Pending state carries the hover until the short delay has
+    // elapsed; the live layer is painted directly and owns no input.
+    std::unique_ptr<wui::OverlayLayer> tooltip_;
+    std::wstring pendingTipText_;
+    wui::Point pendingTipAnchor_{};
+    bool tipPending_ = false;
+    std::chrono::steady_clock::time_point tipDeadline_{};
     std::weak_ptr<wui::Widget> hovered_;
     std::weak_ptr<wui::Widget> pressed_;
     std::weak_ptr<wui::Widget> focused_;
     bool tracking_ = false;
     bool composition_ = false;
+    // Set when a WM_KEYDOWN was consumed by a shortcut/widget and Windows will
+    // still translate it into a WM_CHAR (Ctrl+K then V). The paired WM_CHAR is
+    // dropped so the chord's second key cannot type into the focused editor.
+    bool suppressChar_ = false;
 
     static JmarkHost* instance_;
 };

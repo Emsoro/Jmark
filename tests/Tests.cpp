@@ -291,6 +291,70 @@ TEST("buffer: snapshot and restore share the text") {
     CHECK_EQ(buffer.LineCount(), 3u);
 }
 
+TEST("baseline: auto-save keeps the saved text and close-discard restores it") {
+    const fs::path dir = MakeTempDir("baseline-rollback");
+    const fs::path path = dir / "rollback.md";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "saved\n";
+    }
+
+    AppState state;
+    CHECK(state.OpenFile(path.wstring()));
+    CHECK(state.baseline);
+    state.EditAt(state.buffer.Size(), 0, "unsaved\n");
+    const DocSnapshot tab = state.Capture();
+    CHECK(tab.baseline);
+    CHECK_EQ(tab.baseline->Text(), std::string("saved\n"));
+
+    // Auto mode writes the current text and clears `dirty`, but the rollback
+    // point still belongs to the last explicit save.
+    CHECK(WriteTextAtomic(tab.filePath, tab.text));
+    CHECK(tab.baseline);
+    CHECK_EQ(tab.baseline->Text(), std::string("saved\n"));
+
+    // A tab switch must carry that baseline with it; the menu action then
+    // writes it back over whatever auto-save put on disk.
+    AppState restored;
+    restored.Restore(tab);
+    CHECK(restored.baseline);
+    CHECK(WriteTextAtomic(restored.filePath, restored.baseline));
+    AppState onDisk;
+    CHECK(onDisk.OpenFile(path.wstring()));
+    CHECK_EQ(onDisk.buffer.Slice(0, onDisk.buffer.Size()), std::string("saved\n"));
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST("baseline: explicit save moves the rollback point, edits do not") {
+    const fs::path dir = MakeTempDir("baseline-save");
+    const fs::path path = dir / "saved.md";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "saved\n";
+    }
+
+    AppState state;
+    CHECK(state.OpenFile(path.wstring()));
+    state.EditAt(state.buffer.Size(), 0, "first\n");
+    CHECK(state.SaveFile(path.wstring()));
+    CHECK(state.baseline);
+    CHECK_EQ(state.baseline->Text(), std::string("saved\nfirst\n"));
+
+    state.EditAt(state.buffer.Size(), 0, "second\n");
+    const DocSnapshot tab = state.Capture();
+    CHECK_EQ(tab.baseline->Text(), std::string("saved\nfirst\n"));
+    CHECK(WriteTextAtomic(tab.filePath, tab.baseline));
+    AppState onDisk;
+    CHECK(onDisk.OpenFile(path.wstring()));
+    CHECK_EQ(onDisk.buffer.Slice(0, onDisk.buffer.Size()),
+             std::string("saved\nfirst\n"));
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST("buffer: utf-8 cursors never split a code point") {
     TextBuffer buffer;
     buffer.Assign("中文ab"); // 中 = 0..2, 文 = 3..5, a = 6, b = 7
@@ -684,6 +748,45 @@ TEST("tabs: select, close, new and the sidebar toggle") {
     CHECK_EQ(sidebarToggles, 1);
 }
 
+TEST("tabs: hovering a tab reports its index and anchor once") {
+    InstallServices();
+    auto state = MakeState("body");
+    state->sidebarOpen = true;
+    auto bar = std::make_shared<TabBarWidget>(state);
+    bar->SetTabs({{L"A", false, L"C:\\docs\\a.md"},
+                  {L"B", true, L"C:\\docs\\b.md"}}, 0);
+    bar->Arrange(wui::Rect{0.0f, 0.0f, 900.0f, 40.0f});
+
+    std::vector<int> hovered;
+    std::vector<float> anchors;
+    bar->OnTabHover = [&](int index, wui::Point anchor) {
+        hovered.push_back(index);
+        anchors.push_back(anchor.x);
+        if (index >= 0) CHECK_NEAR(anchor.y, 40.0f, 0.01f);
+    };
+
+    bar->OnPointerMove(wui::Point{60.0f, 20.0f});   // first tab
+    CHECK_EQ(hovered.size(), 1u);
+    CHECK_EQ(hovered.back(), 0);
+    const float firstAnchor = anchors.back();
+    bar->OnPointerMove(wui::Point{80.0f, 22.0f});   // still the first tab
+    CHECK_EQ(hovered.size(), 1u);
+
+    bar->OnPointerMove(wui::Point{260.0f, 20.0f});  // second tab
+    CHECK_EQ(hovered.size(), 2u);
+    CHECK_EQ(hovered.back(), 1);
+    CHECK(anchors.back() > firstAnchor);
+
+    bar->OnPointerMove(wui::Point{880.0f, 20.0f});  // past the tabs
+    CHECK_EQ(hovered.size(), 3u);
+    CHECK_EQ(hovered.back(), -1);
+
+    bar->OnPointerMove(wui::Point{260.0f, 20.0f});
+    bar->OnPointerLeave();
+    CHECK_EQ(hovered.size(), 5u);
+    CHECK_EQ(hovered.back(), -1);
+}
+
 TEST("tabs: a long title is ellipsised to fit one line") {
     InstallServices();
     auto state = MakeState("body");
@@ -719,7 +822,7 @@ TEST("tabs: a long title is ellipsised to fit one line") {
     CHECK(sawEllipsis); // the long one was truncated instead of allowed to wrap
 }
 
-TEST("about card: logo header, version line and a single close button") {
+TEST("about card: logo header, version line, website link and a single close button") {
     InstallServices();
     AboutLayer about(L"2.2.0");
     about.SetBounds(wui::Rect{0.0f, 0.0f, 1000.0f, 700.0f});
@@ -732,8 +835,17 @@ TEST("about card: logo header, version line and a single close button") {
     CHECK(Contains(ops, "text \"Jmark\""));
     CHECK(Contains(ops, "版本 2.2.0"));
     CHECK(Contains(ops, "text \"确定\""));
+    CHECK(Contains(ops, "www.emsoro.cn"));
     // The description is part of the card, not a separate dialog.
     CHECK(Contains(ops, "Markdown"));
+
+    // Clicking the website line opens the link without dismissing the card.
+    int opened = 0;
+    about.OnOpenWebsite = [&]() { ++opened; };
+    CHECK(about.OnPointerDown(wui::Point{320.0f, 443.0f}));
+    about.OnPointerUp(wui::Point{320.0f, 443.0f});
+    CHECK_EQ(opened, 1);
+    CHECK(about.Active());
 
     // Escape and Enter both close it; every other key is swallowed while it is up.
     CHECK(about.OnKeyDown(VK_ESCAPE, 0));
@@ -2255,8 +2367,10 @@ TEST("workspace: each file keeps its own view mode across save/load") {
     saved.tabPaths = {L"C:\\notes\\a.md", L"C:\\notes\\b.md", L"C:\\notes\\c.md"};
     saved.tabModes = {Mode::Source, Mode::Preview, Mode::Split};
     saved.statusMetricsVisible = false;
+    saved.sidebarRoot = L"D:\\docs\\项目";
 
     const PersistSettings loaded = DeserializeSettings(SerializeSettings(saved));
+    CHECK_EQ(loaded.sidebarRoot, saved.sidebarRoot);
     CHECK_EQ(loaded.tabPaths.size(), loaded.tabModes.size());
     CHECK_EQ(static_cast<int>(loaded.tabModes[0]), static_cast<int>(Mode::Source));
     CHECK_EQ(static_cast<int>(loaded.tabModes[1]), static_cast<int>(Mode::Preview));
@@ -2379,17 +2493,26 @@ std::vector<PaintText> PaintTexts(const std::string& ops) {
     return out;
 }
 
-float PaintedCaretY(const std::string& ops) {
+struct PaintRect {
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+};
+
+PaintRect PaintedCaret(const std::string& ops) {
     size_t pos = 0;
     while ((pos = ops.find("fill ", pos)) != std::string::npos) {
-        float x = 0, y = 0, w = 0, h = 0;
-        if (std::sscanf(ops.c_str() + pos + 5, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
-            std::fabs(w - 1.5f) < 0.01f) {
-            return y;
+        PaintRect r;
+        if (std::sscanf(ops.c_str() + pos + 5, "%f %f %f %f",
+                        &r.x, &r.y, &r.w, &r.h) == 4 &&
+            std::fabs(r.w - 1.5f) < 0.01f) {
+            return r;
         }
         pos += 5;
     }
-    return -100000.0f;
+    return {-100000.0f, -100000.0f, 0.0f, 0.0f};
+}
+
+float PaintedCaretY(const std::string& ops) {
+    return PaintedCaret(ops).y;
 }
 
 } // namespace
@@ -2435,18 +2558,82 @@ TEST("preview: the caret sits on the wrapped line inside a table cell") {
     const size_t firstCaret = state->caret;
     wui::RecordingPaintContext firstPaint;
     preview.PaintTree(firstPaint, palette);
-    const float firstY = PaintedCaretY(firstPaint.Text());
+    const PaintRect firstBox = PaintedCaret(firstPaint.Text());
+    const float firstY = firstBox.y;
 
     preview.OnPointerDown(wui::Point{cellLines[1].x + 3.0f, cellLines[1].y + 6.0f});
     const size_t secondCaret = state->caret;
     wui::RecordingPaintContext secondPaint;
     preview.PaintTree(secondPaint, palette);
-    const float secondY = PaintedCaretY(secondPaint.Text());
+    const PaintRect secondBox = PaintedCaret(secondPaint.Text());
+    const float secondY = secondBox.y;
 
     CHECK(secondCaret > firstCaret); // the click maps into the later wrapped text
     CHECK(firstY > -100000.0f);
     CHECK(secondY > -100000.0f);
     CHECK(secondY > firstY + 15.0f); // ...and the caret moved down a visual row
+    // Table glyphs are 14 DIP; the caret used to be 20 DIP and towered over them.
+    CHECK_NEAR(firstBox.h, 14.0f, 0.25f);
+    CHECK_NEAR(secondBox.h, 14.0f, 0.25f);
+}
+
+TEST("preview: every painted table opens the table context menu") {
+    InstallServices();
+    auto state = MakeState(
+        "| H1 | H2 |\n"
+        "| --- | --- |\n"
+        "| one | two |\n"
+        "\n"
+        "## 边界\n"
+        "\n"
+        "| K1 | K2 |\n"
+        "| --- | --- |\n"
+        "| three | four |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 600.0f});
+    preview.ForceLayout(wui::Size{600.0f, 600.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext warm;
+    preview.PaintTree(warm, palette);
+
+    std::vector<size_t> tableBlocks;
+    for (size_t i = 0; i < state->doc.blocks.size(); ++i) {
+        if (state->doc.blocks[i].kind == BlockKind::Table) tableBlocks.push_back(i);
+    }
+    CHECK_EQ(tableBlocks.size(), 2u);
+    if (tableBlocks.size() < 2) return;
+
+    const auto texts = PaintTexts(warm.Text());
+    const PaintText* firstHeader = nullptr;
+    const PaintText* secondHeader = nullptr;
+    for (const auto& item : texts) {
+        if (item.text == "H1") firstHeader = &item;
+        if (item.text == "K1") secondHeader = &item;
+    }
+    CHECK(firstHeader != nullptr);
+    CHECK(secondHeader != nullptr);
+    if (!firstHeader || !secondHeader) return;
+
+    int tableMenus = 0;
+    int insertMenus = 0;
+    size_t menuBlock = static_cast<size_t>(-1);
+    preview.OnTableContextMenuRequest = [&](wui::Point) {
+        ++tableMenus;
+        menuBlock = state->tableBlock;
+    };
+    preview.OnContextMenuRequest = [&](wui::Point) { ++insertMenus; };
+
+    preview.OnContextMenu(wui::Point{firstHeader->x + 3.0f, firstHeader->y + 6.0f});
+    CHECK_EQ(tableMenus, 1);
+    CHECK_EQ(insertMenus, 0);
+    CHECK_EQ(menuBlock, tableBlocks[0]);
+
+    preview.OnContextMenu(wui::Point{secondHeader->x + 3.0f, secondHeader->y + 6.0f});
+    CHECK_EQ(tableMenus, 2);
+    CHECK_EQ(insertMenus, 0);
+    CHECK_EQ(menuBlock, tableBlocks[1]);
 }
 
 TEST("fuzz: random live input keeps the caret and document in step") {
@@ -2892,8 +3079,12 @@ TEST("status bar: counters keep a fixed width and the mode chip folds them away"
     };
 
     const std::string before = paint();
-    const size_t beforeLen = statusText(before).size();
+    const std::string beforeText = statusText(before);
+    const size_t beforeLen = beforeText.size();
     const float chipX = bar.ModeChipRect().x;
+    // Line 1 and column 1 are shown plainly; the slot keeps its width with
+    // figure spaces, not with "0001".
+    CHECK(beforeText.find("0001") == std::string::npos);
 
     // Typing changes several counters; none of them may resize the strip or
     // drag the mode chip sideways.

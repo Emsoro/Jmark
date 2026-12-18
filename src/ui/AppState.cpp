@@ -66,9 +66,14 @@ void AppState::SetText(std::string text, bool resetUndo) {
     if (resetUndo) { undo.clear(); redo.clear(); }
 }
 
+void AppState::ResetBaseline() {
+    baseline = buffer.Snapshot();
+}
+
 DocSnapshot AppState::Capture() const {
     DocSnapshot s;
     s.text = buffer.Snapshot();
+    s.baseline = baseline;
     s.filePath = filePath;
     s.fileName = fileName;
     s.dirty = dirty;
@@ -101,6 +106,7 @@ DocSnapshot AppState::Capture() const {
 
 void AppState::Restore(const DocSnapshot& s) {
     buffer.Restore(s.text);
+    baseline = s.baseline;
     doc.Reset(buffer.LineCount());
     parser = std::make_unique<Parser>(buffer, doc);
     appliedBlocks_ = 0;
@@ -350,6 +356,7 @@ bool AppState::OpenFile(const std::wstring& path) {
     }
     in.close();
     SetText(std::move(text));
+    ResetBaseline();
     filePath = path;
     fileName = FileNameOf(path);
     openMs = std::chrono::duration<double, std::milli>(
@@ -389,6 +396,9 @@ bool AppState::SaveFile(const std::wstring& path) {
     filePath = path;
     fileName = FileNameOf(path);
     dirty = false;
+    // Only an explicit save moves the rollback point. Auto-save writes the
+    // file directly and leaves this snapshot untouched.
+    ResetBaseline();
     return true;
 }
 

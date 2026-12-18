@@ -305,6 +305,16 @@ std::weak_ptr<wui::Widget> Track(wui::Widget* w) {
     try { return w->shared_from_this(); } catch (const std::bad_weak_ptr&) { return {}; }
 }
 
+// A keydown only gets a WM_CHAR partner for a plain (or Shift) character key.
+// Ctrl+K V ends with a plain V: the shortcut consumes the keydown, but Windows
+// still translates that same press into WM_CHAR, which would type 'v' into the
+// editor. Ctrl chords and function keys produce no WM_CHAR at all.
+bool HasCharPartner(int vk, int modifiers) {
+    if (modifiers & (wui::ModCtrl | wui::ModAlt)) return false;
+    const UINT mapped = MapVirtualKeyW(static_cast<UINT>(vk), MAPVK_VK_TO_CHAR);
+    return mapped != 0 && !(mapped & 0x80000000); // high bit marks a dead key
+}
+
 // The .rc resource is the file icon; taskbar / Alt-Tab need WM_SETICON with the
 // sizes the system actually uses (port of the first edition's ApplyWindowIcon).
 void ApplyWindowIcon(HWND hwnd, HINSTANCE instance) {
@@ -474,6 +484,9 @@ void JmarkHost::Paint() {
     ctx.StrokeRect(wui::Rect{0.5f, 0.5f, frameW - 1.0f, frameH - 1.0f},
                    palette.colors[static_cast<int>(wui::Token::TextDisabled)], 1.0f,
                    frameRadius);
+    // Painted last, outside the root's overlay slot: a tooltip is informational
+    // only and must not take pointer or keyboard focus from the document.
+    if (tooltip_ && tooltip_->Active()) tooltip_->Paint(ctx, palette);
     const HRESULT hr = app_->target->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
         app_->target.Reset();
@@ -485,6 +498,17 @@ void JmarkHost::Paint() {
 void JmarkHost::OnFrame(float dt) {
     if (options_.onFrame) {
         if (options_.onFrame(dt)) root_->Invalidate(wui::AffectsRender);
+    }
+    // Show the hover label only after the pointer has settled on the tab, the
+    // same short delay a native tooltip uses.
+    if (tipPending_ && std::chrono::steady_clock::now() >= tipDeadline_) {
+        tipPending_ = false;
+        if (root_) {
+            const auto b = root_->Bounds();
+            tooltip_ = wui::MakeToolTipLayer(pendingTipText_, pendingTipAnchor_,
+                                             wui::Size{b.w, b.h});
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
     }
     if (root_->LayoutDirty() || root_->PaintDirty()) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -520,6 +544,7 @@ void JmarkHost::PrepareOverlay() {
 }
 
 void JmarkHost::ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point anchor) {
+    HideToolTip();
     PrepareOverlay();
     menu_ = wui::MakeMenuLayer(std::move(items), anchor, [this]() {
         if (root_) root_->SetOverlay(nullptr);
@@ -542,10 +567,28 @@ void JmarkHost::CloseMenu() {
     if (menu_) { menu_.reset(); if (root_) root_->SetOverlay(nullptr); }
 }
 
+void JmarkHost::ShowToolTip(std::wstring text, wui::Point anchor) {
+    HideToolTip();
+    if (text.empty()) return;
+    pendingTipText_ = std::move(text);
+    pendingTipAnchor_ = anchor;
+    tipDeadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(450);
+    tipPending_ = true;
+}
+
+void JmarkHost::HideToolTip() {
+    tipPending_ = false;
+    pendingTipText_.clear();
+    if (!tooltip_) return;
+    tooltip_.reset();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 void JmarkHost::ShowConfirm(const std::wstring& title, const std::wstring& message,
                             const std::vector<std::wstring>& buttons,
                             std::function<void(int)> onResult) {
     if (!root_) return;
+    HideToolTip();
     menu_.reset();
     // The first button is the accent one and the last is the quiet one, so Escape
     // reports the cancel index exactly like the dialog this replaced did.
@@ -569,10 +612,15 @@ void JmarkHost::ShowConfirm(const std::wstring& title, const std::wstring& messa
 
 void JmarkHost::ShowAbout(const std::wstring& version) {
     if (!root_) return;
+    HideToolTip();
     menu_.reset();
     confirm_.reset();
     help_.reset();
     about_ = std::make_unique<AboutLayer>(version);
+    about_->OnOpenWebsite = []() {
+        ShellExecuteW(nullptr, L"open", L"https://www.emsoro.cn", nullptr, nullptr,
+                      SW_SHOWNORMAL);
+    };
     about_->SetBounds(root_->Bounds());
     root_->SetOverlay(about_.get());
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -580,6 +628,7 @@ void JmarkHost::ShowAbout(const std::wstring& version) {
 
 void JmarkHost::ShowSyntaxHelp() {
     if (!root_) return;
+    HideToolTip();
     menu_.reset();
     confirm_.reset();
     about_.reset();
@@ -591,6 +640,7 @@ void JmarkHost::ShowSyntaxHelp() {
 
 void JmarkHost::ShowShortcuts() {
     if (!root_) return;
+    HideToolTip();
     menu_.reset();
     confirm_.reset();
     about_.reset();
@@ -627,6 +677,7 @@ void JmarkHost::UpdateHover(int x, int y) {
 
 void JmarkHost::DispatchPointer(UINT msg, int x, int y) {
     if (msg == WM_LBUTTONDOWN) {
+        HideToolTip();
         PrepareOverlay();
         if (auto* layer = CurrentOverlay()) {
             if (layer->OnPointerDown(Local(x, y))) { InvalidateRect(hwnd_, nullptr, FALSE); return; }
@@ -843,6 +894,7 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_SIZE:
+        self->HideToolTip();
         self->ApplyWindowCorners();
         if (self->app_->target) {
             RECT rc{};
@@ -869,24 +921,27 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
 
     case WM_RBUTTONDOWN: {
-        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        ScreenToClient(hwnd, &pt);
-        if (auto* sidebar = dynamic_cast<SidebarWidget*>(self->Hit(pt.x, pt.y))) {
-            sidebar->OnContextMenu(self->Local(pt.x, pt.y));
+        // Mouse-message lParam is already client-relative; converting it again
+        // shifts the hit test by the window origin and silently drops every
+        // context menu whenever the window is not at (0, 0).
+        self->HideToolTip();
+        const int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+        wui::Widget* target = self->Hit(x, y);
+        if (auto* sidebar = dynamic_cast<SidebarWidget*>(target)) {
+            sidebar->OnContextMenu(self->Local(x, y));
             return 0;
         }
         // The editor surfaces share the same right-click insert menu.
-        wui::Widget* target = self->Hit(pt.x, pt.y);
         if (auto* bar = dynamic_cast<TabBarWidget*>(target)) {
-            bar->OnContextMenu(self->Local(pt.x, pt.y));
+            bar->OnContextMenu(self->Local(x, y));
             return 0;
         }
         if (auto* source = dynamic_cast<SourceEditorWidget*>(target)) {
-            source->OnContextMenu(self->Local(pt.x, pt.y));
+            source->OnContextMenu(self->Local(x, y));
             return 0;
         }
         if (auto* preview = dynamic_cast<PreviewWidget*>(target)) {
-            preview->OnContextMenu(self->Local(pt.x, pt.y));
+            preview->OnContextMenu(self->Local(x, y));
             return 0;
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -907,6 +962,7 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_MOUSELEAVE:
         self->tracking_ = false;
+        self->HideToolTip();
         self->UpdateHover(-10000, -10000);
         return 0;
 
@@ -936,21 +992,31 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_KEYDOWN: {
+        const int vk = static_cast<int>(wp);
         const int mods = Modifiers();
+        self->suppressChar_ = false;
         self->PrepareOverlay();
         if (auto* layer = self->CurrentOverlay()) {
-            if (layer->OnKeyDown(static_cast<int>(wp), mods)) {
+            if (layer->OnKeyDown(vk, mods)) {
+                self->suppressChar_ = HasCharPartner(vk, mods);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
         }
         auto focused = self->focused_.lock();
         if (focused && focused->Composing()) return DefWindowProcW(hwnd, msg, wp, lp);
-        if (self->DispatchKey(static_cast<int>(wp), mods)) return 0;
+        if (self->DispatchKey(vk, mods)) {
+            self->suppressChar_ = HasCharPartner(vk, mods);
+            return 0;
+        }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
     case WM_CHAR: {
+        if (self->suppressChar_) {
+            self->suppressChar_ = false;
+            return 0; // partner of a consumed keydown (e.g. Ctrl+K then V)
+        }
         auto focused = self->focused_.lock();
         if (focused && !focused->Composing() && focused->OnChar(static_cast<wchar_t>(wp))) {
             InvalidateRect(hwnd, nullptr, FALSE);

@@ -39,6 +39,8 @@ struct PersistSettings {
     size_t activeTab = 0;
     bool sidebarOpen = false;
     int sidebarPage = 0; // 0 = files, 1 = outline
+    // Directory panel root chosen via 文件 → 打开文件夹; empty = follow the active document.
+    std::wstring sidebarRoot;
     bool menuExpanded = true;
     bool statusMetricsVisible = true;
     // Last window frame, in physical pixels. winW/winH == 0 means "not saved".

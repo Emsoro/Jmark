@@ -256,6 +256,10 @@ private:
                      const Block& block, float y, float width,
                      const InlineRefs* refs = nullptr);
     Hot TableCellAt(float x, float y) const;
+    // A document can paint several tables in one frame. Keep every geometry so
+    // hit tests and carets work for all of them, not only the last one painted.
+    const TableGeom* TableAt(float x, float y) const;
+    const TableGeom* TableForBlock(size_t block) const;
     // Language pill: painted per code block, hit-tested for click / right-click.
     void DrawLanguageTag(wui::PaintCtx& ctx, const Block& block, float rightX, float topY);
     size_t LangTagAt(float x, float y) const;
@@ -295,7 +299,8 @@ private:
     static constexpr size_t kMaxCachedImages = 32;
     std::vector<LayoutCache> cache_;
     Hot hover_{};
-    TableGeom table_{};
+    TableGeom table_{}; // geometry of the table currently being painted
+    std::vector<TableGeom> tables_;
     std::vector<LangTag> langTags_;
     size_t hoverLang_ = static_cast<size_t>(-1);
     bool scrolling_ = false;
@@ -422,15 +427,22 @@ public:
     bool Active() const override { return active_; }
     bool LightDismiss() const override { return false; }
 
+    // Set by the host so the card stays headless-testable; clicking the
+    // website line invokes this instead of closing the overlay.
+    std::function<void()> OnOpenWebsite;
+
 private:
     wui::Rect Card() const;
     wui::Rect ButtonRect() const;
+    wui::Rect WebsiteRect() const;
 
     std::wstring version_;
     wui::Rect bounds_{};
     bool active_ = true;
     bool hoverButton_ = false;
     bool pressedButton_ = false;
+    bool hoverWebsite_ = false;
+    bool pressedWebsite_ = false;
     std::shared_ptr<const wui::Bitmap> logo_;
     bool logoTried_ = false;
 };
@@ -548,7 +560,7 @@ private:
 class TabBarWidget final : public wui::Widget {
 public:
     explicit TabBarWidget(std::shared_ptr<AppState> state);
-    struct Tab { std::wstring title; bool dirty = false; };
+    struct Tab { std::wstring title; bool dirty = false; std::wstring path; };
     void SetTabs(std::vector<Tab> tabs, size_t active);
     void OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) override;
     void OnPointerDown(const wui::Point& p) override;
@@ -564,6 +576,9 @@ public:
     // Right-click on a tab: index + anchor in window space.
     std::function<void(int, wui::Point)> OnTabContextMenu;
     void OnContextMenu(const wui::Point& p);
+    // Pointer entered/left a tab: index + window-space anchor at the tab's foot.
+    // index == -1 means no tab is hovered. Used for the full-path tooltip.
+    std::function<void(int, wui::Point)> OnTabHover;
     std::function<void()> OnSidebarToggle;
 
 private:
@@ -574,6 +589,7 @@ private:
     std::vector<Tab> tabs_;
     size_t active_ = 0;
     int hover_ = -1;
+    int hoverTab_ = -1;
     int pressed_ = -1;
 };
 
