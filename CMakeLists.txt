@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.3.7.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.3.8.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -14,6 +14,15 @@ if(MSVC)
     add_compile_options(/W4 /permissive- /Zc:__cplusplus /Zc:preprocessor /utf-8 /MP)
     add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+
+    # ccache cannot cache MSVC compiles that write PDB debug info per object (/Zi).
+    # Embedded (/Z7) puts the debug info in the .obj instead; it is cacheable and the
+    # linker still merges it into the final PDB, so Debug builds hit the cache too.
+    if(CMAKE_CXX_COMPILER_LAUNCHER MATCHES "ccache")
+        set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
+        string(REPLACE "/Zi" "/Z7" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
+        string(REPLACE "/Zi" "/Z7" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+    endif()
 endif()
 
 # Werfs framework is consumed as source; local framework fixes live in the sibling tree.
@@ -59,6 +68,7 @@ add_executable(Jmark WIN32
     "${CMAKE_CURRENT_BINARY_DIR}/app_version.rc"
     src/app/Persist.cpp
     src/app/Shortcuts.cpp
+    src/app/UpdateCheck.cpp
     src/host/JmarkHost.cpp
     src/md/Buffer.cpp
     src/md/Parser.cpp
@@ -92,7 +102,7 @@ target_include_directories(Jmark PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(Jmark PRIVATE wui_framework)
+target_link_libraries(Jmark PRIVATE wui_framework winhttp)
 
 # Headless unit tests: the document kernel, the widgets that own user input, and a
 # preview paint into Werfs' RecordingPaintContext. No window, no DWrite, no message
@@ -102,6 +112,7 @@ add_executable(JmarkTests
     tests/Tests.cpp
     src/app/Persist.cpp
     src/app/Shortcuts.cpp
+    src/app/UpdateCheck.cpp
     src/md/Buffer.cpp
     src/md/Parser.cpp
     src/md/Highlight.cpp
@@ -120,7 +131,7 @@ target_include_directories(JmarkTests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(JmarkTests PRIVATE wui_framework)
+target_link_libraries(JmarkTests PRIVATE wui_framework winhttp)
 
 # Spec probe: a tiny headless bridge for tools/spec_report.py. It uses the same
 # buffer, block parser, inline parser and table reader as the preview, but no UI

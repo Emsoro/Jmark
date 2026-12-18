@@ -22,13 +22,22 @@
 #include "Image.h"
 #include "Mvvm.h"
 #include "TextInput.h"
+#include "UpdateCheck.h"
 #include "Widgets.h"
+
+#include <atomic>
+#include <thread>
 
 namespace jrim {
 
 using Microsoft::WRL::ComPtr;
 
 JmarkHost* JmarkHost::instance_ = nullptr;
+
+struct JmarkHost::AboutProbe {
+    std::atomic<bool> done{false};
+    update::UpdateResult result;
+};
 
 struct JmarkHost::AppState {
     ComPtr<ID2D1Factory> d2d;
@@ -507,6 +516,22 @@ void JmarkHost::OnFrame(float dt) {
     if (options_.onFrame) {
         if (options_.onFrame(dt)) root_->Invalidate(wui::AffectsRender);
     }
+    // Apply the background update-check result once the worker finishes.
+    if (aboutProbe_ && aboutProbe_->done.load(std::memory_order_acquire)) {
+        const update::UpdateResult result = aboutProbe_->result;
+        aboutProbe_.reset();
+        if (about_) {
+            if (!result.ok) {
+                about_->SetUpdateState(AboutLayer::UpdateState::Failed);
+            } else if (result.newer) {
+                about_->SetUpdateState(AboutLayer::UpdateState::Available, result.version,
+                                       result.downloadUrl);
+            } else {
+                about_->SetUpdateState(AboutLayer::UpdateState::UpToDate);
+            }
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+    }
     // Show the hover label only after the pointer has settled on the tab, the
     // same short delay a native tooltip uses.
     if (tipPending_ && std::chrono::steady_clock::now() >= tipDeadline_) {
@@ -629,9 +654,31 @@ void JmarkHost::ShowAbout(const std::wstring& version) {
         ShellExecuteW(nullptr, L"open", L"https://www.emsoro.cn", nullptr, nullptr,
                       SW_SHOWNORMAL);
     };
+    about_->OnDownloadUpdate = [](const std::wstring& url) {
+        if (!url.empty()) {
+            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+    };
     about_->SetBounds(root_->Bounds());
     root_->SetOverlay(about_.get());
     InvalidateRect(hwnd_, nullptr, FALSE);
+
+    // Kick off the update check in the background; the card paints "正在检查更新…"
+    // until OnFrame picks up the result.
+    auto probe = std::make_shared<AboutProbe>();
+    aboutProbe_ = probe;
+    std::thread([probe, version]() {
+        const int length = ::WideCharToMultiByte(CP_UTF8, 0, version.c_str(),
+                                                 static_cast<int>(version.size()), nullptr, 0,
+                                                 nullptr, nullptr);
+        std::string narrow(static_cast<std::size_t>(length > 0 ? length : 0), '\0');
+        if (length > 0) {
+            ::WideCharToMultiByte(CP_UTF8, 0, version.c_str(), static_cast<int>(version.size()),
+                                  narrow.data(), length, nullptr, nullptr);
+        }
+        probe->result = update::CheckAppUpdate(update::SelfAppId(), narrow);
+        probe->done.store(true, std::memory_order_release);
+    }).detach();
 }
 
 void JmarkHost::ShowSyntaxHelp() {

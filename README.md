@@ -2,7 +2,7 @@
 
 **原生 Markdown 编辑器** —— Windows 10/11 x64，C++20 + Direct2D/DirectWrite 全自绘界面，单 exe、无需 WebView/JS 运行时。
 
-当前版本：**2.3.7** · 许可证：MIT
+当前版本：**2.3.8** · 许可证：MIT
 
 ## 特性
 
@@ -80,22 +80,30 @@
 - Windows 10/11 x64 与 Visual Studio 2022（Desktop development with C++）
 - CMake ≥ 3.25、Ninja
 - Werfs 框架源码，默认从同级目录 `..\Werfs` 读取（框架自带 lunasvg/plutovg 依赖）
+- 可选：[ccache](https://ccache.dev)（`winget install Ccache.Ccache`），`build.ps1` 检测到后自动启用，用于缓存 MSVC 目标文件
 
 一键构建：
 
 ```powershell
 .\build.ps1                 # Release
 .\build.ps1 -Debug          # Debug
-.\build.ps1 -Clean          # 清理后重建
+.\build.ps1 -Clean          # 清理后重建（不会清空 .ccache 缓存）
+.\build.ps1 -NoCcache       # 本次构建不使用 ccache
+.\build.ps1 -CcacheDir D:\ccache   # 指定缓存目录（默认 .\.ccache，也可用 CCACHE_DIR）
 .\build.ps1 -WERFS_ROOT D:\Cplusplus\Werfs
 ```
+
+ccache 说明：缓存目录默认 `\.ccache`（已加入 `.gitignore`，容量上限默认 5G，可用 `CCACHE_MAXSIZE` 覆盖）；
+构建结束会打印命中统计。启用 ccache 时 Debug/RelWithDebInfo 的调试信息改用 `/Z7`（写入 obj 再由链接器合并进 PDB），
+否则 MSVC 的 `/Zi` 无法被 ccache 缓存。增量构建在配置未变化时会跳过 CMake configure 步骤。
 
 产物：`build\release\Jmark.exe`（版本号写入 exe 的 VERSIONINFO，可在文件属性查看）。
 
 等价的手动命令：
 
 ```powershell
-cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DWERFS_ROOT=../Werfs
+cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DWERFS_ROOT=../Werfs `
+      -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 cmake --build build/release
 ```
 
@@ -141,6 +149,7 @@ CODE_PLAN.md        实施计划、设计与回归基线
 
 ## 版本
 
+- `2.3.8` — 关于页打开时在后台检查官网 `apps.json`（WinHTTP）：先显示「正在检查更新…」，完成后显示「已是最新版本」「发现新版本 x.y.z」或「检查更新失败」；有新版本时出现「下载更新」按钮，点击用默认浏览器打开清单里的下载地址。修复多显示器混合 DPI 下窗口最大化、Direct2D 渲染 DPI 与重启后副屏位置恢复（按所在显示器换算窗口位置 / 尺寸 / 最大化）。构建接入 ccache 编译缓存并跳过未变化的 CMake 配置步骤，Release 清理重建由约 1 分钟降至约 13 秒，Debug 在启用 ccache 时用 `/Z7` 嵌入调试信息以便缓存。新增版本比较、清单解析与关于页更新状态的 3 项无头测试（共 104 项全绿）。
 - `2.3.7` — 标签右键菜单新增「关闭全部」「关闭且不保存」「复制地址」「打开所在目录」，并保留「关闭其他」「关闭右侧」；未保存的标签禁用路径相关项；鼠标悬停标签 450 ms 后显示该文档的绝对路径（非自绘 overlay 拦截输入，点击/右键/缩放/离开即收起）；「关闭全部」清空标签并回到欢迎页；「关闭且不保存」按上次显式保存/打开的基线回滚文件（自动保存不更新基线），写回失败时提示并保留标签；状态栏数值改为等宽空格占位、不再补零；文件菜单新增「打开文件夹」并记住目录树根目录；修复「另存为」对话框无法打开；修复 `Ctrl+K V` 的尾键 `v` 被输入到源码区；修复窗口不在屏幕原点时标签与编辑区右键菜单不弹出；关于页新增官网 `www.emsoro.cn` 链接，点击用默认浏览器打开；修复实时模式表格单元格内光标高于文字、多表格同屏时只有最后一个表格能弹出专用右键菜单（其他表格会落到普通插入菜单）。新增标签悬停回调、目录树根目录持久化、基线回滚、官网链接命中与多表格右键路由的无头回归测试（共 101 项全绿）。
 - `2.3.6` — 标题排版对齐 VSCode Markdown 预览：h1–h6 字号改为 28 / 21 / 17.5 / 14 / 12.25 / 11.9 px、字重 SemiBold、h1/h2 分隔线与闭合 `#` 处理；新增 VSCode 风格快捷键 `Ctrl+Shift+V`（预览 / 源码切换）和 `Ctrl+K V`（分栏 / 源码切换），支持 chord 超时与 Esc 取消；实时预览表格区分单元格内选字与跨边框选单元格，复制 / 粘贴按剪贴板类型分别处理；行内解析改用共享 CommonMark/GFM 解析器，补齐反斜杠转义、代码跨度、强调 / 删除线 / 高亮、引用式链接、自动链接、GFM linkify、HTML 实体、脚注与公式，块级解析补齐 ATX / setext 标题、链接定义、缩进代码块、tab 列表、有序列表起始序号与表格转义竖线；新增 CommonMark/GFM 规范一致性报告与 VSCode/markdown-it 对比报告（`.\build.ps1 -SpecReport -VscodeComparison`），单元测试增至 97 项全绿。
 - `2.3.5` — 修复即时模式与分栏预览点击某行右侧空白时光标定位错位：行内公式 / 图片 / 脚注引用等合成段点击不再落到构造起点（行首），块尾换行不再被当成尾词导致光标落到下一行行首，多行折行段落点右侧空白落在所点击的那一视觉行行尾，即时模式右侧不再有约 30 DIP 的不可点击死区；修复输入 `~~` 或 `==` 时界面抖动：编辑 / 撤销 / 重做后同步执行有界解析预算，解析样式与隐藏标记在下一帧绘制前就绪，不再出现先显示裸标记一帧再重排的闪烁；帮助菜单「快捷键与帮助」与「Markdown 输入语法」统一为自绘卡片（两列对齐排版，替代原来的 MessageBox），支持鼠标拖动选择文字、选中高亮、Ctrl+A 全选，Ctrl+C 或「复制所选」仅复制选中的内容（无选区时不复制并呈禁用态），Esc / Enter /「关闭」关闭；右键插入菜单新增「插入代码段」与「插入 Mermaid」（在当前行行首插入围栏块并把光标放到可输入位置）；新增 7 项无头回归测试（共 81 项全绿）。

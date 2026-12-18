@@ -415,7 +415,15 @@ private:
 // ---------------------------------------------------------------------------
 class AboutLayer final : public wui::OverlayLayer {
 public:
+    // Background update check shown on the update row of the card.
+    enum class UpdateState { Checking, UpToDate, Available, Failed };
     explicit AboutLayer(std::wstring version);
+
+    // Applies the result of an update check. Available also carries the remote
+    // version text and the download URL that "下载更新" opens in the browser.
+    void SetUpdateState(UpdateState state, std::wstring version = {},
+                        std::wstring downloadUrl = {});
+    UpdateState GetUpdateState() const { return updateState_; }
 
     wui::Rect Bounds() const override { return bounds_; }
     void SetBounds(const wui::Rect& bounds) { bounds_ = bounds; }
@@ -428,13 +436,16 @@ public:
     bool LightDismiss() const override { return false; }
 
     // Set by the host so the card stays headless-testable; clicking the
-    // website line invokes this instead of closing the overlay.
+    // website line opens the site and clicking "下载更新" opens the download
+    // URL, neither closes the overlay.
     std::function<void()> OnOpenWebsite;
+    std::function<void(const std::wstring&)> OnDownloadUpdate;
 
 private:
     wui::Rect Card() const;
     wui::Rect ButtonRect() const;
     wui::Rect WebsiteRect() const;
+    wui::Rect UpdateButtonRect() const;
 
     std::wstring version_;
     wui::Rect bounds_{};
@@ -443,6 +454,11 @@ private:
     bool pressedButton_ = false;
     bool hoverWebsite_ = false;
     bool pressedWebsite_ = false;
+    bool hoverUpdate_ = false;
+    bool pressedUpdate_ = false;
+    UpdateState updateState_ = UpdateState::Checking;
+    std::wstring updateVersion_;
+    std::wstring downloadUrl_;
     std::shared_ptr<const wui::Bitmap> logo_;
     bool logoTried_ = false;
 };

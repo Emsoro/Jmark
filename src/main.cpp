@@ -31,7 +31,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.3.7.0";
+constexpr wchar_t kAppVersion[] = L"2.3.8.0";
 
 std::wstring StartupPath() {
     int argc = 0;

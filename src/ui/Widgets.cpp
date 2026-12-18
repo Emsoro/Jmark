@@ -4008,9 +4008,22 @@ void FindBarWidget::CancelComposition() { composition_.clear(); }
 // ===========================================================================
 AboutLayer::AboutLayer(std::wstring version) : version_(std::move(version)) {}
 
+void AboutLayer::SetUpdateState(UpdateState state, std::wstring version,
+                                std::wstring downloadUrl) {
+    updateState_ = state;
+    updateVersion_ = std::move(version);
+    downloadUrl_ = std::move(downloadUrl);
+    if (state != UpdateState::Available) {
+        updateVersion_.clear();
+        downloadUrl_.clear();
+        hoverUpdate_ = false;
+        pressedUpdate_ = false;
+    }
+}
+
 wui::Rect AboutLayer::Card() const {
     constexpr float w = 460.0f;
-    constexpr float h = 356.0f;
+    constexpr float h = 400.0f;
     return wui::Rect{bounds_.x + (bounds_.w - w) * 0.5f, bounds_.y + (bounds_.h - h) * 0.5f, w,
                      h};
 }
@@ -4025,19 +4038,32 @@ wui::Rect AboutLayer::WebsiteRect() const {
     return wui::Rect{card.x + 26.0f, card.y + 262.0f, card.w - 52.0f, 18.0f};
 }
 
+wui::Rect AboutLayer::UpdateButtonRect() const {
+    const wui::Rect card = Card();
+    return wui::Rect{card.Right() - 26.0f - 92.0f, card.y + 286.0f, 92.0f, 26.0f};
+}
+
 bool AboutLayer::OnPointerDown(const wui::Point& p) {
     pressedButton_ = ButtonRect().Contains(p);
     pressedWebsite_ = WebsiteRect().Contains(p);
+    pressedUpdate_ = updateState_ == UpdateState::Available && UpdateButtonRect().Contains(p);
     return true; // modal: swallow every press
 }
 
 void AboutLayer::OnPointerUp(const wui::Point& p) {
     const bool wasButton = pressedButton_;
     const bool wasWebsite = pressedWebsite_;
+    const bool wasUpdate = pressedUpdate_;
     pressedButton_ = false;
     pressedWebsite_ = false;
+    pressedUpdate_ = false;
     if (wasWebsite && WebsiteRect().Contains(p)) {
         if (OnOpenWebsite) OnOpenWebsite();
+        return;
+    }
+    if (wasUpdate && updateState_ == UpdateState::Available &&
+        UpdateButtonRect().Contains(p)) {
+        if (OnDownloadUpdate && !downloadUrl_.empty()) OnDownloadUpdate(downloadUrl_);
         return;
     }
     if (wasButton && ButtonRect().Contains(p)) active_ = false;
@@ -4046,6 +4072,8 @@ void AboutLayer::OnPointerUp(const wui::Point& p) {
 void AboutLayer::OnPointerMove(const wui::Point& p) {
     hoverButton_ = ButtonRect().Contains(p);
     hoverWebsite_ = WebsiteRect().Contains(p);
+    hoverUpdate_ =
+        updateState_ == UpdateState::Available && UpdateButtonRect().Contains(p);
 }
 
 bool AboutLayer::OnKeyDown(int vk, int /*modifiers*/) {
@@ -4118,6 +4146,42 @@ void AboutLayer::Paint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
                  wui::Point{link.x + MeasureText(kWebsite, 12.5f, wui::WeightNormal, kUi),
                             link.Bottom() - 2.0f},
                  token(wui::Token::Accent), linkHot ? 2.0f : 1.0f);
+
+    // Update row: status text from the background apps.json check, plus the
+    // download link once a newer version is known.
+    std::wstring updateText;
+    wui::Color updateColor = secondary;
+    switch (updateState_) {
+    case UpdateState::Checking:
+        updateText = L"正在检查更新…";
+        break;
+    case UpdateState::UpToDate:
+        updateText = L"已是最新版本";
+        break;
+    case UpdateState::Failed:
+        updateText = L"检查更新失败";
+        break;
+    case UpdateState::Available:
+        updateText = L"发现新版本 " + updateVersion_;
+        updateColor = token(wui::Token::Accent);
+        break;
+    }
+    const float updateRowY = card.y + 290.0f;
+    const wui::Rect updateTextRect{card.x + 26.0f, updateRowY, card.w - 52.0f - 108.0f, 18.0f};
+    ctx.DrawText(Ellipsize(updateText, 12.0f, wui::WeightNormal, kUi, updateTextRect.w),
+                 updateTextRect, updateColor, 12.0f, wui::WeightNormal,
+                 wui::TextAlign::Left, kUi);
+    if (updateState_ == UpdateState::Available) {
+        const wui::Rect updateButton = UpdateButtonRect();
+        const bool updateHot = hoverUpdate_ || pressedUpdate_;
+        ctx.FillRoundRect(updateButton, 6.0f,
+                          token(updateHot ? wui::Token::ControlFillHover
+                                          : wui::Token::Accent));
+        ctx.DrawText(L"下载更新", updateButton,
+                     token(updateHot ? wui::Token::TextPrimary
+                                     : wui::Token::TextOnAccent),
+                     12.0f, wui::WeightSemiBold, wui::TextAlign::Center, kUi);
+    }
 
     const wui::Rect button = ButtonRect();
     const bool hot = hoverButton_ || pressedButton_;

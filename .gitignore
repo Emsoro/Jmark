@@ -1,6 +1,7 @@
 # JmarkRimix —— 构建产物与本地参考项目不入库
 /build/
 /out/
+/.ccache/
 /.codebuddy/
 
 # 100 MB 回归样例由 tools/generate-regression-md.ps1 按需生成，不提交大文件

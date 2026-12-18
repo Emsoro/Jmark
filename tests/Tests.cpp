@@ -38,6 +38,7 @@
 #include "Shortcuts.h"
 #include "SoftwareRender.h"
 #include "Table.h"
+#include "UpdateCheck.h"
 #include "TextInput.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -838,12 +839,16 @@ TEST("about card: logo header, version line, website link and a single close but
     CHECK(Contains(ops, "www.emsoro.cn"));
     // The description is part of the card, not a separate dialog.
     CHECK(Contains(ops, "Markdown"));
+    // The update check starts in the checking state and offers no download link.
+    CHECK(Contains(ops, "正在检查更新"));
+    CHECK(!Contains(ops, "下载更新"));
 
     // Clicking the website line opens the link without dismissing the card.
+    // Card is 460x400 centred in 1000x700: website row is y 412..430.
     int opened = 0;
     about.OnOpenWebsite = [&]() { ++opened; };
-    CHECK(about.OnPointerDown(wui::Point{320.0f, 443.0f}));
-    about.OnPointerUp(wui::Point{320.0f, 443.0f});
+    CHECK(about.OnPointerDown(wui::Point{320.0f, 421.0f}));
+    about.OnPointerUp(wui::Point{320.0f, 421.0f});
     CHECK_EQ(opened, 1);
     CHECK(about.Active());
 
@@ -855,6 +860,85 @@ TEST("about card: logo header, version line, website link and a single close but
     second.SetBounds(wui::Rect{0.0f, 0.0f, 1000.0f, 700.0f});
     CHECK(second.OnKeyDown(VK_RETURN, 0));
     CHECK(!second.Active());
+}
+
+TEST("about card: update row reflects up-to-date, failed and available results") {
+    InstallServices();
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    const wui::Rect bounds{0.0f, 0.0f, 1000.0f, 700.0f};
+
+    AboutLayer upToDate(L"2.3.8");
+    upToDate.SetBounds(bounds);
+    upToDate.SetUpdateState(AboutLayer::UpdateState::UpToDate);
+    wui::RecordingPaintContext upRec;
+    upToDate.Paint(upRec, palette);
+    CHECK(Contains(upRec.Text(), "已是最新版本"));
+    CHECK(!Contains(upRec.Text(), "下载更新"));
+
+    AboutLayer failed(L"2.3.8");
+    failed.SetBounds(bounds);
+    failed.SetUpdateState(AboutLayer::UpdateState::Failed);
+    wui::RecordingPaintContext failRec;
+    failed.Paint(failRec, palette);
+    CHECK(Contains(failRec.Text(), "检查更新失败"));
+    CHECK(!Contains(failRec.Text(), "下载更新"));
+
+    // Available: the status names the remote version and a download button shows
+    // up. Clicking it opens the download URL without closing the card.
+    AboutLayer available(L"2.3.8");
+    available.SetBounds(bounds);
+    const std::wstring url = L"https://www.emsoro.cn/assets/download/Jmark.exe";
+    available.SetUpdateState(AboutLayer::UpdateState::Available, L"2.3.9", url);
+    CHECK(available.GetUpdateState() == AboutLayer::UpdateState::Available);
+    wui::RecordingPaintContext availRec;
+    available.Paint(availRec, palette);
+    CHECK(Contains(availRec.Text(), "发现新版本 2.3.9"));
+    CHECK(Contains(availRec.Text(), "下载更新"));
+
+    std::wstring downloaded;
+    available.OnDownloadUpdate = [&](const std::wstring& link) { downloaded = link; };
+    // Download button sits at x 612..704, y 436..462.
+    CHECK(available.OnPointerDown(wui::Point{658.0f, 449.0f}));
+    available.OnPointerUp(wui::Point{658.0f, 449.0f});
+    CHECK(downloaded == url);
+    CHECK(available.Active());
+
+    // Closing still works on the 确定 button (x 618..706, y 494..526).
+    CHECK(available.OnPointerDown(wui::Point{660.0f, 510.0f}));
+    available.OnPointerUp(wui::Point{660.0f, 510.0f});
+    CHECK(!available.Active());
+}
+
+TEST("update check: dotted versions compare numerically") {
+    CHECK(jrim::update::CompareVersions("2.3.9", "2.3.8") > 0);
+    CHECK(jrim::update::CompareVersions("2.3.8", "2.3.9") < 0);
+    CHECK_EQ(jrim::update::CompareVersions("2.3.8", "2.3.8.0"), 0);
+    CHECK(jrim::update::CompareVersions("1.2.16", "1.2.15") > 0);
+    CHECK(jrim::update::CompareVersions("v1.3.0", "1.3") == 0);
+    CHECK(jrim::update::CompareVersions("2.10", "2.9") > 0);
+}
+
+TEST("update check: apps.json catalog parses entries and rejects broken input") {
+    const std::string json = R"({
+      "schema": 1,
+      "updated": "2026-12-18",
+      "apps": [
+        {"id": "notepadx", "name": "NotepadX", "version": "1.2.16", "download": "https://x/a.exe"},
+        {"id": "jmark", "name": "Jmark", "version": "2.3.8", "page": "https://github.com/Emsoro/Jmark",
+         "download": "https://www.emsoro.cn/assets/download/Jmark.exe"},
+        {"id": "noversion", "name": "Broken"}
+      ]
+    })";
+    std::vector<jrim::update::AppInfo> apps;
+    CHECK(jrim::update::ParseAppCatalog(json, apps));
+    CHECK_EQ(apps.size(), size_t{2});
+    CHECK(apps[1].id == "jmark");
+    CHECK(apps[1].version == "2.3.8");
+    CHECK(apps[1].download == "https://www.emsoro.cn/assets/download/Jmark.exe");
+
+    CHECK(!jrim::update::ParseAppCatalog("{\"apps\": [", apps));
+    CHECK(!jrim::update::ParseAppCatalog("{\"other\": []}", apps));
+    CHECK(jrim::update::SelfAppId() == std::string("jmark"));
 }
 
 TEST("preview: a wrapped paragraph selects the visual row it was clicked on") {

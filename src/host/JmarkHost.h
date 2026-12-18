@@ -115,6 +115,11 @@ private:
     // About card. Unlike the confirm prompt this one is Jmark-drawn: the card is
     // built around the app logo, which the framework dialog cannot show.
     std::unique_ptr<AboutLayer> about_;
+    // Background apps.json check for the About card. The worker thread owns a
+    // shared probe; OnFrame polls its completion flag and feeds the result to
+    // about_. Reopening the card replaces the probe so stale results are dropped.
+    struct AboutProbe;
+    std::shared_ptr<AboutProbe> aboutProbe_;
     // Help reference card (shortcuts or Markdown syntax).
     std::unique_ptr<HelpLayer> help_;
     // Hover tooltip. Pending state carries the hover until the short delay has
