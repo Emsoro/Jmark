@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Core.h"
+#include "Inline.h"
 #include "Widget.h"
 
 #include "AppState.h"
@@ -240,7 +241,7 @@ private:
     // the source slice starts at, so every Word carries an absolute buffer range.
     static std::vector<EditRow::Word> LayoutWords(
         const std::string& source, size_t base, float width, float fontSize, int weight,
-        const std::unordered_map<std::string, size_t>* footnotes = nullptr);
+        const InlineRefs* refs = nullptr);
 
     // Glyph boundaries of a painted word, as (byte offset relative to the word,
     // absolute column). Both hit-testing and the selection bands read this, so the
@@ -253,7 +254,7 @@ private:
 
     float PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
                      const Block& block, float y, float width,
-                     const std::unordered_map<std::string, size_t>* footnotes = nullptr);
+                     const InlineRefs* refs = nullptr);
     Hot TableCellAt(float x, float y) const;
     // Language pill: painted per code block, hit-tested for click / right-click.
     void DrawLanguageTag(wui::PaintCtx& ctx, const Block& block, float rightX, float topY);
@@ -267,6 +268,9 @@ private:
     float TextWidth() const;
     size_t CaretFromPoint(const wui::Point& p) const;
     size_t TableSourceLine(const Hot& cell) const;
+    // Byte range of a cell's visible text in the source line. A character drag
+    // is clamped to it so it can never swallow a '|' or a neighbouring cell.
+    std::pair<size_t, size_t> TableCellContentRange(const Hot& cell) const;
     size_t TableCellCaret(const Hot& cell, const wui::Point& p) const;
     void AddTableEditRows(const Block& block, float fallbackY, float fallbackHeight);
     // Fenced code (including Mermaid) and math blocks paint several source lines as
@@ -296,6 +300,9 @@ private:
     size_t hoverLang_ = static_cast<size_t>(-1);
     bool scrolling_ = false;
     bool selecting_ = false;
+    // A drag that crossed a cell border is a cell-range drag from then on,
+    // even if the pointer comes back to the cell where it started.
+    bool crossedTableBorder_ = false;
     float dragStartY_ = 0.0f;
     float dragStartScroll_ = 0.0f;
     std::vector<EditRow> editRows_;

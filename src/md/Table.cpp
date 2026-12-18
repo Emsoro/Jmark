@@ -30,9 +30,41 @@ std::vector<std::wstring> SplitRow(const std::string& line) {
     }
     std::vector<std::wstring> cells;
     std::wstring cell;
+    size_t codeTicks = 0;
     for (size_t i = a; i < b; ++i) {
-        if (w[i] == L'|') { cells.push_back(cell); cell.clear(); }
-        else cell.push_back(w[i]);
+        if (w[i] == L'`') {
+            size_t runEnd = i;
+            while (runEnd < b && w[runEnd] == L'`') ++runEnd;
+            const size_t run = runEnd - i;
+            if (codeTicks == 0) codeTicks = run;
+            else if (run == codeTicks) codeTicks = 0;
+            cell.append(run, L'`');
+            i = runEnd - 1;
+            continue;
+        }
+        if (w[i] == L'|' && codeTicks != 0) {
+            // GFM unescapes pipes inside code spans before cell splitting so a
+            // literal '|' survives without ending the cell.
+            size_t slashes = 0;
+            for (size_t k = i; k > a && w[k - 1] == L'\\'; --k) ++slashes;
+            if (slashes % 2 == 1) {
+                if (!cell.empty() && cell.back() == L'\\') cell.pop_back();
+                cell.push_back(L'|');
+                continue;
+            }
+        }
+        if (w[i] == L'|' && codeTicks == 0) {
+            size_t slashes = 0;
+            for (size_t k = i; k > a && w[k - 1] == L'\\'; --k) ++slashes;
+            if (slashes % 2 == 1) {
+                cell.push_back(w[i]);
+                continue;
+            }
+            cells.push_back(cell);
+            cell.clear();
+        } else {
+            cell.push_back(w[i]);
+        }
     }
     cells.push_back(cell);
     for (auto& c : cells) {
@@ -256,6 +288,19 @@ TableCellRange PasteTableTsv(TableData& t, size_t row, size_t col,
         }
     }
     return TableCellRange{row, col, row + grid.size() - 1, col + gridCols - 1};
+}
+
+ClipboardKind ClipboardKindOf(const std::wstring& text, bool copiedCells,
+                              const std::wstring& copiedText) {
+    if (!copiedText.empty() && text == copiedText) {
+        return copiedCells ? ClipboardKind::Cells : ClipboardKind::Text;
+    }
+    // An outside program replaced the clipboard: tabs/newlines are the only
+    // signal left that the user copied a range of spreadsheet cells.
+    return text.find(L'\t') != std::wstring::npos ||
+           text.find(L'\n') != std::wstring::npos
+               ? ClipboardKind::Cells
+               : ClipboardKind::Text;
 }
 
 void ClearTableRange(TableData& t, TableCellRange range) {

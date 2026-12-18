@@ -4,6 +4,8 @@ param(
     [switch]$Debug,
     [switch]$Clean,
     [switch]$Tests,
+    [switch]$SpecReport,
+    [switch]$VscodeComparison,
     [string]$WERFS_ROOT = ""
 )
 
@@ -59,4 +61,27 @@ if ($Tests) {
     & $testExe
     if ($LASTEXITCODE -ne 0) { throw "Tests failed with exit code $LASTEXITCODE" }
     Write-Host "Tests passed"
+}
+
+# -SpecReport runs the downloaded CommonMark/GFM fixtures through JmarkSpecProbe
+# and writes a text-level agreement report. It needs Python on PATH.
+if ($SpecReport) {
+    $probe = Join-Path $buildDir "JmarkSpecProbe.exe"
+    if (-not (Test-Path $probe)) { throw "Spec probe missing: $probe" }
+    $report = Join-Path $buildDir "spec-report.md"
+    Write-Host "Generating $report"
+    & python (Join-Path $root "tools\spec_report.py") --probe $probe --out $report
+    if ($LASTEXITCODE -ne 0) { throw "Spec report failed with exit code $LASTEXITCODE" }
+}
+
+# -VscodeComparison compares Jmark with a markdown-it baseline configured the
+# way VSCode's built-in preview uses it. It needs Python, Node.js and the local
+# node_modules under tools/vscode-compare.
+if ($VscodeComparison) {
+    $probe = Join-Path $buildDir "JmarkSpecProbe.exe"
+    if (-not (Test-Path $probe)) { throw "Spec probe missing: $probe" }
+    $report = Join-Path $buildDir "vscode-comparison.md"
+    Write-Host "Generating $report"
+    & python (Join-Path $root "tools\vscode_compare.py") --probe $probe --out $report
+    if ($LASTEXITCODE -ne 0) { throw "VSCode comparison failed with exit code $LASTEXITCODE" }
 }

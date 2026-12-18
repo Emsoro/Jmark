@@ -122,6 +122,12 @@ struct AppState {
     // caret) rather than a rectangular range of cells. Copy then uses the text
     // selection instead of serialising whole cells to TSV.
     bool tableTextSel = false;
+    // What the last copy put on the clipboard. A character selection inside a
+    // cell copies plain text and pastes at the caret; a cell-range selection
+    // copies TSV and pastes a grid. The snapshot lets paste tell our own copy
+    // from text put on the clipboard by another program.
+    bool clipboardFromCells = false;
+    std::wstring clipboardText;
 
     // Math / Mermaid block whose source is being edited in the preview. While
     // set, the block shows its source above the rendered result; clicking any

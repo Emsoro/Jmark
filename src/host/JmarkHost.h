@@ -17,6 +17,7 @@
 
 #include "Core.h"
 #include "Overlay.h"
+#include "Shortcuts.h"
 #include "Theme.h"
 #include "Widget.h"
 
@@ -37,6 +38,9 @@ public:
     struct Options {
         std::wstring title = L"Jmark";
         std::vector<std::pair<std::wstring, wui::RefPtr>> accelerators;
+        // Accelerators that must be seen before the focused widget: the editor
+        // would otherwise read Ctrl+Shift+V as Ctrl+V (paste).
+        std::vector<std::wstring> priorityAccelerators;
         std::function<bool(float)> onFrame;
         std::function<bool()> onClosing;
         std::function<Theme()> theme;
@@ -81,7 +85,6 @@ private:
     void ApplyWindowCorners();
     void DispatchPointer(UINT msg, int x, int y);
     bool DispatchKey(int vk, int modifiers);
-    bool HandleAccelerator(int vk, int modifiers);
     void UpdateHover(int x, int y);
     void SetFocus(wui::Widget* target);
     void PrepareOverlay();

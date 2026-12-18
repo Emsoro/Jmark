@@ -35,6 +35,7 @@
 #include "Model.h"
 #include "Parser.h"
 #include "Persist.h"
+#include "Shortcuts.h"
 #include "SoftwareRender.h"
 #include "Table.h"
 #include "TextInput.h"
@@ -401,6 +402,26 @@ TEST("parser: a table block spans all of its rows") {
     }
 }
 
+TEST("parser: indented code blocks and tab-indented list markers") {
+    auto state = MakeState("    \\[\\]\n\t - baz\n");
+    CHECK(HasBlock(*state, BlockKind::Code));
+    CHECK(HasBlock(*state, BlockKind::Bullet));
+}
+
+TEST("parser: link reference definitions may span lines") {
+    auto state = MakeState("   [foo]: \n      /url  \n           'the title'  \n\n[foo]\n");
+    CHECK(HasBlock(*state, BlockKind::LinkDef));
+    CHECK_EQ(state->doc.linkDefs.count(NormaliseLabel("foo")), 1u);
+    if (state->doc.linkDefs.count(NormaliseLabel("foo"))) {
+        CHECK_EQ(state->doc.linkDefs[NormaliseLabel("foo")], std::string("/url"));
+    }
+}
+
+TEST("parser: table delimiter column count must match the header") {
+    auto state = MakeState("| a | b | c |\n| --- | --- |\n| x | y | z |\n");
+    CHECK(!HasBlock(*state, BlockKind::Table));
+}
+
 TEST("fenwick: resize keeps the existing row heights") {
     RowFenwick rows;
     rows.Init(10, 20.0f);
@@ -451,6 +472,17 @@ TEST("table: markdown round trip and edits") {
     SetColumnAlignment(table, 1, 1);
     CHECK_EQ(table.align.size(), 2u);
     if (table.align.size() == 2u) CHECK_EQ(table.align[1], 1);
+}
+
+TEST("table: escaped pipes stay in cells and code spans") {
+    const std::string md =
+        "| a | b |\n| --- | --- |\n| x \\| y | `p\\|q` |\n";
+    const TableData table = ParseTable(md);
+    CHECK_EQ(table.rows.size(), 1u);
+    if (table.rows.size() == 1u && table.rows[0].size() == 2u) {
+        CHECK_EQ(table.rows[0][0], std::wstring(L"x \\| y"));
+        CHECK_EQ(table.rows[0][1], std::wstring(L"`p|q`"));
+    }
 }
 
 TEST("table: cell range copy, paste and clear use TSV") {
@@ -2933,6 +2965,217 @@ TEST("mermaid: the starter flowchart inserted from the context menu is valid") {
     CHECK(graph.valid);
     CHECK(graph.kind == MermaidKind::Flowchart);
     CHECK(graph.nodes.size() >= 2);
+}
+
+// ===========================================================================
+// 6. VSCode parity — heading typography, table selection and chords
+// ===========================================================================
+
+TEST("preview render: heading sizes and h1/h2 rules follow VSCode markdown.css") {
+    InstallServices();
+    auto state = MakeState(
+        "# 一级\n\n## 二级\n\n### 三级\n\n#### 四级\n\n##### 五级\n\n###### 六级\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 1000.0f});
+    preview.ForceLayout(wui::Size{640.0f, 1000.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = recorder.Text();
+    // markdown.css at the default 14px body: 2em / 1.5em / 1.25em / 1em /
+    // 0.875em / 0.85em, weight 600. The recorder prints sizes with two decimals.
+    const auto sizeFor = [&ops](const std::string& label) -> std::string {
+        const std::string needle = "text \"" + label + "\"";
+        const size_t at = ops.find(needle);
+        if (at == std::string::npos) return {};
+        const size_t end = ops.find('\n', at);
+        const std::string line = ops.substr(at, end == std::string::npos
+                                                ? std::string::npos : end - at);
+        const size_t sizeAt = line.find("size=");
+        return sizeAt == std::string::npos ? std::string{}
+                                           : line.substr(sizeAt + 5, 5);
+    };
+    CHECK_EQ(sizeFor("一级"), std::string("28.00"));
+    CHECK_EQ(sizeFor("二级"), std::string("21.00"));
+    CHECK_EQ(sizeFor("三级"), std::string("17.50"));
+    CHECK_EQ(sizeFor("四级"), std::string("14.00"));
+    CHECK_EQ(sizeFor("五级"), std::string("12.25"));
+    CHECK_EQ(sizeFor("六级"), std::string("11.90"));
+    CHECK(Contains(ops, "weight=2")); // WeightSemiBold
+    // h1 and h2 each get a hairline under the text, h3..h6 do not.
+    size_t ruleCount = 0;
+    size_t pos = 0;
+    while ((pos = ops.find("line ", pos)) != std::string::npos) { ++ruleCount; pos += 5; }
+    CHECK(ruleCount >= 2);
+}
+
+TEST("preview render: closing ATX hashes are not painted as title text") {
+    InstallServices();
+    auto state = MakeState("## 标题 ##\n\n下一段\n");
+    state->mode = Mode::Preview;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 600.0f});
+    preview.ForceLayout(wui::Size{640.0f, 600.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    CHECK(Contains(recorder.Text(), "text \"标题\""));
+    CHECK(!Contains(recorder.Text(), "text \"标题 ##\""));
+}
+
+TEST("table: copied text and copied cells are classified separately") {
+    using jrim::ClipboardKind;
+    CHECK(ClipboardKindOf(L"甲乙", false, L"甲乙") == ClipboardKind::Text);
+    CHECK(ClipboardKindOf(L"甲\t乙\n丙", true, L"甲\t乙\n丙") == ClipboardKind::Cells);
+    // An outside copy wins over a stale snapshot from our own last copy.
+    CHECK(ClipboardKindOf(L"甲\t乙", false, L"旧文本") == ClipboardKind::Cells);
+    CHECK(ClipboardKindOf(L"普通文字", true, L"旧文本") == ClipboardKind::Text);
+}
+
+TEST("preview: a table drag crossing a border stays a cell-range drag") {
+    InstallServices();
+    auto state = MakeState(
+        "| 甲乙丙丁 | 戊己 |\n| --- | --- |\n| 1 | 2 |\n");
+    state->mode = Mode::Preview;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    wui::RecordingPaintContext warm; // establishes table geometry
+    preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+
+    preview.OnPointerDown(wui::Point{160.0f, 30.0f});
+    preview.OnPointerMove(wui::Point{205.0f, 30.0f});
+    CHECK(state->tableTextSel);
+    const std::string chars = state->buffer.Slice(
+        std::min(state->selAnchor, state->caret),
+        std::max(state->selAnchor, state->caret) - std::min(state->selAnchor, state->caret));
+    CHECK(!chars.empty());
+    CHECK(chars.find('|') == std::string::npos); // a char drag never eats a border
+
+    preview.OnPointerMove(wui::Point{430.0f, 70.0f}); // crosses into column 2
+    CHECK(!state->tableTextSel);
+    CHECK_EQ(state->selAnchor, static_cast<size_t>(-1));
+    CHECK_EQ(state->tableSelCol1, 1u);
+    // Coming back to the start cell must not silently become a character drag
+    // that spans two cells again.
+    preview.OnPointerMove(wui::Point{160.0f, 30.0f});
+    CHECK(!state->tableTextSel);
+    preview.OnPointerUp(wui::Point{160.0f, 30.0f});
+}
+
+TEST("shortcuts: single chords and Ctrl+K V follow VSCode key dispatch") {
+    jrim::ShortcutTable table;
+    int previewToggles = 0;
+    int splitToggles = 0;
+    CHECK(table.Add("Ctrl+Shift+V", [&]() { ++previewToggles; }, true));
+    CHECK(table.Add("Ctrl+K V", [&]() { ++splitToggles; }, true));
+    using wui::ModCtrl;
+    using wui::ModShift;
+    using Clock = jrim::ShortcutTable::Clock;
+    const auto now = Clock::now();
+    std::vector<jrim::ShortcutTable::Action> fired;
+
+    // Ctrl+Shift+V is consumed before the editor's Ctrl+V paste handler.
+    CHECK(table.OnPriorityKeyDown('V', ModCtrl | ModShift, now, fired));
+    CHECK_EQ(fired.size(), 1u);
+    if (!fired.empty()) fired[0]();
+    CHECK_EQ(previewToggles, 1);
+    // A plain Ctrl+V must not trigger it.
+    fired.clear();
+    CHECK(!table.OnPriorityKeyDown('V', ModCtrl, now, fired));
+    CHECK_EQ(previewToggles, 1);
+
+    // Ctrl+K starts a chord; V (with or without Ctrl held) completes it.
+    fired.clear();
+    CHECK(table.OnPriorityKeyDown('K', ModCtrl, now, fired));
+    CHECK(fired.empty());
+    CHECK(table.Pending());
+    CHECK(table.OnPriorityKeyDown('V', 0, now + std::chrono::milliseconds(40), fired));
+    CHECK_EQ(fired.size(), 1u);
+    if (!fired.empty()) fired[0]();
+    CHECK_EQ(splitToggles, 1);
+
+    fired.clear();
+    CHECK(table.OnPriorityKeyDown('K', ModCtrl, now, fired));
+    CHECK(table.OnPriorityKeyDown('V', ModCtrl, now + std::chrono::milliseconds(40), fired));
+    if (!fired.empty()) fired[0]();
+    CHECK_EQ(splitToggles, 2);
+
+    // Esc cancels, and a stale prefix never fires after the timeout.
+    fired.clear();
+    CHECK(table.OnPriorityKeyDown('K', ModCtrl, now, fired));
+    CHECK(table.OnPriorityKeyDown(wui::KeyEscape, 0, now, fired));
+    CHECK(!table.Pending());
+    CHECK(!table.OnPriorityKeyDown('V', 0, now, fired));
+    CHECK(table.OnPriorityKeyDown('K', ModCtrl, now, fired));
+    CHECK(table.Expire(now + std::chrono::milliseconds(1600)));
+    fired.clear();
+    CHECK(!table.OnPriorityKeyDown('V', 0, now + std::chrono::milliseconds(1700), fired));
+    CHECK_EQ(splitToggles, 2);
+}
+
+
+// ===========================================================================
+// 7. CommonMark / GFM inline parsing
+// ===========================================================================
+
+namespace {
+
+std::string InlineDebug(const std::string& md, const InlineRefs* refs = nullptr) {
+    std::string out;
+    for (const auto& span : ParseInline(md, refs)) {
+        out += "[";
+        for (wchar_t ch : span.text) {
+            out.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
+        }
+        out += ":" + std::to_string(span.flags) + "]";
+    }
+    return out;
+}
+
+} // namespace
+
+TEST("inline: intraword underscores stay literal, asterisks can open/close") {
+    CHECK(InlineDebug("foo_bar_baz") == "[foo_bar_baz:0]");
+    CHECK(InlineDebug("foo*bar*baz") == "[foo:0][bar:2][baz:0]");
+    CHECK(InlineDebug("_foo_") == "[foo:2]");
+    CHECK_EQ(InlineDebug("***both***"), "[both:3]");
+    CHECK(InlineDebug("**bold *and* more**") == "[bold :1][and:3][ more:1]");
+}
+
+TEST("inline: code spans win over emphasis and strip paired spaces") {
+    CHECK(InlineDebug("`**not bold**`") == "[**not bold**:8]");
+    CHECK(InlineDebug("`` a ` b ``") == "[a ` b:8]");
+    CHECK(InlineDebug("`   `") == "[   :8]");
+}
+
+TEST("inline: escapes, entities and GFM strikethrough/highlight") {
+    CHECK_EQ(InlineDebug("\\*literal\\*"), "[*literal*:0]");
+    CHECK_EQ(InlineDebug("&amp; &copy; &#65;"), "[& ? A:0]");
+    CHECK(InlineDebug("~~gone~~ ~one~ ==mark==") ==
+          "[gone:4][ :0][one:4][ :0][mark:32]");
+}
+
+TEST("inline: trailing hard-break slash, HTML tags and HTML5 entities") {
+    CHECK_EQ(InlineDebug("foo\\"), "[foo:0]");
+    CHECK_EQ(InlineDebug("<a href=\"/x\">foo</a>"), "[foo:0]");
+    CHECK_EQ(InlineDebug("&copy"), "[?:0]");
+    CHECK_EQ(InlineDebug("&AElig;"), "[?:0]");
+}
+
+TEST("inline: links, reference links, autolinks and footnote refs") {
+    CHECK(InlineDebug("[label](url \"title\")") == "[label:16]");
+    InlineRefs refs;
+    refs.links[NormaliseLabel("Ref Label")] = "https://example.com";
+    refs.links[NormaliseLabel("text")] = "https://shortcut.example";
+    refs.footnotes["note"] = 3;
+    CHECK(InlineDebug("[text][ref label]", &refs) == "[text:16]");
+    CHECK_EQ(InlineDebug("[text]", &refs), "[text:16]");
+    CHECK(InlineDebug("<https://example.com>") == "[https://example.com:16]");
+    CHECK(InlineDebug("see https://example.com now") ==
+          "[see :0][https://example.com:16][ now:0]");
+    CHECK(InlineDebug("[^note]", &refs) == "[[3]:64]");
 }
 
 int main(int argc, char** argv) {

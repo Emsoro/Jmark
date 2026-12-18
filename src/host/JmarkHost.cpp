@@ -31,18 +31,12 @@ using Microsoft::WRL::ComPtr;
 JmarkHost* JmarkHost::instance_ = nullptr;
 
 struct JmarkHost::AppState {
-    struct Accel {
-        int vk = 0;
-        int modifiers = 0;
-        wui::RefPtr command;
-    };
-
     ComPtr<ID2D1Factory> d2d;
     ComPtr<IDWriteFactory> dwrite;
     ComPtr<ID2D1HwndRenderTarget> target;
     std::unordered_map<uint32_t, ComPtr<ID2D1SolidColorBrush>> brushes;
     std::unordered_map<std::wstring, ComPtr<IDWriteTextFormat>> formats;
-    std::vector<Accel> accelerators;
+    ShortcutTable shortcuts;
     std::unique_ptr<wui::DWriteTextService> textService;
 };
 
@@ -349,10 +343,19 @@ int JmarkHost::Run(HINSTANCE instance, wui::WidgetPtr root, const Options& optio
     wui::ClipboardSystem::Set(wui::CreateWin32ClipboardService());
 
     for (const auto& pair : options_.accelerators) {
-        AppState::Accel entry;
-        if (!wui::ParseAccelerator(wui::WideToUtf8(pair.first), entry.vk, entry.modifiers)) continue;
-        entry.command = pair.second;
-        app_->accelerators.push_back(entry);
+        const std::string spec = wui::WideToUtf8(pair.first);
+        const bool priority =
+            std::find(options_.priorityAccelerators.begin(),
+                      options_.priorityAccelerators.end(), pair.first) !=
+            options_.priorityAccelerators.end();
+        // Capture the command by value: the lambda outlives this loop, and the
+        // command objects themselves are owned by the binding list in main.cpp.
+        const wui::RefPtr command = pair.second;
+        app_->shortcuts.Add(spec, [command]() {
+            if (auto* cmd = dynamic_cast<wui::ICommand*>(command.get())) {
+                if (cmd->CanExecute()) cmd->Execute();
+            }
+        }, priority);
     }
 
     const wchar_t* className = L"JmarkWindow";
@@ -672,30 +675,37 @@ void JmarkHost::DispatchPointer(UINT msg, int x, int y) {
     }
 }
 
-bool JmarkHost::HandleAccelerator(int vk, int modifiers) {
-    for (const auto& entry : app_->accelerators) {
-        if (entry.vk != vk || entry.modifiers != modifiers) continue;
-        auto* command = dynamic_cast<wui::ICommand*>(entry.command.get());
-        if (!command || !command->CanExecute()) return true;
-        command->Execute();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        return true;
-    }
-    return false;
-}
-
 bool JmarkHost::DispatchKey(int vk, int modifiers) {
     PrepareOverlay();
     if (auto* layer = CurrentOverlay()) {
         if (layer->OnKeyDown(vk, modifiers)) { InvalidateRect(hwnd_, nullptr, FALSE); return true; }
     }
+    // IME owns the keyboard while composing; a chord must never steal a key
+    // from candidate selection.
     auto focused = focused_.lock();
-    if (focused && focused->Composing()) return false; // IME owns the keyboard
+    if (focused && focused->Composing()) return false;
+
+    const auto now = std::chrono::steady_clock::now();
+    auto runActions = [&](std::vector<ShortcutTable::Action>& actions) {
+        if (actions.empty()) return false;
+        for (auto& action : actions) action();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return true;
+    };
+    // Priority bindings (Ctrl+Shift+V, Ctrl+K V) are offered before the focused
+    // widget: the source editor would otherwise interpret Ctrl+Shift+V as a
+    // plain Ctrl+V paste.
+    std::vector<ShortcutTable::Action> fired;
+    if (app_->shortcuts.OnPriorityKeyDown(vk, modifiers, now, fired)) {
+        return runActions(fired);
+    }
     if (focused && focused->OnKeyDown(vk, modifiers)) {
         InvalidateRect(hwnd_, nullptr, FALSE);
         return true;
     }
-    return HandleAccelerator(vk, modifiers);
+    fired.clear();
+    if (app_->shortcuts.OnKeyDown(vk, modifiers, now, fired)) return runActions(fired);
+    return false;
 }
 
 void JmarkHost::Minimize() { ShowWindow(hwnd_, SW_MINIMIZE); }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.3.5.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.3.6.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -58,10 +58,12 @@ add_executable(Jmark WIN32
     src/app.rc
     "${CMAKE_CURRENT_BINARY_DIR}/app_version.rc"
     src/app/Persist.cpp
+    src/app/Shortcuts.cpp
     src/host/JmarkHost.cpp
     src/md/Buffer.cpp
     src/md/Parser.cpp
     src/md/Highlight.cpp
+    src/md/Inline.cpp
     src/md/MathRender.cpp
     src/md/Mermaid.cpp
     src/md/Table.cpp
@@ -99,9 +101,11 @@ target_link_libraries(Jmark PRIVATE wui_framework)
 add_executable(JmarkTests
     tests/Tests.cpp
     src/app/Persist.cpp
+    src/app/Shortcuts.cpp
     src/md/Buffer.cpp
     src/md/Parser.cpp
     src/md/Highlight.cpp
+    src/md/Inline.cpp
     src/md/MathRender.cpp
     src/md/Mermaid.cpp
     src/md/Table.cpp
@@ -117,3 +121,21 @@ target_include_directories(JmarkTests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
 target_link_libraries(JmarkTests PRIVATE wui_framework)
+
+# Spec probe: a tiny headless bridge for tools/spec_report.py. It uses the same
+# buffer, block parser, inline parser and table reader as the preview, but no UI
+# framework, so the Python report can check real Jmark text without a window.
+add_executable(JmarkSpecProbe
+    tools/SpecProbe.cpp
+    src/md/Buffer.cpp
+    src/md/Parser.cpp
+    src/md/Inline.cpp
+    src/md/MathRender.cpp
+    src/md/Table.cpp)
+target_include_directories(JmarkSpecProbe PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
+    "${WERFS_SRC}"
+    "${WERFS_SRC}/core"
+    "${WERFS_SRC}/render")
+target_link_libraries(JmarkSpecProbe PRIVATE wui_framework)
+

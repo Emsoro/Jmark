@@ -64,3 +64,7 @@ desktop.ini
 # 编辑器
 .vscode/
 .idea/
+
+# 本地工作记录与对比工具依赖（脚本可用 npm install 重建）
+/.workbuddy-ai/
+/tools/vscode-compare/node_modules/

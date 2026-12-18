@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "Parser.h"
 
+#include "Inline.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -19,6 +21,100 @@ size_t LeadingSpaces(const std::string& s) {
     size_t n = 0;
     while (n < s.size() && s[n] == ' ') ++n;
     return n;
+}
+
+struct Indent {
+    size_t bytes = 0;    // byte offset of the first non-whitespace character
+    size_t columns = 0;  // visual columns after expanding tabs to 4-column stops
+};
+
+Indent LeadingIndent(const std::string& s) {
+    Indent out;
+    while (out.bytes < s.size() &&
+           (s[out.bytes] == ' ' || s[out.bytes] == '\t')) {
+        if (s[out.bytes] == ' ') {
+            ++out.columns;
+        } else {
+            out.columns = (out.columns / 4 + 1) * 4;
+        }
+        ++out.bytes;
+    }
+    return out;
+}
+
+size_t LinkLabelClose(const std::string& s, size_t open) {
+    for (size_t i = open; i < s.size(); ++i) {
+        if (s[i] == '\\' && i + 1 < s.size() &&
+            std::ispunct(static_cast<unsigned char>(s[i + 1]))) {
+            ++i;
+            continue;
+        }
+        if (s[i] == ']') return i;
+    }
+    return std::string::npos;
+}
+
+std::string UnescapeLabel(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\' && i + 1 < s.size() &&
+            std::ispunct(static_cast<unsigned char>(s[i + 1]))) {
+            ++i;
+        }
+        out.push_back(s[i]);
+    }
+    return out;
+}
+
+bool ParseLinkDefinition(const std::string& def, std::string& label, std::string& dest) {
+    const size_t indent = LeadingSpaces(def);
+    if (indent > 3 || indent + 2 >= def.size() || def[indent] != '[' ||
+        def[indent + 1] == '^') return false;
+    const size_t close = LinkLabelClose(def, indent + 1);
+    if (close == std::string::npos || close <= indent + 1 ||
+        close + 1 >= def.size() || def[close + 1] != ':') return false;
+    label = NormaliseLabel(UnescapeLabel(def.substr(indent + 1, close - indent - 1)));
+    if (label.empty()) return false;
+
+    size_t p = close + 2;
+    auto skipSpace = [&]() {
+        while (p < def.size() && std::isspace(static_cast<unsigned char>(def[p]))) ++p;
+    };
+    skipSpace();
+    if (p < def.size() && def[p] == '<') {
+        const size_t end = def.find('>', p + 1);
+        if (end == std::string::npos) return false;
+        dest = def.substr(p + 1, end - p - 1);
+        p = end + 1;
+    } else {
+        const size_t start = p;
+        while (p < def.size() && !std::isspace(static_cast<unsigned char>(def[p]))) ++p;
+        dest = def.substr(start, p - start);
+    }
+    if (dest.empty()) return false;
+
+    skipSpace();
+    if (p < def.size() && (def[p] == '"' || def[p] == '\'' || def[p] == '(')) {
+        const char closer = def[p] == '(' ? ')' : def[p];
+        const size_t end = def.find(closer, p + 1);
+        if (end == std::string::npos) return false;
+        p = end + 1;
+    }
+    skipSpace();
+    return p == def.size();
+}
+
+bool LooksLikeListItem(const std::string& s, size_t p) {
+    if (p >= s.size()) return false;
+    const char c = s[p];
+    if (c == '-' || c == '+' || c == '*') {
+        return p + 1 < s.size() && (s[p + 1] == ' ' || s[p + 1] == '\t');
+    }
+    if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+    size_t q = p;
+    while (q < s.size() && std::isdigit(static_cast<unsigned char>(s[q]))) ++q;
+    return q < s.size() && (s[q] == '.' || s[q] == ')') &&
+           q + 1 < s.size() && (s[q + 1] == ' ' || s[q + 1] == '\t');
 }
 
 bool IsHr(const std::string& s) {
@@ -42,15 +138,47 @@ bool IsSetext(const std::string& s, int& level) {
     return true;
 }
 
-bool IsTableDelimiter(const std::string& s) {
+std::vector<std::string> SplitTableRow(const std::string& s) {
     const std::string t = Trim(s);
-    if (t.find('|') == std::string::npos) return false;
-    bool seenDash = false;
-    for (char ch : t) {
-        if (ch == '-') seenDash = true;
-        else if (ch != '|' && ch != ':' && ch != ' ' && ch != '\t') return false;
+    if (t.find('|') == std::string::npos) return {};
+    const bool leading = t.front() == '|';
+    const bool trailing = t.back() == '|';
+    const size_t begin = leading ? 1 : 0;
+    const size_t end = trailing ? t.size() - 1 : t.size();
+    std::vector<std::string> cells;
+    std::string cell;
+    for (size_t i = begin; i < end; ++i) {
+        if (t[i] == '|') {
+            size_t slashes = 0;
+            for (size_t k = i; k > begin && t[k - 1] == '\\'; --k) ++slashes;
+            if (slashes % 2 == 1) {
+                cell.push_back(t[i]);
+                continue;
+            }
+            cells.push_back(Trim(cell));
+            cell.clear();
+        } else {
+            cell.push_back(t[i]);
+        }
     }
-    return seenDash;
+    cells.push_back(Trim(cell));
+    return cells;
+}
+
+bool IsTableDelimiter(const std::string& s, size_t& columns) {
+    const auto cells = SplitTableRow(s);
+    if (cells.empty()) return false;
+    columns = cells.size();
+    for (const auto& cell : cells) {
+        size_t i = 0;
+        if (i < cell.size() && cell[i] == ':') ++i;
+        const size_t dashBegin = i;
+        while (i < cell.size() && cell[i] == '-') ++i;
+        if (i == dashBegin) return false;
+        if (i < cell.size() && cell[i] == ':') ++i;
+        if (i != cell.size()) return false;
+    }
+    return true;
 }
 
 bool StartsWithFence(const std::string& s, char& ch, int& len) {
@@ -147,6 +275,24 @@ bool Parser::ParseOne() {
         activeTable_ = -1;
     }
 
+    // --- indented code -------------------------------------------------------
+    // CommonMark treats four visual columns of indentation as a code block.
+    // A list marker after that indentation still belongs to the list parser.
+    {
+        const Indent indent = LeadingIndent(raw);
+        if (indent.columns >= 4 && indent.bytes < raw.size() &&
+            !LooksLikeListItem(raw, indent.bytes)) {
+            Block b;
+            b.kind = BlockKind::Code;
+            b.lineBegin = line; b.lineEnd = line + 1;
+            b.start = lineStart; b.end = after;
+            b.contentStart = lineStart + indent.bytes;
+            Mark(b);
+            ++doc_.scanLine;
+            return true;
+        }
+    }
+
     // --- setext heading turns a preceding paragraph into a heading ----------
     int setext = 0;
     if (IsSetext(trimmed, setext) && !doc_.blocks.empty()) {
@@ -165,19 +311,26 @@ bool Parser::ParseOne() {
     }
 
     // --- ATX heading ---------------------------------------------------------
+    // CommonMark allows 0-3 leading spaces, a tab after the hashes, an empty
+    // heading ("#"), and an optional closing run of '#' (stripped by the painter).
     {
-        size_t i = 0;
-        while (i < raw.size() && raw[i] == '#') ++i;
-        if (i >= 1 && i <= 6 && i < raw.size() && raw[i] == ' ') {
-            Block b;
-            b.kind = BlockKind::Heading;
-            b.level = static_cast<int>(i);
-            b.lineBegin = line; b.lineEnd = line + 1;
-            b.start = lineStart; b.end = after;
-            b.contentStart = lineStart + i + 1;
-            Mark(b);
-            ++doc_.scanLine;
-            return true;
+        const size_t indent = LeadingSpaces(raw);
+        if (indent <= 3) {
+            size_t i = indent;
+            while (i < raw.size() && raw[i] == '#') ++i;
+            const size_t hashes = i - indent;
+            if (hashes >= 1 && hashes <= 6 &&
+                (i == raw.size() || raw[i] == ' ' || raw[i] == '\t')) {
+                Block b;
+                b.kind = BlockKind::Heading;
+                b.level = static_cast<int>(hashes);
+                b.lineBegin = line; b.lineEnd = line + 1;
+                b.start = lineStart; b.end = after;
+                b.contentStart = lineStart + i + (i < raw.size() ? 1 : 0);
+                Mark(b);
+                ++doc_.scanLine;
+                return true;
+            }
         }
     }
 
@@ -228,8 +381,10 @@ bool Parser::ParseOne() {
     }
 
     // --- table start ---------------------------------------------------------
+    size_t delimiterColumns = 0;
     if (trimmed.find('|') != std::string::npos && line + 1 < buffer_.LineCount() &&
-        IsTableDelimiter(buffer_.Line(line + 1))) {
+        IsTableDelimiter(buffer_.Line(line + 1), delimiterColumns) &&
+        SplitTableRow(raw).size() == delimiterColumns) {
         Block b;
         b.kind = BlockKind::Table;
         b.lineBegin = line; b.lineEnd = line + 2;
@@ -266,9 +421,10 @@ bool Parser::ParseOne() {
 
     // --- list item -----------------------------------------------------------
     {
-        const size_t indent = LeadingSpaces(raw);
-        size_t p = indent;
+        const Indent indent = LeadingIndent(raw);
+        size_t p = indent.bytes;
         bool ordered = false, task = false, list = false;
+        int bOrdinal = 0;
         if (p < raw.size() && (raw[p] == '-' || raw[p] == '+' || raw[p] == '*')) {
             if (p + 1 < raw.size() && (raw[p + 1] == ' ' || raw[p + 1] == '\t')) {
                 list = true; p += 2;
@@ -277,8 +433,14 @@ bool Parser::ParseOne() {
             size_t q = p;
             while (q < raw.size() && std::isdigit(static_cast<unsigned char>(raw[q]))) ++q;
             if (q < raw.size() && (raw[q] == '.' || raw[q] == ')') &&
-                q + 1 < raw.size() && raw[q + 1] == ' ') {
+                q + 1 < raw.size() && (raw[q + 1] == ' ' || raw[q + 1] == '\t')) {
+                unsigned long ordinal = 0;
+                for (size_t d = p; d < q; ++d) {
+                    ordinal = std::min<unsigned long>(
+                        100000, ordinal * 10 + static_cast<unsigned long>(raw[d] - '0'));
+                }
                 ordered = true; list = true; p = q + 2;
+                bOrdinal = static_cast<int>(ordinal);
             }
         }
         if (list) {
@@ -287,7 +449,7 @@ bool Parser::ParseOne() {
                 task = true;
                 Block b;
                 b.kind = BlockKind::Task;
-                b.level = static_cast<int>(indent / 2);
+                b.level = static_cast<int>(indent.columns / 2);
                 b.taskDone = raw[p + 1] != ' ';
                 b.lineBegin = line; b.lineEnd = line + 1;
                 b.start = lineStart; b.end = after;
@@ -298,13 +460,43 @@ bool Parser::ParseOne() {
             }
             Block b;
             b.kind = ordered ? BlockKind::Ordered : BlockKind::Bullet;
-            b.level = static_cast<int>(indent / 2);
+            b.ordinal = bOrdinal;
+            b.level = static_cast<int>(indent.columns / 2);
             b.lineBegin = line; b.lineEnd = line + 1;
             b.start = lineStart; b.end = after;
             b.contentStart = lineStart + p;
             Mark(b);
             ++doc_.scanLine;
             return true;
+        }
+    }
+
+    // --- link reference definition ------------------------------------------
+    // "[label]: destination \"title\"" is invisible in the preview but makes
+    // [text][label] and [text] resolve. The definition may span a few lines;
+    // all of them become one invisible block so the line map follows edits.
+    {
+        std::string def = raw;
+        for (size_t extra = 0; extra < 3 && line + extra < buffer_.LineCount(); ++extra) {
+            if (extra > 0) {
+                if (Trim(buffer_.Line(line + extra)).empty()) break;
+                def.push_back('\n');
+                def += buffer_.Line(line + extra);
+            }
+            std::string label, dest;
+            if (ParseLinkDefinition(def, label, dest)) {
+                const size_t used = extra + 1;
+                const size_t blockEnd = buffer_.LineStart(line + used);
+                if (!doc_.linkDefs.count(label)) doc_.linkDefs[label] = dest;
+                Block b;
+                b.kind = BlockKind::LinkDef;
+                b.lineBegin = line; b.lineEnd = line + used;
+                b.start = lineStart; b.end = blockEnd;
+                b.contentStart = blockEnd;
+                Mark(b);
+                doc_.scanLine += used;
+                return true;
+            }
         }
     }
 

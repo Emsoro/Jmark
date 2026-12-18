@@ -18,6 +18,7 @@
 
 #include "Core.h"
 #include "Highlight.h"
+#include "Inline.h"
 #include "Image.h"
 #include "MathRender.h"
 #include "Mermaid.h"
@@ -359,11 +360,12 @@ size_t SkipIndent(const std::string& line) {
 
 bool IsAtxHeadingText(const std::string& line) {
     const size_t start = SkipIndent(line);
+    if (start > 3) return false; // CommonMark: at most three leading spaces
     size_t i = start;
     while (i < line.size() && line[i] == '#') ++i;
     const size_t hashes = i - start;
     if (hashes < 1 || hashes > 6) return false;
-    return i < line.size() && (line[i] == ' ' || line[i] == '\t');
+    return i == line.size() || line[i] == ' ' || line[i] == '\t';
 }
 
 bool IsSetextText(const std::string& line) {
@@ -388,6 +390,40 @@ bool HeadingStyleValid(const AppState& state, const Block& block) {
            IsSetextText(state.buffer.Line(underline));
 }
 
+// Heading typography mirrors VSCode's built-in Markdown preview (its
+// markdown.css, body 14px / line-height 22px): h1 2em, h2 1.5em, h3 1.25em,
+// h4 1em, h5 0.875em, h6 0.85em, all at weight 600. h1 and h2 also carry a
+// hairline rule under a 0.3em pad. Keeping one table here means the painter
+// and the caret/hit-test rows can never disagree about a heading's size.
+constexpr float kHeadingSizes[7] = {14.0f, 28.0f, 21.0f, 17.5f, 14.0f, 12.25f, 11.9f};
+
+float HeadingFontSize(int level) {
+    if (level < 1) level = 1;
+    if (level > 6) level = 6;
+    return kHeadingSizes[level];
+}
+
+// "## Title ##" renders as "Title": CommonMark lets an ATX heading close with
+// an optional run of '#' that is preceded by a space (or is the whole line).
+std::wstring StripClosingHashes(std::wstring text) {
+    const auto rtrim = [](std::wstring& s) {
+        while (!s.empty() && (s.back() == L' ' || s.back() == L'\t' || s.back() == L'\r')) {
+            s.pop_back();
+        }
+    };
+    rtrim(text);
+    size_t hashes = 0;
+    while (hashes < text.size() && text[text.size() - 1 - hashes] == L'#') ++hashes;
+    if (hashes == 0) return text;
+    const bool wholeLine = hashes == text.size();
+    const bool spaced = !wholeLine && (text[text.size() - 1 - hashes] == L' ' ||
+                                       text[text.size() - 1 - hashes] == L'\t');
+    if (!wholeLine && !spaced) return text;
+    text.erase(text.size() - hashes);
+    rtrim(text);
+    return text;
+}
+
 // Headings may be longer than the preview column; wrap by CJK character or
 // ASCII word so the full title is visible instead of being clipped horizontally.
 std::vector<std::wstring> WrapHeading(const std::wstring& text, float size, float maxW) {
@@ -408,7 +444,7 @@ std::vector<std::wstring> WrapHeading(const std::wstring& text, float size, floa
         i = j;
         if (current.empty() && chunk == L" ") continue;
         if (!current.empty() &&
-            MeasureText(current + chunk, size, wui::WeightBold, kUi) > maxW) {
+            MeasureText(current + chunk, size, wui::WeightSemiBold, kUi) > maxW) {
             lines.push_back(current);
             current.clear();
         }
@@ -714,7 +750,9 @@ void BuildFootnotes(const TextBuffer& buffer, const Doc& doc, FootnoteMap& numbe
         } else if (block.kind != BlockKind::Code && block.kind != BlockKind::Math) {
             const size_t start = std::min(block.contentStart, buffer.Size());
             const size_t end = std::min(block.end, buffer.Size());
-            if (end > start) CollectFootnoteRefs(buffer.Slice(start, end - start), labels);
+            if (end > start && block.kind != BlockKind::LinkDef) {
+                CollectFootnoteRefs(buffer.Slice(start, end - start), labels);
+            }
         }
     }
     std::unordered_set<size_t> used;
@@ -743,159 +781,7 @@ void BuildFootnotes(const TextBuffer& buffer, const Doc& doc, FootnoteMap& numbe
                      });
 }
 
-struct Segment {
-    std::wstring text;
-    // 1 bold, 2 italic, 4 strike, 8 code, 16 link, 32 highlight, 64 footnote ref
-    unsigned flags = 0;
-    // Per rendered character: the source byte range it came from. The paint path
-    // ignores these; they exist so hit-testing can map a painted word back to the
-    // buffer after ParseInline has consumed the markup.
-    std::vector<size_t> src;
-    std::vector<size_t> srcEnd;
-};
-
-bool MatchAhead(const std::string& s, size_t i, const char* token) {
-    const size_t n = std::char_traits<char>::length(token);
-    return i + n <= s.size() && s.compare(i, n, token) == 0;
-}
-
-// Small inline parser: delimiters are consumed, only the rendered text is kept.
-std::vector<Segment> ParseInline(const std::string& s,
-                                 const FootnoteMap* footnotes = nullptr) {
-    std::vector<Segment> out;
-    auto append = [&](Segment seg) {
-        if (seg.text.empty()) return;
-        if (!out.empty() && out.back().flags == seg.flags) {
-            Segment& back = out.back();
-            back.text += seg.text;
-            back.src.insert(back.src.end(), seg.src.begin(), seg.src.end());
-            back.srcEnd.insert(back.srcEnd.end(), seg.srcEnd.begin(), seg.srcEnd.end());
-            return;
-        }
-        out.push_back(std::move(seg));
-    };
-    // Visible text of a marked-up span, one source range per character.
-    auto marked = [&](size_t begin, size_t end, unsigned flags) {
-        Segment seg;
-        seg.flags = flags;
-        size_t i = begin;
-        while (i < end) {
-            size_t next = i;
-            wchar_t ch = 0;
-            if (!NextUtf8(s, next, ch) || next > end) { i = i + 1; continue; }
-            seg.text.push_back(ch);
-            seg.src.push_back(i);
-            seg.srcEnd.push_back(next);
-            i = next;
-        }
-        return seg;
-    };
-    // Rewritten text (math, image badge) has no per-character source: point every
-    // glyph at the construct it replaced.
-    auto synth = [&](std::wstring text, unsigned flags, size_t at, size_t until) {
-        Segment seg;
-        seg.text = std::move(text);
-        seg.flags = flags;
-        seg.src.assign(seg.text.size(), at);
-        // Keep the whole source range the construct replaced, so a click past its
-        // painted text lands after the construct instead of at its first byte
-        // (which, for a line that is just an image or a formula, is the line start).
-        seg.srcEnd.assign(seg.text.size(), until);
-        return seg;
-    };
-    size_t i = 0;
-    Segment plain;
-    auto flush = [&]() { append(std::move(plain)); plain = Segment{}; };
-    while (i < s.size()) {
-        if (MatchAhead(s, i, "**")) {
-            const size_t end = s.find("**", i + 2);
-            if (end != std::string::npos) {
-                flush(); append(marked(i + 2, end, 1));
-                i = end + 2; continue;
-            }
-        }
-        if (MatchAhead(s, i, "~~")) {
-            const size_t end = s.find("~~", i + 2);
-            if (end != std::string::npos) {
-                flush(); append(marked(i + 2, end, 4));
-                i = end + 2; continue;
-            }
-        }
-        if (MatchAhead(s, i, "==")) {
-            const size_t end = s.find("==", i + 2);
-            if (end != std::string::npos) {
-                flush(); append(marked(i + 2, end, 32));
-                i = end + 2; continue;
-            }
-        }
-        if (s[i] == '`') {
-            const size_t end = s.find('`', i + 1);
-            if (end != std::string::npos) {
-                flush(); append(marked(i + 1, end, 8));
-                i = end + 1; continue;
-            }
-        }
-        if (s[i] == '$') {
-            const size_t end = s.find('$', i + 1);
-            if (end != std::string::npos && end > i + 1) {
-                flush();
-                append(synth(MathToDisplay(Widen(s.substr(i + 1, end - i - 1))), 0, i, end + 1));
-                i = end + 1; continue;
-            }
-        }
-        if (MatchAhead(s, i, "![")) {
-            const size_t close = s.find(']', i + 2);
-            const size_t paren = close == std::string::npos ? std::string::npos : s.find('(', close);
-            const size_t end = paren == std::string::npos ? std::string::npos : s.find(')', paren);
-            if (end != std::string::npos) {
-                flush();
-                append(synth(L"[图] " + Widen(s.substr(i + 2, close - i - 2)), 16, i, end + 1));
-                i = end + 1; continue;
-            }
-        }
-        if (MatchAhead(s, i, "[^") && footnotes) {
-            const size_t close = s.find(']', i + 2);
-            if (close != std::string::npos && close > i + 2) {
-                const auto found = footnotes->find(s.substr(i + 2, close - i - 2));
-                if (found != footnotes->end()) {
-                    flush();
-                    append(synth(L"[" + std::to_wstring(found->second) + L"]", 64, i, close + 1));
-                    i = close + 1;
-                    continue;
-                }
-            }
-        }
-        if (s[i] == '[') {
-            const size_t close = s.find(']', i + 1);
-            const size_t paren = close == std::string::npos ? std::string::npos : s.find('(', close);
-            const size_t end = paren == std::string::npos ? std::string::npos : s.find(')', paren);
-            if (end != std::string::npos) {
-                flush(); append(marked(i + 1, close, 16));
-                i = end + 1; continue;
-            }
-        }
-        if (s[i] == '*' || s[i] == '_') {
-            const char c = s[i];
-            const size_t end = s.find(c, i + 1);
-            if (end != std::string::npos && end > i + 1) {
-                flush(); append(marked(i + 1, end, 2));
-                i = end + 1; continue;
-            }
-        }
-        wchar_t w = 0;
-        size_t next = i;
-        if (NextUtf8(s, next, w)) {
-            plain.text.push_back(w);
-            plain.src.push_back(i);
-            plain.srcEnd.push_back(next);
-            i = next;
-        } else {
-            break;
-        }
-    }
-    flush();
-    return out;
-}
+using Segment = InlineSpan;
 
 struct RunLine {
     std::vector<std::pair<wui::Rect, std::wstring>> links;
@@ -969,7 +855,7 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
 float LayoutSegments(wui::PaintCtx& ctx, const std::string& text, const wui::Rect& area,
                      float& y, float lineH, float fontSize, Theme theme,
                      std::vector<std::pair<wui::Rect, std::wstring>>* links = nullptr,
-                     const FootnoteMap* footnotes = nullptr) {
+                     const InlineRefs* refs = nullptr) {
     // A block span ends with the line break that terminates it. The renderer
     // centres each run vertically inside its rect, so a trailing newline turns
     // the last word into a two-line layout and lifts it half a line above the
@@ -979,7 +865,7 @@ float LayoutSegments(wui::PaintCtx& ctx, const std::string& text, const wui::Rec
     const std::string body = end == text.size() ? text : text.substr(0, end);
     float x = area.x;
     const float startY = y;
-    for (const auto& seg : ParseInline(body, footnotes)) {
+    for (const auto& seg : ParseInline(body, refs)) {
         DrawSegments(ctx, seg.text, seg.flags, area, x, y, lineH, fontSize, theme, links);
     }
     if (x > area.x) y += lineH;
@@ -1716,6 +1602,8 @@ bool SourceEditorWidget::OnKeyDown(int vk, int modifiers) {
                 const size_t cbEnd = state_->buffer.AlignDown(b);
                 const std::wstring text = Widen(state_->buffer.Slice(ca, cbEnd - ca));
                 if (auto* cb = wui::ClipboardSystem::Get()) cb->SetText(text);
+                state_->clipboardFromCells = false;
+                state_->clipboardText = text;
                 if (vk == 'X') {
                     state_->EditAt(a, b - a, "");
                     state_->caretColumn = -1;
@@ -1945,7 +1833,7 @@ float PreviewWidget::TextWidth() const {
 // the visual row it landed on, so hit-testing never has to guess the wrap again.
 std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
     const std::string& source, size_t base, float width, float fontSize, int weight,
-    const FootnoteMap* footnotes) {
+    const InlineRefs* refs) {
     std::vector<EditRow::Word> words;
     if (source.empty() || width <= 0.0f) return words;
     // LayoutSegments drops the line break that terminates a block before parsing.
@@ -1960,7 +1848,7 @@ std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
     const std::string body = source.substr(0, bodyEnd);
     int visual = 0;
     float x = 0.0f;
-    for (const Segment& seg : ParseInline(body, footnotes)) {
+    for (const Segment& seg : ParseInline(body, refs)) {
         const int runWeight = (seg.flags & 1) ? wui::WeightSemiBold : weight;
         const std::wstring& family = (seg.flags & 8) ? kMono : kUi;
         size_t i = 0;
@@ -2138,6 +2026,16 @@ size_t PreviewWidget::TableSourceLine(const Hot& cell) const {
     const size_t line = cell.row == 0 ? block.lineBegin : block.lineBegin + 1 + cell.row;
     if (line >= block.lineEnd || line >= state_->buffer.LineCount()) return block.lineBegin;
     return line;
+}
+
+std::pair<size_t, size_t> PreviewWidget::TableCellContentRange(const Hot& cell) const {
+    const size_t line = TableSourceLine(cell);
+    if (line == static_cast<size_t>(-1)) return {0, 0};
+    const size_t lineStart = state_->buffer.LineStart(line);
+    const auto spans = TableCellSpans(state_->buffer.Line(line));
+    if (spans.empty()) return {lineStart, lineStart};
+    const size_t col = std::min(cell.col, spans.size() - 1);
+    return {lineStart + spans[col].contentBegin, lineStart + spans[col].contentEnd};
 }
 
 size_t PreviewWidget::TableCellCaret(const Hot& cell, const wui::Point& p) const {
@@ -2409,7 +2307,7 @@ void PreviewWidget::SyncCaretView() {
     const float textLeft = row ? row->textLeft : TextLeft();
     caretX_ = textLeft + MeasureText(prefix, fontSize, weight,
                                      row && row->mono ? kMono : kUi);
-    if (row && row->fontSize > kBodySize + 0.5f) {
+    if (row && row->kind == BlockKind::Heading) {
         // Heading rows paint their glyphs centred inside a text box that is
         // shorter than the row (the row also carries 12 px of bottom padding),
         // so centre the caret on the text box, not on the whole row.
@@ -2596,6 +2494,7 @@ void PreviewWidget::OnContextMenu(const wui::Point& p) {
             cell.row < r0 || cell.row > r1 || cell.col < c0 || cell.col > c1) {
             state_->tableSelActive = true;
             state_->tableTextSel = false;
+            crossedTableBorder_ = false;
             state_->tableSelBlock = cell.block;
             state_->tableSelRow0 = state_->tableSelRow1 = cell.row;
             state_->tableSelCol0 = state_->tableSelCol1 = cell.col;
@@ -2655,6 +2554,7 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
         state_->tableCol = cell.col;
         state_->tableSelActive = true;
         state_->tableTextSel = false;
+        crossedTableBorder_ = false;
         state_->tableSelBlock = cell.block;
         state_->tableSelRow0 = state_->tableSelRow1 = cell.row;
         state_->tableSelCol0 = state_->tableSelCol1 = cell.col;
@@ -2670,6 +2570,7 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
     }
     state_->tableSelActive = false;
     state_->tableTextSel = false;
+    crossedTableBorder_ = false;
     if ((state_->mode == Mode::Preview || state_->mode == Mode::Split) &&
         p.x >= TextLeft() && p.x <= TextLeft() + TextWidth()) {
         state_->caret = CaretFromPoint(p);
@@ -2716,22 +2617,31 @@ void PreviewWidget::OnPointerMove(const wui::Point& p) {
             if (cell.block != static_cast<size_t>(-1)) {
                 const bool atStart = cell.row == state_->tableSelRow0 &&
                                      cell.col == state_->tableSelCol0;
-                if (atStart) {
-                    // A drag inside the cell the press started in selects that
-                    // cell's characters (selAnchor .. caret) instead of growing
-                    // a rectangular cell range.
+                if (atStart && !crossedTableBorder_) {
+                    // No cell border was crossed: select characters inside the
+                    // cell the press started in, clamped to that cell's text so
+                    // the range can never include a '|' or a neighbour's words.
+                    const Hot start{state_->tableSelBlock, state_->tableSelRow0,
+                                    state_->tableSelCol0};
+                    const auto [lo, hi] = TableCellContentRange(start);
                     if (!state_->tableTextSel) {
                         state_->tableTextSel = true;
-                        state_->selAnchor = state_->caret;
+                        state_->selAnchor = std::clamp(state_->caret, lo, hi);
+                    } else {
+                        state_->selAnchor = std::clamp(state_->selAnchor, lo, hi);
                     }
                     const size_t before = state_->caret;
-                    state_->caret = TableCellCaret(cell, wui::Point{cx, cy});
+                    state_->caret = std::clamp(
+                        TableCellCaret(cell, wui::Point{cx, cy}), lo, hi);
                     if (state_->caret != before) {
                         SyncCaretView();
                         Invalidate(wui::AffectsRender);
                     }
                 } else {
-                    if (state_->tableTextSel) {
+                    // A border was crossed: from here on this is a cell-range
+                    // drag, even if the pointer returns to the starting cell.
+                    if (!crossedTableBorder_) {
+                        crossedTableBorder_ = true;
                         state_->tableTextSel = false;
                         state_->selAnchor = static_cast<size_t>(-1);
                     }
@@ -2907,7 +2817,7 @@ void PreviewWidget::CancelComposition() {
 
 float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
                                 const Block& block, float y, float width,
-                                const FootnoteMap* footnotes) {
+                                const InlineRefs* refs) {
     const Theme theme = state_->theme;
     const float left = TextLeft();
     const float avail = std::max(120.0f, width - (left - Bounds().x) * 2.0f);
@@ -2927,11 +2837,22 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
         }
         case BlockKind::Heading: {
             // Setext headings keep the underline line in their byte span; it is a
-            // marker, not part of the visible title.
-            std::wstring heading = Widen(source);
-            const size_t newline = heading.find_first_of(L"\r\n");
-            if (newline != std::wstring::npos) heading.erase(newline);
-            const float size = std::max<float>(20.0f, 30.0f - 2.0f * block.level);
+            // marker, not part of the visible title. Their title can span several
+            // source lines, so drop only the trailing underline and fold the
+            // remaining soft breaks into spaces.
+            size_t visibleEnd = block.end;
+            if (block.lineEnd > block.lineBegin + 1 &&
+                block.lineEnd - 1 < state_->buffer.LineCount()) {
+                visibleEnd = std::min(visibleEnd, state_->buffer.LineStart(block.lineEnd - 1));
+            }
+            visibleEnd = std::max(visibleEnd, block.contentStart);
+            std::wstring heading = Widen(state_->buffer.Slice(
+                block.contentStart, visibleEnd - block.contentStart));
+            for (wchar_t& ch : heading) {
+                if (ch == L'\r' || ch == L'\n') ch = L' ';
+            }
+            heading = StripClosingHashes(std::move(heading));
+            const float size = HeadingFontSize(block.level);
             const float lineH = UiLineHeight(size) + 4.0f;
             const auto lines = WrapHeading(heading, size, avail);
             // Obsidian warms its headings with a pale gold, between the ivory
@@ -2942,8 +2863,16 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             for (const auto& line : lines) {
                 ctx.DrawText(line, wui::Rect{left, ly, avail, lineH + 2.0f},
                              ink, size,
-                             wui::WeightBold, wui::TextAlign::Left, kUi);
+                             wui::WeightSemiBold, wui::TextAlign::Left, kUi);
                 ly += lineH;
+            }
+            // VSCode / GitHub give h1 and h2 a hairline rule under a 0.3em pad.
+            if (block.level <= 2) {
+                const float rulePad = std::max(4.0f, size * 0.3f);
+                const float ruleY = ly + rulePad * 0.5f;
+                ctx.DrawLine(wui::Point{left, ruleY}, wui::Point{left + avail, ruleY},
+                             Token(wui::Token::CardBorder), 1.0f);
+                return ruleY - y + 12.0f;
             }
             return ly - y + 12.0f;
         }
@@ -3292,7 +3221,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             float yy = y;
             const float used = LayoutSegments(ctx, source,
                 wui::Rect{q.x + 12, y, q.w - 12, 4000}, yy, AppState::kPreviewLinePitch,
-                kBodySize, theme, nullptr, footnotes);
+                kBodySize, theme, nullptr, refs);
             return std::max<float>(used, 26.0f) + 8.0f;
         }
         case BlockKind::Bullet:
@@ -3340,7 +3269,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             }
             float yy = y;
             LayoutSegments(ctx, source, wui::Rect{xx, y, left + avail - xx, 4000}, yy,
-                           AppState::kPreviewLinePitch, kBodySize, theme, nullptr, footnotes);
+                           AppState::kPreviewLinePitch, kBodySize, theme, nullptr, refs);
             return std::max<float>(yy - y, AppState::kPreviewLinePitch) +
                    AppState::kPreviewRowGap;
         }
@@ -3359,6 +3288,9 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     FootnoteMap footnotes;
     std::vector<FootnoteEntry> footnoteEntries;
     BuildFootnotes(state_->buffer, state_->doc, footnotes, footnoteEntries);
+    InlineRefs refs;
+    refs.footnotes = footnotes;
+    refs.links = state_->doc.linkDefs;
 
     auto editRowFor = [&](size_t row, const Block* block, float y, float height) {
         EditRow e;
@@ -3376,8 +3308,8 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             e.contentEnd = block->end;
             e.kind = block->kind;
             if (block->kind == BlockKind::Heading && HeadingStyleValid(*state_, *block)) {
-                e.fontSize = std::max<float>(20.0f, 30.0f - 2.0f * block->level);
-                e.weight = wui::WeightBold;
+                e.fontSize = HeadingFontSize(block->level);
+                e.weight = wui::WeightSemiBold;
             } else if (block->kind == BlockKind::Bullet ||
                        block->kind == BlockKind::Ordered ||
                        block->kind == BlockKind::Task) {
@@ -3413,9 +3345,9 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             continue;
         }
         paintedThrough = std::max(paintedThrough, block->lineEnd);
-        if (block->kind == BlockKind::Footnote) {
-            // Definitions live in the collected list at the end of the document,
-            // not at their source line.
+        if (block->kind == BlockKind::Footnote || block->kind == BlockKind::LinkDef) {
+            // Footnote definitions live in the collected list at the end of the
+            // document; link reference definitions are entirely invisible.
             continue;
         }
         // Leave a few pixels above the row so large glyph ascenders are not
@@ -3424,7 +3356,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         ctx.PushClip(wui::Rect{b.x, clipY, b.w - kScrollbarW,
                                std::max(0.0f, b.Bottom() - clipY)});
         const float measured = PaintBlock(ctx, palette, *block, y, b.w - kScrollbarW,
-                                          &footnotes);
+                                          &refs);
         ctx.PopClip();
         const float rowHeight = measured > 0.0f ? measured : h;
         if (block->kind == BlockKind::Table) {
@@ -3452,7 +3384,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                     std::max(120.0f, (b.w - kScrollbarW) - pad * 2.0f);
                 const std::string line = state_->buffer.Slice(start, end - start);
                 e.words = LayoutWords(line, start, TextLeft() + avail - e.textLeft,
-                                      e.fontSize, e.weight, &footnotes);
+                                      e.fontSize, e.weight, &refs);
                 e.pitch = AppState::kPreviewLinePitch; // the text layout's fixed row pitch
             }
             editRows_.push_back(std::move(e));
@@ -3495,7 +3427,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                 float yy = rowTop;
                 LayoutSegments(ctx, src,
                     wui::Rect{TextLeft() + markW, rowTop, TextWidth() - markW, 4000},
-                    yy, 22.0f, kBodySize - 1.0f, theme, nullptr, &footnotes);
+                    yy, 22.0f, kBodySize - 1.0f, theme, nullptr, &refs);
                 EditRow e;
                 e.line = blk.lineBegin;
                 e.top = rowTop;
@@ -4170,7 +4102,7 @@ const HelpPageData& HelpPageFor(HelpLayer::Page page) {
         },
         {
             L"在正文上右键可插入标题 / 表格 / 代码段 / Mermaid / 链接 / 图片；在表格上右键插入/删除行列、清空选中区域；",
-            L"拖动选择单元格后 Ctrl+C / Ctrl+V 可整块复制粘贴。",
+            L"预览表格：单元格内拖动只选文字，复制到光标处；越过边框才选单元格，按格复制粘贴。",
             L"即时模式与分栏预览中，点击代码块（含 Mermaid）右上角的语言标签可切换编程语言。",
         },
     };
@@ -4183,8 +4115,8 @@ const HelpPageData& HelpPageFor(HelpLayer::Page page) {
             {L"编辑", {L"撤销 Ctrl+Z    重做 Ctrl+Y / Ctrl+Shift+Z    全选 Ctrl+A",
                        L"复制 Ctrl+C    剪切 Ctrl+X    粘贴 Ctrl+V",
                        L"查找 / 替换 Ctrl+F    下一个 F3    上一个 Shift+F3"}, {}},
-            {L"视图", {L"切换模式：标题栏分屏图标（源码 / 即时 / 分栏）",
-                       L"主题循环：视图菜单 → 主题（宣纸 / 薄荷 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 曜石）"}, {}},
+            {L"视图", {L"预览 / 源码 Ctrl+Shift+V    左右分栏 Ctrl+K 然后 V（Esc 取消）",
+                       L"标题栏分屏图标循环切换；主题循环：视图菜单 → 主题"}, {}},
             {L"其他", {L"正文右键：插入标题 / 表格 / 代码段 / Mermaid / 链接 / 图片",
                        L"表格右键：插入 / 删除行列、清空选中区域",
                        L"拖拽 .md 文件到窗口打开"}, {}},

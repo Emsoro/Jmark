@@ -29,7 +29,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.3.5.0";
+constexpr wchar_t kAppVersion[] = L"2.3.6.0";
 
 std::wstring StartupPath() {
     int argc = 0;
@@ -773,6 +773,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (!state->tableTextSel && currentTableSelection(table, range)) {
                 const std::wstring tsv = jrim::TableRangeToTsv(table, range);
                 if (auto* cb = wui::ClipboardSystem::Get()) cb->SetText(tsv);
+                state->clipboardFromCells = true;
+                state->clipboardText = tsv;
                 if (cut) {
                     jrim::ClearTableRange(table, range);
                     commitTable(state->tableSelBlock, table, range);
@@ -790,7 +792,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             // would otherwise put a truncated UTF-8 tail on the clipboard.
             const size_t ca = state->buffer.AlignDown(a);
             const size_t cbEnd = state->buffer.AlignDown(b);
-            cb->SetText(wui::Utf8ToWide(state->buffer.Slice(ca, cbEnd - ca)));
+            const std::wstring text = wui::Utf8ToWide(state->buffer.Slice(ca, cbEnd - ca));
+            cb->SetText(text);
+            state->clipboardFromCells = false;
+            state->clipboardText = text;
         }
         if (cut) state->EditAt(a, b - a, "");
     };
@@ -884,20 +889,36 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         return files;
     };
     auto pasteText = [&]() {
-        {
+        std::wstring text;
+        if (auto* cb = wui::ClipboardSystem::Get()) text = cb->GetText();
+        if (!text.empty()) {
             jrim::TableData table;
             jrim::TableCellRange range;
-            if (!state->tableTextSel && currentTableSelection(table, range)) {
-                if (auto* cb = wui::ClipboardSystem::Get()) {
-                    const std::wstring text = cb->GetText();
-                    if (!text.empty()) {
-                        const jrim::TableCellRange pasted =
-                            jrim::PasteTableTsv(table, range.row0, range.col0, text);
-                        commitTable(state->tableSelBlock, table, pasted);
-                        return;
-                    }
-                }
+            const bool cellTarget =
+                !state->tableTextSel && currentTableSelection(table, range);
+            const bool fromCells =
+                jrim::ClipboardKindOf(text, state->clipboardFromCells,
+                                      state->clipboardText) == jrim::ClipboardKind::Cells;
+            if (cellTarget && fromCells) {
+                // Cell selection + cell copy: write a grid into the selected cells.
+                const jrim::TableCellRange pasted =
+                    jrim::PasteTableTsv(table, range.row0, range.col0, text);
+                commitTable(state->tableSelBlock, table, pasted);
+                state->clipboardText = text;
+                return;
             }
+            // Character selection (or plain-text clipboard): replace the selected
+            // characters and leave the caret after the inserted text, even when
+            // the caret happens to sit inside a table cell.
+            const std::string utf8 = wui::WideToUtf8(text);
+            size_t at = state->caret;
+            size_t remove = 0;
+            if (state->selAnchor != static_cast<size_t>(-1)) {
+                at = std::min(state->selAnchor, state->caret);
+                remove = std::max(state->selAnchor, state->caret) - at;
+            }
+            state->EditAt(at, remove, utf8);
+            return;
         }
         // A screenshot on the clipboard becomes an attachment rather than text.
         if (ClipboardHasImage() && requireSavedDoc()) {
@@ -911,10 +932,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         // An image file copied from Explorer is attached from source.
         for (const auto& file : clipboardImageFiles()) {
             if (attachImageFile(file)) return;
-        }
-        if (auto* cb = wui::ClipboardSystem::Get()) {
-            const std::wstring text = cb->GetText();
-            if (!text.empty()) state->EditAt(state->caret, 0, wui::WideToUtf8(text));
         }
     };
     auto insertHeading = [&](int level) {
@@ -1200,7 +1217,23 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         {L"Ctrl+F", command([openFind]() { openFind(); })},
         {L"F3", command([state]() { state->FindNext(true); })},
         {L"Shift+F3", command([state]() { state->FindNext(false); })},
+        // VSCode parity: Ctrl+Shift+V toggles the preview; Ctrl+K then V
+        // toggles the side-by-side split. Back in source, both keys return
+        // to the view they came from.
+        {L"Ctrl+Shift+V", command([run, state, host = host.get(),
+                                   src = source.get(), prev = preview.get()]() {
+            const bool toPreview = state->mode == Mode::Source;
+            run(toPreview ? Command::ModePreview : Command::ModeSource);
+            host->FocusWidget(toPreview ? static_cast<wui::Widget*>(prev)
+                                        : static_cast<wui::Widget*>(src));
+        })},
+        {L"Ctrl+K V", command([run, state, host = host.get(), src = source.get()]() {
+            const bool toSource = state->mode == Mode::Split;
+            run(toSource ? Command::ModeSource : Command::ModeSplit);
+            host->FocusWidget(src);
+        })},
     };
+    options.priorityAccelerators = {L"Ctrl+Shift+V", L"Ctrl+K V"};
     bool firstFrame = true;
     options.onFrame = [&](float dt) -> bool {
         state->frameMs = static_cast<double>(dt) * 1000.0;

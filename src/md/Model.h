@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace jrim {
@@ -20,6 +21,7 @@ enum class BlockKind : uint8_t {
     Math,
     HorizontalRule,
     Footnote,
+    LinkDef,   // [label]: destination -- invisible, collected into Doc::linkDefs
 };
 
 struct Block {
@@ -30,6 +32,7 @@ struct Block {
     size_t end = 0;
     size_t contentStart = 0;// byte offset after the marker
     int level = 0;          // heading level, list depth or quote depth
+    int ordinal = 0;        // literal start number of an ordered list item
     bool taskDone = false;
     std::string language;   // code fence info string
     std::string label;      // footnote label, without the [^ ] wrapper
@@ -39,10 +42,13 @@ struct Doc {
     std::vector<Block> blocks;
     std::vector<int> lineToBlock;   // line -> block index, -1 when not parsed
     size_t scanLine = 0;            // next line to parse
+    // Reference link definitions, keyed by the normalised label.
+    std::unordered_map<std::string, std::string> linkDefs;
     uint64_t revision = 0;          // incremented on every buffer edit
 
     void Reset(size_t lineCount) {
         blocks.clear();
+        linkDefs.clear();
         lineToBlock.assign(lineCount, -1);
         scanLine = 0;
         ++revision;

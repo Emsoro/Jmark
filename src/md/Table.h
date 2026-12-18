@@ -45,4 +45,12 @@ TableCellRange PasteTableTsv(TableData& t, size_t row, size_t col,
 // Empties every cell inside `range`.
 void ClearTableRange(TableData& t, TableCellRange range);
 
+// Which kind of paste a clipboard value represents. Copying characters inside
+// one cell stores plain text; copying a cell range stores TSV. Comparing `text`
+// with the snapshot from our own copy keeps a later external copy from being
+// mistaken for a grid just because it happens to contain a tab or newline.
+enum class ClipboardKind : unsigned char { Text, Cells };
+ClipboardKind ClipboardKindOf(const std::wstring& text, bool copiedCells,
+                              const std::wstring& copiedText);
+
 } // namespace jrim
