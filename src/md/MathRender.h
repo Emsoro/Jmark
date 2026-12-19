@@ -10,7 +10,7 @@
 
 namespace jrim {
 
-std::wstring MathToDisplay(const std::wstring& latex);
+std::wstring MathToDisplay(const std::wstring& latex, bool multiline = true);
 
 // Draws a math expression. `block` centres and enlarges it.
 void PaintMath(wui::PaintCtx& ctx, const std::wstring& latex, const wui::Rect& rect,

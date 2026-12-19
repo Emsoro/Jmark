@@ -627,6 +627,95 @@ TEST("math: latex subset becomes unicode text") {
     CHECK(fraction.find(L'2') != std::wstring::npos);
 }
 
+TEST("math: fractions, roots and scripts render common syntax readably") {
+    CHECK_EQ(MathToDisplay(L"\\frac{1}{2}"), std::wstring(L"1/2"));
+    CHECK_EQ(MathToDisplay(L"\\frac{a+b}{c}"), std::wstring(L"(a+b)/c"));
+    CHECK_EQ(MathToDisplay(L"\\dfrac{x}{y}"), std::wstring(L"x/y"));
+
+    CHECK_EQ(MathToDisplay(L"\\sqrt{x}"), std::wstring(L"√x"));
+    CHECK_EQ(MathToDisplay(L"\\sqrt{x+1}"), std::wstring(L"√(x+1)"));
+    CHECK_EQ(MathToDisplay(L"\\sqrt[3]{x}"), std::wstring(L"³√x"));
+    CHECK_EQ(MathToDisplay(L"\\sqrt[n]{a+b}"), std::wstring(L"ⁿ√(a+b)"));
+
+    CHECK_EQ(MathToDisplay(L"x^2 + y^{n+1}"), std::wstring(L"x² + yⁿ⁺¹"));
+    CHECK_EQ(MathToDisplay(L"x_1 + a_{ij}"), std::wstring(L"x₁ + aᵢⱼ"));
+    CHECK_EQ(MathToDisplay(L"\\sum_{i=1}^{n} a_i"),
+             std::wstring(L"∑ᵢ₌₁ⁿ aᵢ"));
+    CHECK_EQ(MathToDisplay(L"\\int_0^1 x^2 dx"), std::wstring(L"∫₀¹ x² dx"));
+    CHECK_EQ(MathToDisplay(L"30^\\circ"), std::wstring(L"30°"));
+    // Unmappable script content must stay unambiguous instead of merging into
+    // the base text.
+    CHECK_EQ(MathToDisplay(L"x^{q}"), std::wstring(L"x^q"));
+    CHECK_EQ(MathToDisplay(L"x^{qw}"), std::wstring(L"x^(qw)"));
+}
+
+TEST("math: delimiters, accents, spacing and text commands") {
+    CHECK_EQ(MathToDisplay(L"\\left( \\frac{a}{b} \\right)"), std::wstring(L"( a/b )"));
+    CHECK_EQ(MathToDisplay(L"\\left. x \\right|"), std::wstring(L"x |"));
+    CHECK_EQ(MathToDisplay(L"\\{x\\}"), std::wstring(L"{x}"));
+    CHECK_EQ(MathToDisplay(L"100\\%"), std::wstring(L"100%"));
+
+    CHECK_EQ(MathToDisplay(L"a\\,b"), std::wstring(L"a\u2009b"));
+    CHECK_EQ(MathToDisplay(L"a \\quad b"), std::wstring(L"a \u2003 b"));
+
+    CHECK_EQ(MathToDisplay(L"\\hat{x}"), std::wstring(L"x\u0302"));
+    CHECK_EQ(MathToDisplay(L"\\bar{x}"), std::wstring(L"x\u0304"));
+    CHECK_EQ(MathToDisplay(L"\\vec{v}"), std::wstring(L"v\u20D7"));
+    CHECK_EQ(MathToDisplay(L"\\overline{AB}"), std::wstring(L"A\u0305B\u0305"));
+
+    CHECK_EQ(MathToDisplay(L"\\text{if}"), std::wstring(L"if"));
+    CHECK_EQ(MathToDisplay(L"\\operatorname{argmax}"), std::wstring(L"argmax"));
+    CHECK_EQ(MathToDisplay(L"\\binom{n}{k}"), std::wstring(L"C(n,k)"));
+    CHECK_EQ(MathToDisplay(L"\\mathbb{R}^n"), std::wstring(L"ℝⁿ"));
+    CHECK_EQ(MathToDisplay(L"\\not="), std::wstring(L"≠"));
+    CHECK_EQ(MathToDisplay(L"\\not\\in"), std::wstring(L"∉"));
+    CHECK_EQ(MathToDisplay(L"\\boxed{x+1}"), std::wstring(L"[x+1]"));
+    CHECK_EQ(MathToDisplay(L"\\tag{1}"), std::wstring(L"(1)"));
+    // Unknown macros still degrade to their bare name (never a backslash).
+    CHECK_EQ(MathToDisplay(L"\\foo"), std::wstring(L"foo"));
+
+    const std::wstring limit = MathToDisplay(L"\\lim_{x \\to 0} \\frac{\\sin x}{x}");
+    CHECK(limit.find(L"lim") == 0);
+    CHECK(Contains(wui::WideToUtf8(limit), "sin x"));
+    CHECK(limit.find(L'\\') == std::wstring::npos);
+}
+
+TEST("math: environments stack rows and strip alignment markers") {
+    CHECK_EQ(MathToDisplay(L"\\begin{aligned} a &= b + c \\\\ d &= e - f \\end{aligned}"),
+             std::wstring(L"a = b + c\nd = e - f"));
+    CHECK_EQ(MathToDisplay(L"\\begin{aligned} a &= b + c \\\\ d &= e - f \\end{aligned}", false),
+             std::wstring(L"a = b + c ; d = e - f"));
+    CHECK_EQ(MathToDisplay(L"\\begin{cases} x & x > 0 \\\\ -x & x \\le 0 \\end{cases}"),
+             std::wstring(L"⎧ x  x > 0\n⎩ -x  x ≤ 0"));
+    CHECK_EQ(MathToDisplay(L"\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}"),
+             std::wstring(L"( a  b )\n( c  d )"));
+    CHECK_EQ(MathToDisplay(L"\\begin{bmatrix} 1 & 0 \\\\ 0 & 1 \\end{bmatrix}"),
+             std::wstring(L"[ 1  0 ]\n[ 0  1 ]"));
+}
+
+TEST("preview render: aligned math block paints each row separately") {
+    InstallServices();
+    auto state = MakeState(
+        "$$\n"
+        "\\begin{aligned}\n"
+        "a &= b + c \\\\\n"
+        "d &= e - f\n"
+        "\\end{aligned}\n"
+        "$$\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    wui::RecordingPaintContext recorder;
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = recorder.Text();
+    CHECK(Contains(ops, "a = b + c"));
+    CHECK(Contains(ops, "d = e - f"));
+    CHECK(!Contains(ops, "aligned"));
+    CHECK(!Contains(ops, "begin"));
+}
+
 // ===========================================================================
 // 3. UI interactions — layout, tabs, sidebar, editor, find, title bar
 // ===========================================================================
@@ -2013,6 +2102,79 @@ TEST("sidebar: header pills, collapse and opening a file") {
 
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+TEST("sidebar: outline and footnotes stay in sync while the parser streams") {
+    InstallServices();
+    auto state = std::make_shared<AppState>();
+    state->showWelcome = false;
+    state->mode = Mode::Preview;
+    state->sidebarPage = 1;
+    state->SetText(
+        "# 一级\n"
+        "\n"
+        "段落\n"
+        "=====\n"
+        "\n"
+        "## 二级\n"
+        "\n"
+        "正文引用[^b]与[^a]。\n"
+        "\n"
+        "[^a]: 脚注甲\n"
+        "[^b]: 脚注乙\n");
+
+    auto sidebar = std::make_shared<SidebarWidget>(state);
+    sidebar->Arrange(wui::Rect{0.0f, 0.0f, 260.0f, 500.0f});
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    // Feed the parser one line per frame and paint between frames, like the
+    // streaming open of a large file: the incremental outline and footnote
+    // caches must not lose a heading or a definition that arrives mid-stream,
+    // including the setext underline that turns the previous paragraph into a
+    // heading without changing the block count.
+    for (int i = 0; i < 40; ++i) {
+        state->ParseBudget(1, 0.0);
+        wui::RecordingPaintContext paint;
+        preview.ForceLayout(wui::Size{640.0f, 700.0f});
+        preview.PaintTree(paint, palette);
+        wui::RecordingPaintContext side;
+        sidebar->ForceLayout(wui::Size{260.0f, 500.0f});
+        sidebar->PaintTree(side, palette);
+    }
+
+    wui::RecordingPaintContext outline;
+    sidebar->ForceLayout(wui::Size{260.0f, 500.0f});
+    sidebar->PaintTree(outline, palette);
+    const std::string& sideOps = outline.Text();
+    CHECK(Contains(sideOps, "一级"));
+    CHECK(Contains(sideOps, "段落"));
+    CHECK(Contains(sideOps, "二级"));
+
+    std::vector<size_t> jumps;
+    sidebar->OnOutlineJump = [&](size_t line) { jumps.push_back(line); };
+    for (int row = 0; row < 3; ++row) {
+        const float y = 36.0f + 26.0f * static_cast<float>(row) + 13.0f;
+        sidebar->OnPointerDown(wui::Point{120.0f, y});
+        sidebar->OnPointerUp(wui::Point{120.0f, y});
+    }
+    CHECK_EQ(jumps.size(), 3u);
+    if (jumps.size() == 3) {
+        CHECK_EQ(jumps[0], 0u);
+        CHECK_EQ(jumps[1], 2u); // setext heading begins at its paragraph
+        CHECK_EQ(jumps[2], 5u);
+    }
+
+    wui::RecordingPaintContext rendered;
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.PaintTree(rendered, palette);
+    const std::string& ops = rendered.Text();
+    CHECK(Contains(ops, "text \"[1]\""));
+    CHECK(Contains(ops, "text \"[2]\""));
+    CHECK(Contains(ops, "脚注甲"));
+    CHECK(Contains(ops, "脚注乙"));
+    CHECK(ops.find("脚注乙") < ops.find("脚注甲"));
 }
 
 TEST("editor: typing, newline, backspace and undo") {

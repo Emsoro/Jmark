@@ -7,6 +7,7 @@
 #undef DrawText
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cctype>
 #include <cstring>
@@ -723,13 +724,6 @@ float CellAlignOffset(int align, float cellW, float lineW) {
     return 0.0f;
 }
 
-// Footnote label -> 1-based ordinal shown in the document.
-using FootnoteMap = std::unordered_map<std::string, size_t>;
-struct FootnoteEntry {
-    const Block* block = nullptr;
-    size_t number = 0;
-};
-
 void CollectFootnoteRefs(const std::string& text, std::vector<std::string>& labels) {
     size_t i = 0;
     while (i + 2 < text.size()) {
@@ -754,51 +748,6 @@ bool PositiveNumber(const std::string& text, size_t& value) {
         if (value > 100000) return false;
     }
     return value > 0;
-}
-
-// Numeric labels keep their own number (so [^2] prints as 2 even when its
-// definition sits above [^1]); other labels take the next free slot. The
-// definitions are then sorted by number for the end-of-document list.
-void BuildFootnotes(const TextBuffer& buffer, const Doc& doc, FootnoteMap& numbers,
-                    std::vector<FootnoteEntry>& entries) {
-    std::vector<std::string> labels;
-    std::vector<const Block*> defs;
-    for (const Block& block : doc.blocks) {
-        if (block.kind == BlockKind::Footnote) {
-            defs.push_back(&block);
-            labels.push_back(block.label);
-        } else if (block.kind != BlockKind::Code && block.kind != BlockKind::Math) {
-            const size_t start = std::min(block.contentStart, buffer.Size());
-            const size_t end = std::min(block.end, buffer.Size());
-            if (end > start && block.kind != BlockKind::LinkDef) {
-                CollectFootnoteRefs(buffer.Slice(start, end - start), labels);
-            }
-        }
-    }
-    std::unordered_set<size_t> used;
-    for (const std::string& label : labels) {
-        if (label.empty() || numbers.count(label)) continue;
-        size_t value = 0;
-        if (PositiveNumber(label, value) && !used.count(value)) {
-            numbers[label] = value;
-            used.insert(value);
-        }
-    }
-    size_t next = 1;
-    for (const std::string& label : labels) {
-        if (label.empty() || numbers.count(label)) continue;
-        while (used.count(next)) ++next;
-        numbers[label] = next;
-        used.insert(next);
-    }
-    for (const Block* block : defs) {
-        const auto found = numbers.find(block->label);
-        entries.push_back({block, found == numbers.end() ? 0 : found->second});
-    }
-    std::stable_sort(entries.begin(), entries.end(),
-                     [](const FootnoteEntry& a, const FootnoteEntry& b) {
-                         return a.number < b.number;
-                     });
 }
 
 using Segment = InlineSpan;
@@ -893,6 +842,82 @@ float LayoutSegments(wui::PaintCtx& ctx, const std::string& text, const wui::Rec
 }
 
 } // namespace
+
+// Numeric labels keep their own number (so [^2] prints as 2 even when its
+// definition sits above [^1]); other labels take the next free slot. The
+// definitions are then sorted by number for the end-of-document list.
+// Scanning is incremental: the parser appends blocks over many frames, and a
+// 100 MB document ends with ~700k of them, so a full rescan per paint made
+// every scroll frame take ~100 ms. New blocks are folded in as they arrive;
+// an edit (which bumps doc.revision) drops the cache and rescans once.
+void PreviewWidget::EnsureFootnoteCache() const {
+    const Doc& doc = state_->doc;
+    if (footnoteRevision_ != doc.revision || footnoteScanned_ > doc.blocks.size()) {
+        footnoteRevision_ = doc.revision;
+        footnoteScanned_ = 0;
+        footnoteDirty_ = false;
+        footnoteDefs_.clear();
+        footnoteLabels_.clear();
+        footnoteNumbers_.clear();
+        footnoteEntries_.clear();
+    }
+    if (footnoteScanned_ == doc.blocks.size() && !footnoteDirty_) return;
+
+    const TextBuffer& buffer = state_->buffer;
+    const size_t bufferSize = buffer.Size();
+    std::vector<std::string> found;
+    for (size_t i = footnoteScanned_; i < doc.blocks.size(); ++i) {
+        const Block& block = doc.blocks[i];
+        if (block.kind == BlockKind::Footnote) {
+            footnoteDefs_.push_back({i, block.label});
+            footnoteLabels_.push_back(block.label);
+            footnoteDirty_ = true;
+        } else if (block.kind != BlockKind::Code && block.kind != BlockKind::Math &&
+                   block.kind != BlockKind::LinkDef) {
+            const size_t start = std::min(block.contentStart, bufferSize);
+            const size_t end = std::min(block.end, bufferSize);
+            if (end > start) {
+                found.clear();
+                CollectFootnoteRefs(buffer.Slice(start, end - start), found);
+                if (!found.empty()) {
+                    for (std::string& label : found) footnoteLabels_.push_back(std::move(label));
+                    footnoteDirty_ = true;
+                }
+            }
+        }
+    }
+    footnoteScanned_ = doc.blocks.size();
+    if (!footnoteDirty_) return;
+
+    footnoteNumbers_.clear();
+    std::unordered_set<size_t> used;
+    for (const std::string& label : footnoteLabels_) {
+        if (label.empty() || footnoteNumbers_.count(label)) continue;
+        size_t value = 0;
+        if (PositiveNumber(label, value) && !used.count(value)) {
+            footnoteNumbers_[label] = value;
+            used.insert(value);
+        }
+    }
+    size_t next = 1;
+    for (const std::string& label : footnoteLabels_) {
+        if (label.empty() || footnoteNumbers_.count(label)) continue;
+        while (used.count(next)) ++next;
+        footnoteNumbers_[label] = next;
+        used.insert(next);
+    }
+    footnoteEntries_.clear();
+    footnoteEntries_.reserve(footnoteDefs_.size());
+    for (const FootnoteDef& def : footnoteDefs_) {
+        const auto it = footnoteNumbers_.find(def.label);
+        footnoteEntries_.push_back({def.block, it == footnoteNumbers_.end() ? 0 : it->second});
+    }
+    std::stable_sort(footnoteEntries_.begin(), footnoteEntries_.end(),
+                     [](const FootnoteEntry& a, const FootnoteEntry& b) {
+                         return a.number < b.number;
+                     });
+    footnoteDirty_ = false;
+}
 
 // ===========================================================================
 // TitleBarWidget
@@ -2425,11 +2450,11 @@ void PreviewWidget::DrawSelectionRows(wui::PaintCtx& ctx,
 }
 
 float PreviewWidget::ContentHeight() const {
+    EnsureFootnoteCache();
     float footnotes = 0.0f;
-    for (const Block& blk : state_->doc.blocks) {
-        if (blk.kind == BlockKind::Footnote) footnotes += 30.0f;
+    if (!footnoteEntries_.empty()) {
+        footnotes = 40.0f + 30.0f * static_cast<float>(footnoteEntries_.size());
     }
-    if (footnotes > 0.0f) footnotes += 40.0f; // heading + rule
     return state_->rows.Total() + kPreviewTopPad + footnotes;
 }
 
@@ -3329,11 +3354,9 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
 
     // Numeric labels keep their number; the definitions are collected below the
     // document, sorted by that number, so [^2] always follows [^1].
-    FootnoteMap footnotes;
-    std::vector<FootnoteEntry> footnoteEntries;
-    BuildFootnotes(state_->buffer, state_->doc, footnotes, footnoteEntries);
+    EnsureFootnoteCache();
     InlineRefs refs;
-    refs.footnotes = footnotes;
+    refs.footnotes = footnoteNumbers_;
     refs.links = state_->doc.linkDefs;
 
     auto editRowFor = [&](size_t row, const Block* block, float y, float height) {
@@ -3440,10 +3463,10 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
 
     // Collected footnote list: below the last document row, ordered by the
     // number each reference prints. Definitions are not drawn at their source.
-    if (!footnoteEntries.empty()) {
+    if (!footnoteEntries_.empty()) {
         const float listTop = b.y + kPreviewTopPad + state_->rows.Total()
                               - state_->previewScroll;
-        const float listH = 40.0f + 30.0f * static_cast<float>(footnoteEntries.size());
+        const float listH = 40.0f + 30.0f * static_cast<float>(footnoteEntries_.size());
         if (listTop < b.Bottom() && listTop + listH > b.y) {
             const float clipY = std::max(listTop - 8.0f, b.y);
             ctx.PushClip(wui::Rect{b.x, clipY, b.w - kScrollbarW,
@@ -3455,9 +3478,10 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                          Token(wui::Token::TextSecondary), 11.0f, wui::WeightSemiBold,
                          wui::TextAlign::Left, kUi);
             const Theme theme = state_->theme;
-            for (size_t i = 0; i < footnoteEntries.size(); ++i) {
-                const FootnoteEntry& entry = footnoteEntries[i];
-                const Block& blk = *entry.block;
+            for (size_t i = 0; i < footnoteEntries_.size(); ++i) {
+                const FootnoteEntry& entry = footnoteEntries_[i];
+                if (entry.block >= state_->doc.blocks.size()) continue;
+                const Block& blk = state_->doc.blocks[entry.block];
                 const size_t from = std::min(blk.contentStart, state_->buffer.Size());
                 const size_t to = std::min(blk.end, state_->buffer.Size());
                 const std::string src = to > from ? state_->buffer.Slice(from, to - from)
@@ -5010,6 +5034,32 @@ void SidebarWidget::Rebuild() {
     walk(root, 0);
 }
 
+void SidebarWidget::EnsureOutline() const {
+    const Doc& doc = state_->doc;
+    if (outlineRevision_ != doc.revision || outlineBlocks_ > doc.blocks.size()) {
+        outlineRevision_ = doc.revision;
+        outlineBlocks_ = 0;
+        outline_.clear();
+    }
+    for (size_t i = outlineBlocks_; i < doc.blocks.size(); ++i) {
+        const Block& block = doc.blocks[i];
+        if (block.kind == BlockKind::Heading) {
+            outline_.push_back({i, std::min(block.level, 5)});
+        }
+    }
+    // The parser can still turn the last block it appended from a paragraph
+    // into a setext heading on the next frame without changing the block count.
+    if (outlineBlocks_ > 0 && outlineBlocks_ <= doc.blocks.size()) {
+        const size_t last = outlineBlocks_ - 1;
+        const Block& block = doc.blocks[last];
+        if (block.kind == BlockKind::Heading &&
+            (outline_.empty() || outline_.back().block != last)) {
+            outline_.push_back({last, std::min(block.level, 5)});
+        }
+    }
+    outlineBlocks_ = doc.blocks.size();
+}
+
 int SidebarWidget::Hit(float x, float y) const {
     const wui::Rect b = Bounds();
     x -= b.x;
@@ -5022,10 +5072,11 @@ int SidebarWidget::Hit(float x, float y) const {
         if (x >= 80.0f && x < 136.0f) return 1;
     }
     if (y < 36.0f) return -1;
-    const size_t count = state_->sidebarPage == 0
-        ? items_.size()
-        : std::count_if(state_->doc.blocks.begin(), state_->doc.blocks.end(),
-                        [](const Block& b2) { return b2.kind == BlockKind::Heading; });
+    size_t count = items_.size();
+    if (state_->sidebarPage != 0) {
+        EnsureOutline();
+        count = outline_.size();
+    }
     const float maxScroll = std::max(0.0f, static_cast<float>(count) * 26.0f - (b.h - 36.0f));
     const float localY = y - 36.0f + std::min(scroll_, maxScroll);
     if (localY < 0.0f) return -1;
@@ -5065,12 +5116,11 @@ void SidebarWidget::OnPointerUp(const wui::Point& p) {
                 }
             }
         } else {
-            size_t seen = 0;
-            for (const Block& block : state_->doc.blocks) {
-                if (block.kind != BlockKind::Heading) continue;
-                if (seen++ == index) {
-                    if (OnOutlineJump) OnOutlineJump(block.lineBegin);
-                    break;
+            EnsureOutline();
+            if (index < outline_.size()) {
+                const size_t blockIndex = outline_[index].block;
+                if (blockIndex < state_->doc.blocks.size() && OnOutlineJump) {
+                    OnOutlineJump(state_->doc.blocks[blockIndex].lineBegin);
                 }
             }
         }
@@ -5172,16 +5222,22 @@ void SidebarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                     items_[i].dir, items_[i].expanded);
         }
     } else {
-        size_t row = 0;
-        const size_t count = std::count_if(state_->doc.blocks.begin(), state_->doc.blocks.end(),
-                                           [](const Block& b2) {
-                                               return b2.kind == BlockKind::Heading;
-                                           });
+        EnsureOutline();
+        const size_t count = outline_.size();
         const float maxScroll = std::max(0.0f, static_cast<float>(count) * 26.0f -
                                                (b.h - 36.0f));
         scroll_ = std::clamp(scroll_, 0.0f, maxScroll);
-        for (const Block& block : state_->doc.blocks) {
-            if (block.kind != BlockKind::Heading) continue;
+        // Only materialise labels for rows that intersect the panel. Slicing
+        // and widening every heading in a 100 MB outline cost ~50 ms per paint
+        // even though a 26 px row pitch shows a few dozen of them.
+        const size_t firstRow = scroll_ > 0.0f
+            ? static_cast<size_t>(scroll_ / 26.0f) : 0;
+        const size_t span = static_cast<size_t>(std::max(0.0f, b.h - 36.0f) / 26.0f) + 2;
+        const size_t endRow = std::min(count, firstRow + span);
+        for (size_t row = firstRow; row < endRow; ++row) {
+            const size_t blockIndex = outline_[row].block;
+            if (blockIndex >= state_->doc.blocks.size()) continue;
+            const Block& block = state_->doc.blocks[blockIndex];
             const float y = b.y + 36.0f + static_cast<float>(row) * 26.0f - scroll_;
             // A block's range ends at the START of the next line, so this slice
             // carries the trailing newline. Drawn into a one-line row that is a
@@ -5195,9 +5251,8 @@ void SidebarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                     label.back() == L' ' || label.back() == L'\t')) {
                 label.pop_back();
             }
-            drawRow(label, std::min(block.level, 5), y,
+            drawRow(label, outline_[row].level, y,
                     hover_ == static_cast<int>(100 + row), false, false, false);
-            ++row;
         }
     }
     ctx.PopClip();

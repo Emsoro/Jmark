@@ -265,6 +265,25 @@ private:
     size_t LangTagAt(float x, float y) const;
     float ContentHeight() const;
     void ApplyScroll(float value);
+    // Footnotes are scanned incrementally as the parser appends blocks. A
+    // 100 MB document has ~700k blocks; rescanning them on every scroll frame
+    // cost ~100 ms per paint and made the scrollbar crawl.
+    struct FootnoteDef {
+        size_t block = 0;
+        std::string label;
+    };
+    struct FootnoteEntry {
+        size_t block = 0;
+        size_t number = 0;
+    };
+    void EnsureFootnoteCache() const;
+    mutable uint64_t footnoteRevision_ = ~0ull;
+    mutable size_t footnoteScanned_ = 0;
+    mutable bool footnoteDirty_ = false;
+    mutable std::vector<FootnoteDef> footnoteDefs_;
+    mutable std::vector<std::string> footnoteLabels_;
+    mutable std::unordered_map<std::string, size_t> footnoteNumbers_;
+    mutable std::vector<FootnoteEntry> footnoteEntries_;
     std::shared_ptr<const wui::Bitmap> LoadPreviewImage(const std::string& src);
     float PaintImage(wui::PaintCtx& ctx, const std::string& markup,
                      float y, float width);
@@ -645,6 +664,16 @@ private:
         bool expanded = false;
     };
     void Rebuild();
+    // Outline rows are collected incrementally with the parser so painting and
+    // hit-testing an outline over a 100 MB file do not walk every block.
+    struct OutlineEntry {
+        size_t block = 0;
+        int level = 0;
+    };
+    void EnsureOutline() const;
+    mutable std::vector<OutlineEntry> outline_;
+    mutable uint64_t outlineRevision_ = ~0ull;
+    mutable size_t outlineBlocks_ = 0;
     int Hit(float x, float y) const; // 0 files, 1 outline, 2 new, 3 toggle, 100+i item
     std::shared_ptr<AppState> state_;
     std::wstring root_;

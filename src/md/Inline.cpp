@@ -748,7 +748,7 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
             if (end < s.size() && end > i + 1) {
                 flush();
                 pieces.push_back(Synthesised(
-                    MathToDisplay(wui::Utf8ToWide(s.substr(i + 1, end - i - 1))),
+                    MathToDisplay(wui::Utf8ToWide(s.substr(i + 1, end - i - 1)), false),
                     0, i, end + 1));
                 i = end + 1;
                 continue;
