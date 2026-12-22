@@ -214,6 +214,11 @@ private:
         size_t block = static_cast<size_t>(-1);
         wui::Rect rect{};
     };
+    // Painted clickable "复制" button next to the language pill.
+    struct CopyButton {
+        size_t block = static_cast<size_t>(-1);
+        wui::Rect rect{};
+    };
     // Painted clickable task checkbox; stores the block index and its box.
     struct TaskBox {
         size_t block = static_cast<size_t>(-1);
@@ -251,7 +256,7 @@ private:
     // the source slice starts at, so every Word carries an absolute buffer range.
     static std::vector<EditRow::Word> LayoutWords(
         const std::string& source, size_t base, float width, float fontSize, int weight,
-        const InlineRefs* refs = nullptr);
+        const InlineRefs* refs = nullptr, Theme theme = kDefaultTheme);
 
     // Glyph boundaries of a painted word, as (byte offset relative to the word,
     // absolute column). Both hit-testing and the selection bands read this, so the
@@ -270,9 +275,11 @@ private:
     // hit tests and carets work for all of them, not only the last one painted.
     const TableGeom* TableAt(float x, float y) const;
     const TableGeom* TableForBlock(size_t block) const;
-    // Language pill: painted per code block, hit-tested for click / right-click.
+    // Language pill and "复制" button: painted per code block, hit-tested for
+    // click / right-click. `rightX` is the code box's right edge.
     void DrawLanguageTag(wui::PaintCtx& ctx, const Block& block, float rightX, float topY);
     size_t LangTagAt(float x, float y) const;
+    size_t CopyButtonAt(float x, float y) const;
     size_t TaskBoxAt(float x, float y) const;
     float ContentHeight() const;
     void ApplyScroll(float value);
@@ -310,6 +317,15 @@ private:
     // Fenced code (including Mermaid) and math blocks paint several source lines as
     // one visual block. Give each source line its own EditRow so clicking, arrow keys
     // and typing land on the line the user aimed at instead of the fence marker.
+    // One visual line of an expanded verbatim source (formula / Mermaid) after
+    // soft-wrapping, with its absolute byte range in the buffer.
+    struct VerbatimVisualLine {
+        size_t line = 0;
+        size_t begin = 0;
+        size_t end = 0;
+        std::wstring text;
+    };
+    std::vector<VerbatimVisualLine> WrapVerbatimSource(const Block& block, float maxW) const;
     void AddVerbatimEditRows(const Block& block, float y, float height);
     // Editable byte ranges (one per source line, markers excluded) for fenced
     // code and math blocks.
@@ -339,6 +355,9 @@ private:
     std::vector<TableGeom> tables_;
     std::vector<LangTag> langTags_;
     size_t hoverLang_ = static_cast<size_t>(-1);
+    std::vector<CopyButton> copyButtons_;
+    size_t hoverCopy_ = static_cast<size_t>(-1);
+    size_t copiedBlock_ = static_cast<size_t>(-1); // "已复制" feedback, cleared on next pointer down
     std::vector<TaskBox> taskBoxes_;
     size_t hoverTask_ = static_cast<size_t>(-1);
     bool scrolling_ = false;
@@ -438,6 +457,7 @@ private:
     void SearchNext(bool forward);
     void CommitSearch();
     Button Hit(const wui::Point& p) const;
+    wui::Rect ButtonRect(Button button) const;
     wui::Rect FieldRect(Field field) const;
     std::wstring& ActiveText();
 

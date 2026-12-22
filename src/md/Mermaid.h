@@ -125,12 +125,24 @@ struct MermaidStyle {
     wui::Color accentTint;   // fill for the focal node
     wui::Color nodeFill;     // normal step node fill
     wui::Color terminalFill; // start / end oval fill
+    // Soft-elevated card surface: hairline edge, diffuse micro-shadow and a
+    // faint inner top highlight (same backend-safe layering as Border::OnPaint).
+    wui::Color cardBorder;   // subtle 1px edge around cards
+    wui::Color shadow;       // diffuse shadow colour, alpha drives strength
+    wui::Color highlight;    // faint inner top-edge highlight
+    float shadowSpread = 5.0f;
+    float shadowOffsetY = 2.0f;
 };
 
 using MermaidMeasure = std::function<float(const std::wstring&, float)>;
 
 // Diagram Design default light skin, independent of the editor theme.
 MermaidStyle DiagramDesignLightStyle();
+// Light skin derived from the active editor theme: `canvas` is the diagram's
+// surface (the theme's code-block tint) and the ink, border, accent and card
+// colours come from `palette`, so the diagram blends into the surrounding theme
+// while keeping the white-card-on-tinted-canvas elevation.
+MermaidStyle ThemeLightMermaidStyle(const wui::ThemePalette& palette, wui::Color canvas);
 // Dark skin used by dark editor themes (Dracula): deep blue-grey canvas with
 // warm off-white ink and a soft purple focal colour.
 MermaidStyle DiagramDesignDarkStyle();

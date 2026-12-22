@@ -63,7 +63,7 @@ Lang LangFromString(const std::string& info) {
     if (s == "rust" || s == "rs") return Lang::Rust;
     if (s == "python" || s == "py") return Lang::Python;
     if (s == "js" || s == "javascript" || s == "ts" || s == "typescript") return Lang::JavaScript;
-    if (s == "json") return Lang::Json;
+    if (s == "json" || s == "echarts") return Lang::Json;
     if (s == "sql") return Lang::Sql;
     if (s == "go") return Lang::Go;
     if (s == "java") return Lang::Java;

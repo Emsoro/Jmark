@@ -23,14 +23,17 @@
 #include <fstream>
 #include <memory>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "AppState.h"
 #include "Buffer.h"
+#include "Demo.h"
 #include "Highlight.h"
 #include "Layout.h"
 #include "MathRender.h"
+#include "MicroTexWin32.h"
 #include "Mermaid.h"
 #include "Model.h"
 #include "Parser.h"
@@ -96,7 +99,7 @@ private:
 class NonAdditiveTextService final : public wui::ITextService {
 public:
     wui::Size Measure(const std::wstring& text, float fontSize, int weight,
-                      const std::wstring&) override {
+                      const std::wstring&, bool italic = false) override {
         float units = 0;
         for (wchar_t c : text) units += (c >= 0x2E80) ? 2.0f : 1.0f;
         float w = units * fontSize * 0.55f;
@@ -614,7 +617,18 @@ TEST("highlight: keywords, numbers and multi-line block comments") {
     }
     CHECK(sawKeywordAfter);
     CHECK(LangFromString("cpp") == Lang::Cpp);
+    CHECK(LangFromString("json") == Lang::Json);
+    CHECK(LangFromString("echarts") == Lang::Json);
     CHECK(LangFromString("unknown-lang") == Lang::None);
+    bool jsonInBlock = false;
+    bool sawString = false;
+    bool sawJsonNumber = false;
+    for (const auto& t : HighlightLine(L"{\"data\":[820,true,null]}", Lang::Json, jsonInBlock)) {
+        if (t.kind == TokKind::String) sawString = true;
+        if (t.kind == TokKind::Number) sawJsonNumber = true;
+    }
+    CHECK(sawString);
+    CHECK(sawJsonNumber);
 }
 
 TEST("math: latex subset becomes unicode text") {
@@ -693,7 +707,40 @@ TEST("math: environments stack rows and strip alignment markers") {
              std::wstring(L"[ 1  0 ]\n[ 0  1 ]"));
 }
 
-TEST("preview render: aligned math block paints each row separately") {
+TEST("math: microtex typesets a formula into an antialiased bitmap") {
+    CHECK(jrim::MathEngineReady());
+    jrim::MathBitmap image;
+    CHECK(jrim::RenderMathBitmap(L"\\frac{a}{b} + \\sqrt{x^2 + y^2}", 40.0f, 0xFF202020u, image));
+    CHECK(image.bitmap.Valid());
+    CHECK(image.width > 20.0f);
+    CHECK(image.height > 15.0f);
+    CHECK(image.baseline > 0.0f && image.baseline < image.height);
+    // The formula has ink, and the corners stay transparent: the raster is a
+    // glyph mask, not a filled rectangle.
+    size_t inked = 0;
+    for (uint32_t p : image.bitmap.pixels) {
+        if ((p >> 24) != 0) ++inked;
+    }
+    CHECK(inked > 50);
+    CHECK(((image.bitmap.pixels.front() >> 24) & 0xFF) == 0);
+    // A tall fraction must be taller than a plain letter at the same size.
+    jrim::MathBitmap flat;
+    CHECK(jrim::RenderMathBitmap(L"x", 40.0f, 0xFF202020u, flat));
+    CHECK(flat.bitmap.Valid());
+    CHECK(image.height > flat.height);
+    // Empty source is a no-op, not a crash.
+    jrim::MathBitmap empty;
+    CHECK(!jrim::RenderMathBitmap(L"", 40.0f, 0xFF202020u, empty));
+    // PaintMath keeps its text fallback for callers that hand it an unresolved
+    // theme token (the bitmap cache needs real pixels to rasterize with).
+    wui::RecordingPaintContext recorder;
+    jrim::PaintMath(recorder, L"x^2", wui::Rect{0.0f, 0.0f, 200.0f, 40.0f},
+                    wui::Color{0.0f, 0.0f, 0.0f, 1.0f, wui::Token::TextPrimary}, 16.0f, true);
+    CHECK(Contains(recorder.Text(), "x\u00b2"));
+    CHECK(!Contains(recorder.Text(), "bitmap "));
+}
+
+TEST("preview render: aligned math block paints one typeset bitmap") {
     InstallServices();
     auto state = MakeState(
         "$$\n"
@@ -710,8 +757,9 @@ TEST("preview render: aligned math block paints each row separately") {
     preview.ForceLayout(wui::Size{640.0f, 700.0f});
     preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
     const std::string& ops = recorder.Text();
-    CHECK(Contains(ops, "a = b + c"));
-    CHECK(Contains(ops, "d = e - f"));
+    // MicroTeX typesets the whole environment (both rows, the fraction-free
+    // alignment) into a single bitmap; the raw LaTeX never reaches the painter.
+    CHECK(Contains(ops, "bitmap "));
     CHECK(!Contains(ops, "aligned"));
     CHECK(!Contains(ops, "begin"));
 }
@@ -1567,6 +1615,29 @@ TEST("split preview: typing edits the document when the preview has focus") {
     CHECK(state->buffer.Line(1).find('x') != std::string::npos);
 }
 
+TEST("preview render: inline formulas are typeset as bitmaps") {
+    InstallServices();
+    auto state = MakeState("行内公式 $\\frac{a}{b}$ 与 $x^2$ 在同一行。\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 300.0f});
+    preview.ForceLayout(wui::Size{640.0f, 300.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = recorder.Text();
+    // Each $...$ is one bitmap blitted between the surrounding text runs, and
+    // the LaTeX source never shows up as literal text.
+    size_t bitmaps = 0;
+    for (size_t pos = 0; (pos = ops.find("bitmap ", pos)) != std::string::npos; pos += 7) {
+        ++bitmaps;
+    }
+    CHECK_EQ(bitmaps, (size_t)2);
+    CHECK(Contains(ops, "行内公式"));
+    CHECK(!Contains(ops, "\\frac"));
+    CHECK(!Contains(ops, "x^2"));
+}
+
 TEST("preview: clicking a formula shows source above, clicking away collapses it") {
     InstallServices();
     auto state = MakeState("$$\nALPHA + BETA\n$$\n\n普通段落\n");
@@ -1588,9 +1659,10 @@ TEST("preview: clicking a formula shows source above, clicking away collapses it
     };
     wui::RecordingPaintContext plain;
     preview.PaintTree(plain, palette);
-    // MathToDisplay leaves plain letters alone, so the formula itself also
-    // draws this string: one copy rendered, two once the source is shown.
-    CHECK_EQ(occurrences(plain.Text(), "ALPHA + BETA"), (size_t)1);
+    // Collapsed, the formula is a typeset bitmap: its source text is nowhere on
+    // screen, while the bitmap itself is.
+    CHECK(Contains(plain.Text(), "bitmap "));
+    CHECK_EQ(occurrences(plain.Text(), "ALPHA + BETA"), (size_t)0);
 
     // Open the source editor: the first click lands on a band of the formula.
     const float collapsedH = state->rows.Get(0);
@@ -1600,7 +1672,9 @@ TEST("preview: clicking a formula shows source above, clicking away collapses it
 
     wui::RecordingPaintContext editing;
     preview.PaintTree(editing, palette);
-    CHECK_EQ(occurrences(editing.Text(), "ALPHA + BETA"), (size_t)2); // source + render
+    // Editing shows the source line once above the still-typeset preview.
+    CHECK_EQ(occurrences(editing.Text(), "ALPHA + BETA"), (size_t)1);
+    CHECK(Contains(editing.Text(), "bitmap "));
     CHECK(preview.OnChar(L'x'));
     CHECK(state->buffer.Line(1).find('x') != std::string::npos);
     state->ParseBudget(10000, 500.0); // the host does this every frame
@@ -1613,7 +1687,168 @@ TEST("preview: clicking a formula shows source above, clicking away collapses it
     CHECK_EQ(state->activeVerbatim, static_cast<size_t>(-1));
     wui::RecordingPaintContext collapsed;
     preview.PaintTree(collapsed, palette);
-    CHECK_EQ(occurrences(collapsed.Text(), state->buffer.Line(1)), (size_t)1);
+    // Source editor gone: the line is no longer painted as text, only the
+    // paragraph remains, and the formula is back to its bitmap.
+    CHECK_EQ(occurrences(collapsed.Text(), state->buffer.Line(1)), (size_t)0);
+    CHECK(Contains(collapsed.Text(), "bitmap "));
+}
+
+TEST("preview: editing a long formula wraps its source into full visual lines") {
+    InstallServices();
+    const std::string formula =
+        "\\sum_{i=1}^{n} i^2 = \\frac{n(n+1)(2n+1)}{6}, \\qquad "
+        "\\int_{0}^{\\infty} e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}";
+    auto state = MakeState("$$\n" + formula + "\n$$\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    wui::RecordingPaintContext warm;
+    preview.PaintTree(warm, palette);
+    const float collapsedH = state->rows.Get(0);
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + collapsedH * 0.3f});
+    CHECK_EQ(state->activeVerbatim, static_cast<size_t>(0));
+
+    wui::RecordingPaintContext editing;
+    preview.PaintTree(editing, palette);
+
+    // The source is drawn as two soft-wrapped text ops (same glyphs, split at
+    // a wrap point) rather than one wide line that DWrite folds and clips.
+    const auto textOps = [](const std::string& text) {
+        std::vector<std::string> out;
+        std::istringstream iss(text);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.rfind("text ", 0) == 0) out.push_back(line);
+        }
+        return out;
+    };
+    const auto ops = textOps(editing.Text());
+    int sourceLines = 0;
+    for (const auto& op : ops) {
+        if (op.find("sum_{i=1}") != std::string::npos ||
+            op.find("sqrt{\\pi}") != std::string::npos ||
+            op.find("dx =") != std::string::npos ||
+            op.find("n(n+1)") != std::string::npos) {
+            ++sourceLines;
+        }
+    }
+    CHECK(sourceLines >= 2);
+    // The expanded block is taller than the collapsed one by at least two
+    // 18 DIP source lines plus padding, so the second line is not clipped.
+    CHECK(state->rows.Get(0) > collapsedH + 36.0f);
+}
+
+TEST("preview: a long code line wraps inside its box") {
+    InstallServices();
+    const std::string json =
+        "{\"title\":{\"text\":\"每月写作字数\"},\"tooltip\":{},\"xAxis\":{\"type\":\"category\","
+        "\"data\":[\"1月\",\"2月\",\"3月\",\"4月\",\"5月\",\"6月\"]},\"yAxis\":{\"type\":\"value\"},"
+        "\"series\":[{\"type\":\"bar\",\"data\":[820,932,1290,1330,1520,1780],"
+        "\"itemStyle\":{\"color\":\"#4f6ef7\"}}]}";
+    auto state = MakeState("```echarts\n" + json + "\n```\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 700.0f});
+    preview.ForceLayout(wui::Size{420.0f, 700.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext rec;
+    preview.PaintTree(rec, palette);
+
+    // The code box is the widest fillrr; its height must grow past a single
+    // 18 DIP line to hold the wrapped JSON.
+    float boxW = 0.0f, boxH = 0.0f;
+    std::vector<float> textYs;
+    std::istringstream lines(rec.Text());
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (line.rfind("fillrr ", 0) == 0) {
+            float x = 0, y = 0, w = 0, h = 0;
+            if (std::sscanf(line.c_str() + 7, "%f %f %f %f", &x, &y, &w, &h) == 4 && w > boxW) {
+                boxW = w;
+                boxH = h;
+            }
+        } else if (line.rfind("text ", 0) == 0) {
+            const size_t q = line.find('"', 5);
+            const size_t qe = line.rfind('"');
+            if (q != std::string::npos && qe != std::string::npos && qe > q) {
+                float x = 0, y = 0, w = 0, h = 0;
+                // After the closing quote come the rect coordinates.
+                if (std::sscanf(line.c_str() + qe + 1, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+                    y >= 10.0f && y < 10.0f + boxH + 20.0f) {
+                    if (std::find(textYs.begin(), textYs.end(), y) == textYs.end()) {
+                        textYs.push_back(y);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(boxW > 100.0f);
+    CHECK(boxH >= 70.0f); // several wrapped rows, not one 18 DIP line
+    CHECK(textYs.size() >= 4);
+
+    // Clicking on the second wrapped row lands later in the same source line.
+    const size_t line1 = 1;
+    const size_t startOfLine = state->buffer.LineStart(line1);
+    preview.OnPointerDown(wui::Point{70.0f, 10.0f + 16.0f + 9.0f});
+    const size_t first = state->caret;
+    preview.OnPointerDown(wui::Point{70.0f, 10.0f + 16.0f + 18.0f + 9.0f});
+    const size_t second = state->caret;
+    CHECK(first >= startOfLine && first < startOfLine + json.size());
+    CHECK(second > first);
+}
+
+TEST("preview: dragging across a formula's source paints a selection band") {
+    InstallServices();
+    auto state = MakeState("$$S = \\pi r^2$$\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, palette);
+    }
+    // Open the source editor with the first click.
+    preview.OnPointerDown(wui::Point{300.0f, 10.0f + 20.0f});
+    CHECK_EQ(state->activeVerbatim, (size_t)0);
+    wui::RecordingPaintContext editing;
+    preview.PaintTree(editing, palette);
+
+    // Drag across the expanded source line (top = 10 + 8, pitch = 18).
+    const float srcY = 10.0f + 8.0f + 9.0f;
+    preview.OnPointerDown(wui::Point{70.0f, srcY});
+    preview.OnPointerMove(wui::Point{150.0f, srcY});
+    CHECK(state->selAnchor != static_cast<size_t>(-1));
+    CHECK(state->caret > state->selAnchor);
+    // The selection stays inside the formula, never across the "$$" markers.
+    CHECK(state->selAnchor >= 2);
+    CHECK(state->caret <= 13);
+
+    wui::RecordingPaintContext plain;
+    wui::RecordingPaintContext selected;
+    const size_t anchor = state->selAnchor;
+    const size_t caret = state->caret;
+    state->selAnchor = static_cast<size_t>(-1);
+    preview.PaintTree(plain, palette);
+    state->selAnchor = anchor;
+    state->caret = caret;
+    preview.PaintTree(selected, palette);
+
+    int added = 0;
+    float tallest = 0.0f;
+    AddedFills(plain.Text(), selected.Text(), &added, &tallest);
+    CHECK(added >= 1);
+    CHECK(tallest >= 15.0f); // a text row tall, not a sliver
+    CHECK(tallest <= 23.0f); // and never taller than one row
 }
 
 TEST("preview: clicking a mermaid diagram shows its source above the chart") {
@@ -1850,6 +2085,56 @@ TEST("mermaid: gantt parses sections, dates and after dependencies") {
     CHECK(Contains(ops, "line ("));
 }
 
+TEST("mermaid: cards paint a hairline border and layered micro-shadow") {
+    const std::string src =
+        "flowchart LR\n"
+        "  A[开始] --> B{判断}\n"
+        "  B -->|是| C((完成))\n";
+    MermaidGraph graph = ParseMermaid(src);
+    CHECK(graph.valid);
+    LayoutMermaid(graph, 600.0f, nullptr);
+    wui::RecordingPaintContext recorder;
+    PaintMermaid(recorder, graph,
+                 wui::Rect{0.0f, 0.0f, 600.0f, graph.height + 20.0f},
+                 DiagramDesignLightStyle());
+    const std::string& ops = recorder.Text();
+    CHECK(Contains(ops, "stroke ")); // 1px hairline card border
+    CHECK(Contains(ops, "fill "));   // diamond decision node filled by scanlines
+    // Diffuse shadow is drawn as concentric translucent round rects.
+    int shadowLayers = 0;
+    size_t at = 0;
+    while ((at = ops.find("fillrr ", at)) != std::string::npos) {
+        const size_t eol = ops.find('\n', at);
+        const std::string line = ops.substr(at, eol == std::string::npos
+                                                   ? std::string::npos : eol - at);
+        const size_t comma = line.rfind(',');
+        if (comma != std::string::npos) {
+            const float alpha = std::stof(line.substr(comma + 1));
+            if (alpha > 0.0f && alpha < 0.5f) ++shadowLayers;
+        }
+        if (eol == std::string::npos) break;
+        at = eol + 1;
+    }
+    CHECK(shadowLayers >= 15); // 5 layers each for the canvas + 3 card nodes
+}
+
+TEST("mermaid: light theme skin follows the editor palette and canvas tint") {
+    const wui::ThemePalette palette = MakeThemePalette(Theme::Bloom);
+    const wui::Color canvas = Rgb(0xFFF0F5); // Bloom's code-block tint
+    const MermaidStyle style = ThemeLightMermaidStyle(palette, canvas);
+    CHECK(style.paper == canvas);
+    CHECK(style.ink == palette.colors[static_cast<int>(wui::Token::TextPrimary)]);
+    CHECK(style.muted == palette.colors[static_cast<int>(wui::Token::TextSecondary)]);
+    CHECK(style.accent == palette.colors[static_cast<int>(wui::Token::Accent)]);
+    CHECK(style.nodeFill == palette.colors[static_cast<int>(wui::Token::CardBackground)]);
+    CHECK(style.cardBorder == palette.colors[static_cast<int>(wui::Token::CardBorder)]);
+    // A different theme yields a different canvas ink/accent.
+    const wui::ThemePalette neon = MakeThemePalette(Theme::Neon);
+    const MermaidStyle other = ThemeLightMermaidStyle(neon, Rgb(0xF1F6FD));
+    CHECK(other.paper != style.paper);
+    CHECK(other.accent != style.accent);
+}
+
 TEST("preview render: sequence, mindmap and gantt mermaid blocks draw in preview") {
     InstallServices();
     auto state = MakeState(
@@ -1946,6 +2231,61 @@ TEST("state: SetCodeLanguage rewrites the opening fence and undoes cleanly") {
     // Non-code blocks are refused.
     auto plain = MakeState("普通段落\n");
     CHECK(!plain->SetCodeLanguage(0, "cpp"));
+}
+
+TEST("preview: the code block copy button copies the fenced source") {
+    InstallServices();
+    auto state = MakeState(
+        "```cpp\n"
+        "int x = 1;\n"
+        "int y = 2;\n"
+        "```\n"
+        "\n"
+        "普通段落\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext rec;
+    preview.PaintTree(rec, palette);
+    // The button is drawn as two overlapping 7x7 stroked squares.
+    int iconSquares = 0;
+    float cx = 0.0f, cy = 0.0f;
+    std::istringstream lines(rec.Text());
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (line.rfind("stroke ", 0) != 0) continue;
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(line.c_str() + 7, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+            std::abs(w - 7.0f) < 0.5f && std::abs(h - 7.0f) < 0.5f) {
+            if (iconSquares == 0) { cx = x + w * 0.5f; cy = y + h * 0.5f; }
+            ++iconSquares;
+        }
+    }
+    CHECK_EQ(iconSquares, 2);
+    g_fakeClipboard.Clear();
+    preview.OnPointerDown(wui::Point{cx, cy});
+    CHECK_EQ(g_fakeClipboard.GetText(), std::wstring(L"int x = 1;\nint y = 2;"));
+    // Clicking the copy button must not move the caret or open an editor.
+    CHECK_EQ(state->caret, (size_t)0);
+    CHECK_EQ(state->activeVerbatim, static_cast<size_t>(-1));
+    // The icon button stays painted on the next frame ("已复制" feedback).
+    wui::RecordingPaintContext feedback;
+    preview.PaintTree(feedback, palette);
+    int feedbackSquares = 0;
+    std::istringstream fb(feedback.Text());
+    while (std::getline(fb, line)) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (line.rfind("stroke ", 0) == 0 &&
+            std::sscanf(line.c_str() + 7, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+            std::abs(w - 7.0f) < 0.5f && std::abs(h - 7.0f) < 0.5f) {
+            ++feedbackSquares;
+        }
+    }
+    CHECK_EQ(feedbackSquares, 2);
 }
 
 TEST("preview: clicking a code block language tag asks for a new language") {
@@ -2246,6 +2586,57 @@ TEST("editor: pointer press places the caret and drag selects") {
     CHECK(state->buffer.LineOf(state->caret) == 1u);
 }
 
+TEST("find: replace bar keeps counter, fields and buttons on separate rects") {
+    InstallServices();
+    auto state = MakeState("alpha beta alpha gamma alpha");
+    state->findOpen = true;
+    state->findTab = 1;
+    state->findText = L"alpha";
+    state->replaceText = L"omega";
+    state->RefreshFindMatches();
+    state->FindNext(true);
+
+    FindBarWidget find(state);
+    find.Arrange(wui::Rect{0.0f, 500.0f, 1000.0f, 148.0f});
+    wui::RecordingPaintContext rec;
+    find.OnPaint(rec, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = rec.Text();
+
+    // Locate the exact draw rect of a recorded text op by its label. `from`
+    // lets us skip the identically labelled 替换 tab to reach the 替换 button.
+    const auto rectOf = [&](const std::string& needle, size_t from = 0) -> wui::Rect {
+        const size_t at = ops.find("text \"" + needle + "\" ", from);
+        CHECK(at != std::string::npos);
+        if (at == std::string::npos) return {};
+        const size_t p = at + needle.size() + 8;
+        float x, y, w, h;
+        CHECK(sscanf(ops.c_str() + p, "%f %f %f %f", &x, &y, &w, &h) == 4);
+        return {x, y, w, h};
+    };
+
+    // The match counter "1 / 3" lives on the tab row, well above the replace
+    // input and its buttons; it must not be drawn over "替换为： omega".
+    const wui::Rect counter = rectOf("1 / 3");
+    const wui::Rect replaceLabel = rectOf("替换为： omega");
+    const size_t afterLabel = ops.find("text \"替换为： omega\" ") + 1;
+    const wui::Rect replaceBtn = rectOf("替换", afterLabel);
+    const wui::Rect replaceAllBtn = rectOf("全部替换");
+    CHECK(counter.y + counter.h <= replaceLabel.y);
+    CHECK(replaceLabel.y == replaceBtn.y);
+    CHECK(replaceLabel.y == replaceAllBtn.y);
+    // The replace input's text box ends before the first button begins.
+    CHECK(replaceLabel.x + replaceLabel.w <= replaceBtn.x);
+    CHECK(replaceBtn.x + replaceBtn.w <= replaceAllBtn.x);
+
+    // Hit-testing matches the painted button rects: clicking 全部替换 replaces
+    // all three matches.
+    const wui::Point allCenter{replaceAllBtn.x + replaceAllBtn.w * 0.5f,
+                               replaceAllBtn.y + replaceAllBtn.h * 0.5f};
+    find.OnPointerDown(allCenter);
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+             std::string("omega beta omega gamma omega"));
+}
+
 TEST("find: match counting, next and replace all") {
     InstallServices();
     auto state = MakeState("alpha beta alpha gamma alpha");
@@ -2391,6 +2782,31 @@ TEST("preview: dragging inside one cell selects its characters, not the cell ran
         return n;
     };
     CHECK(strokeCount(withSel.Text()) < strokeCount(withoutSel.Text()));
+    // The character band must be a slightly deeper, accent-tinted fill so it
+    // does not blend into the pale 0.34 cell-range wash, yet stays light enough
+    // not to look heavy. Parse the extra fill's RGBA and require an alpha
+    // between the wash and a heavy band, plus a colour that differs from the
+    // plain Selection hue.
+    const auto extraFill = [](const std::string& a, const std::string& b,
+                              float* r, float* g, float* bl, float* al) {
+        std::istringstream iss(b);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (line.rfind("fill ", 0) != 0) continue;
+            if (a.find(line) != std::string::npos) continue;
+            if (std::sscanf(line.c_str() + 5, "%*f %*f %*f %*f %f,%f,%f,%f",
+                            r, g, bl, al) == 4) {
+                return true;
+            }
+        }
+        return false;
+    };
+    float br = 0, bg = 0, bb = 0, ba = 0;
+    CHECK(extraFill(withoutSel.Text(), withSel.Text(), &br, &bg, &bb, &ba));
+    CHECK(ba >= 0.45f && ba <= 0.60f); // a notch above the 0.34 wash, not heavy
+    const wui::Color selBase = palette.colors[static_cast<int>(wui::Token::Selection)];
+    CHECK(std::fabs(br - selBase.r) + std::fabs(bg - selBase.g) +
+              std::fabs(bb - selBase.b) > 0.05f);
 
     // Moving into another cell returns to range selection.
     preview.OnPointerDown(wui::Point{160.0f, 30.0f});
@@ -3828,6 +4244,231 @@ TEST("preview: clicking a task checkbox toggles its state in the source") {
         CHECK(state->buffer.Line(1) == "- [ ] second");
         CHECK(!state->doc.blocks[1].taskDone);
     }
+}
+
+TEST("math: greek, blackboard and script fonts render with the stripped res bundle") {
+    InstallServices();
+    const std::wstring exprs[] = {
+        L"\\alpha + \\beta = \\gamma",
+        L"\\alpha \\leq \\beta \\neq \\gamma",
+        L"\\forall x \\in \\mathbb{R},\\ \\exists y > x",
+        L"\\mathbb{R} \\ni x, \\quad \\mathcal{L}(x) = \\mathbf{v} \\cdot \\hat{n} + \\bar{y} + \\vec{z} + \\widetilde{abc} + \\textcolor{red}{\\sqrt{\\pi}}",
+        L"\\mathfrak{H} = \\mathfrak{Z}",
+        L"\u03b1 + \u03b2 = \u03b3",
+        L"\\frac{1}{2} + \\sqrt{x} = y_1^2",
+        L"\\sum_{i=1}^{n} i^2 = \\frac{n(n+1)(2n+1)}{6}",
+    };
+    for (const auto& e : exprs) {
+        MathBitmap out;
+        const bool ok = RenderMathBitmap(e, 24.0f, 0xFF303831u, out);
+        CHECK(ok);
+        CHECK(out.width > 4.0f && out.height > 4.0f);
+    }
+}
+
+TEST("math: built-in demo has three formula groups that all typeset") {
+    InstallServices();
+    const std::string demo = DemoMarkdown();
+    CHECK(Contains(demo, "**基础**"));
+    CHECK(Contains(demo, "**中等**"));
+    CHECK(Contains(demo, "**复杂**"));
+    CHECK(Contains(demo, "Ctrl+V") && Contains(demo, "插入图片"));
+    // Parse every "$$" block in the demo and confirm MicroTeX typesets it.
+    size_t blocks = 0;
+    size_t pos = 0;
+    while ((pos = demo.find("$$", pos)) != std::string::npos) {
+        const size_t end = demo.find("$$", pos + 2);
+        CHECK(end != std::string::npos);
+        if (end == std::string::npos) break;
+        std::string latex = demo.substr(pos + 2, end - pos - 2);
+        auto trim = [](std::string& s) {
+            while (!s.empty() && (s.front() == '\n' || s.front() == '\r' || s.front() == ' ')) s.erase(s.begin());
+            while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+        };
+        trim(latex);
+        MathBitmap out;
+        CHECK(RenderMathBitmap(wui::Utf8ToWide(latex), 24.0f, 0xFF303831u, out));
+        CHECK(out.width > 4.0f && out.height > 4.0f);
+        ++blocks;
+        pos = end + 2;
+    }
+    CHECK(blocks >= 5);
+}
+
+TEST("preview: Backspace, Delete and typing act on the whole selection") {
+    InstallServices();
+    auto state = MakeState("alpha beta gamma\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext warm;
+    preview.PaintTree(warm, palette);
+
+    // Select "beta " (6..11) with a backward drag and Backspace once.
+    state->selAnchor = 11;
+    state->caret = 6;
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("alpha gamma\n"));
+    CHECK_EQ(state->selAnchor, static_cast<size_t>(-1));
+
+    // Select "gamma" (6..11) forward and Delete once.
+    state->selAnchor = 6;
+    state->caret = 11;
+    CHECK(preview.OnKeyDown(wui::KeyDelete, 0));
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("alpha \n"));
+
+    // Typing over a selection replaces the whole range in one edit.
+    state->selAnchor = 0;
+    state->caret = 5;
+    CHECK(preview.OnChar(L'Z'));
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("Z \n"));
+}
+
+TEST("preview: formula source Ctrl+A Backspace empties source but keeps edit height") {
+    InstallServices();
+    auto state = MakeState("$$\n\\frac{a}{b} + \\sqrt{x^2+y^2}\n$$\n\n普通段落\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext warm;
+    preview.PaintTree(warm, palette);
+    const float collapsedH = state->rows.Get(0);
+
+    // Open the formula source editor.
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + collapsedH * 0.3f});
+    CHECK_EQ(state->activeVerbatim, static_cast<size_t>(0));
+    wui::RecordingPaintContext expanded;
+    preview.PaintTree(expanded, palette);
+    const float expandedH = state->rows.Get(0);
+    CHECK(expandedH > collapsedH);
+
+    // Ctrl+A selects only the source between the "$$" fences, not the fences.
+    CHECK(preview.OnKeyDown(0x41, wui::ModCtrl));
+    const size_t srcStart = state->buffer.LineStart(1);
+    const size_t srcEnd = state->buffer.LineEnd(1);
+    CHECK_EQ(state->selAnchor, srcStart);
+    CHECK_EQ(state->caret, srcEnd);
+
+    // One Backspace empties the source while keeping the fences and edit height.
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+             std::string("$$\n\n$$\n\n普通段落\n"));
+    CHECK_EQ(state->activeVerbatim, static_cast<size_t>(0));
+    wui::RecordingPaintContext after;
+    preview.PaintTree(after, palette);
+    const float afterH = state->rows.Get(0);
+    CHECK(afterH > collapsedH);
+    CHECK(std::fabs(afterH - expandedH) < 1.0f);
+
+    // The blank source line is still editable: typing inserts between the fences.
+    CHECK(preview.OnChar(L'x'));
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+             std::string("$$\nx\n$$\n\n普通段落\n"));
+}
+
+TEST("preview: mermaid source Ctrl+A Backspace keeps fences and edit height") {
+    InstallServices();
+    const std::string doc = "```mermaid\ngraph LR\n  A --> B\n```\n\n普通段落\n";
+    auto state = MakeState(doc);
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext warm;
+    preview.PaintTree(warm, palette);
+    const float collapsedH = state->rows.Get(0);
+
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + collapsedH * 0.3f});
+    CHECK_EQ(state->activeVerbatim, static_cast<size_t>(0));
+    wui::RecordingPaintContext expanded;
+    preview.PaintTree(expanded, palette);
+    const float expandedH = state->rows.Get(0);
+    CHECK(expandedH > collapsedH);
+
+    CHECK(preview.OnKeyDown(0x41, wui::ModCtrl));
+    CHECK_EQ(state->selAnchor, state->buffer.LineStart(1));
+    CHECK_EQ(state->caret, state->buffer.LineEnd(2));
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+             std::string("```mermaid\n\n```\n\n普通段落\n"));
+    CHECK_EQ(state->activeVerbatim, static_cast<size_t>(0));
+    wui::RecordingPaintContext after;
+    preview.PaintTree(after, palette);
+    // The fences and the source editor remain; typing on the blank line works.
+    CHECK(preview.OnChar(L'g'));
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+             std::string("```mermaid\ng\n```\n\n普通段落\n"));
+}
+
+TEST("preview: formula source lines never fold inside their draw rect") {
+    InstallServices();
+    const std::string doc =
+        "**复杂（独立）**：矩阵、行列式\n\n"
+        "$$\n\\begin{equation}\n"
+        "SSIM(x,y)=\\frac{\\left(2\\mu_x\\mu_y+c1\\right)\\left(\\sigma_{xy}+c2\\right)}\n"
+        "{\\left(\\mu_x^2+\\mu_y^2+c1\\right)\\left(\\sigma_x^2+\\sigma_y^2+c2\\right)}\n"
+        "\\end{equation}\n$$\n";
+    auto state = MakeState(doc);
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 738.0f, 404.0f});
+    preview.ForceLayout(wui::Size{738.0f, 404.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext warm;
+    preview.PaintTree(warm, palette);
+    size_t mathLine = static_cast<size_t>(-1);
+    for (const auto& b : state->doc.blocks) {
+        if (b.kind == BlockKind::Math) { mathLine = b.lineBegin; break; }
+    }
+    CHECK(mathLine != static_cast<size_t>(-1));
+    const float blockY = state->rows.Prefix(mathLine) - state->previewScroll;
+    preview.OnPointerDown(wui::Point{60.0f, blockY + 10.0f});
+    CHECK_EQ(state->activeVerbatim, mathLine);
+
+    // Edit the long source line so the tail line is at risk of shifting up.
+    const size_t line3 = state->buffer.LineStart(mathLine + 3);
+    state->caret = line3 + 20;
+    preview.OnChar(L'x');
+    wui::RecordingPaintContext edited;
+    preview.PaintTree(edited, palette);
+
+    // Every source text op must get a draw rect at least as wide as its own
+    // measured advance plus slack; otherwise DWrite folds the tail glyphs onto
+    // a second line inside the fixed codeLineH band, overlapping the next row.
+    const std::string& ops = edited.Text();
+    size_t checked = 0;
+    std::istringstream iss(ops);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind("text \"", 0) != 0) continue;
+        const size_t q = line.find('"', 6);
+        const size_t p = line.find(' ', q + 1);
+        if (q == std::string::npos || p == std::string::npos) continue;
+        const std::string text = line.substr(6, q - 6);
+        if (!Contains(text, "equation") && !Contains(text, "SSIM") &&
+            !Contains(text, "mu_x") && !Contains(text, "\\left")) continue;
+        float x, y, w, h;
+        CHECK(sscanf(line.c_str() + p, "%f %f %f %f", &x, &y, &w, &h) == 4);
+        const float need = wui::TextSystem::Get()->Measure(
+            wui::Utf8ToWide(text), 13.0f, wui::WeightNormal, L"Consolas").w;
+        CHECK(w >= need + 8.0f);
+        ++checked;
+    }
+    CHECK(checked >= 4);
+    wui::TextSystem::Set(&g_fakeText);
 }
 
 int main(int argc, char** argv) {

@@ -74,12 +74,32 @@ fn main() {
 
 ## 四、数学公式
 
-行内公式：质能方程 $E = mc^2$，欧拉恒等式 $e^{i\pi} + 1 = 0$。
+公式由 MicroTeX 排版，下面按基础、中等、复杂三组展示常见 LaTeX 语法。
 
-独立公式：
+**基础**：行内 $E = mc^2$、$a^2 + b^2 = c^2$、$\alpha + \beta = \gamma$；独立成块：
 
 $$
-\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+\frac{1}{2} + \sqrt{x} = y_1^2, \quad \alpha \leq \beta \neq \gamma
+$$
+
+**中等**：行内 $\frac{a+b}{c}$、$\sqrt{x^2+y^2}$、$\lim_{x \to 0} \frac{\sin x}{x} = 1$；求和、积分与连乘：
+
+$$
+\sum_{i=1}^{n} i^2 = \frac{n(n+1)(2n+1)}{6}, \qquad \int_{0}^{\infty} e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}
+$$
+
+**复杂**：自适应定界符 $\left( \frac{a}{b} \right)^{m/n}$、$\prod_{k=1}^{n} k = n!$、$\forall x \in \mathbb{R},\ \exists y > x$；矩阵、分段与多行对齐：
+
+$$
+\begin{pmatrix} a & b \\ c & d \end{pmatrix} \cdot \begin{bmatrix} 1 & 0 \\ 0 & 1 \end{bmatrix} = \begin{vmatrix} a & b \\ c & d \end{vmatrix}
+$$
+
+$$
+f(x) = \begin{cases} x^2 & x \geq 0 \\ -x & x < 0 \end{cases}
+$$
+
+$$
+\begin{aligned} a &= b + c + d \\ e &= f - g - h \\ m &= n + p + q \end{aligned}
 $$
 
 ## 五、Mermaid 流程图
@@ -111,8 +131,7 @@ graph TB
 
 ## 七、图片
 
-把本地图片拖进窗口，或用工具栏的「插入图片」按钮，图片会转成内嵌内容并写入文档，
-这样单个 .md 文件就能自包含地分享。发布版不附带示例图片，因此这里不放外部图片路径。
+可以直接把截图或剪贴板里的图片按 `Ctrl+V` 贴进文档，或在编辑区右键选择「插入图片…」选取本地图片，也支持把图片文件直接拖进窗口。图片会保存为文档同目录 `assets/` 下的附件并在文档中插入引用，方便随文档一起分享。
 
 ## 八、收尾
 

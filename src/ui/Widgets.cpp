@@ -722,6 +722,81 @@ std::vector<CellWrapLine> WrapCellSpan(const std::string& line,
     return lines;
 }
 
+// One glyph of a code source line, with its byte range in the UTF-8 line.
+struct CodeGlyph {
+    wchar_t ch = 0;
+    size_t from = 0;
+    size_t to = 0;
+};
+
+// One visual line after soft-wrapping a code source line, as glyph-index and
+// byte ranges in the source line.
+struct CodeWrapLine {
+    size_t gBegin = 0;
+    size_t gEnd = 0;
+    size_t byteBegin = 0;
+    size_t byteEnd = 0;
+};
+
+std::vector<CodeGlyph> CodeGlyphs(const std::string& line) {
+    std::vector<CodeGlyph> out;
+    for (size_t i = 0; i < line.size();) {
+        wchar_t ch = 0;
+        const size_t from = i;
+        if (!NextUtf8(line, i, ch)) break;
+        out.push_back({ch, from, i});
+    }
+    return out;
+}
+
+// Width reserved at the top-right of a code box for the language pill and the
+// "复制" button; the first wrapped line avoids it so text never paints over them.
+float CodeTopButtonsWidth(const Block& block, float scale) {
+    const std::wstring langCaption =
+        (block.language.empty() ? std::wstring(L"纯文本") : Widen(block.language)) + L" ▾";
+    const float tagSize = scale * 10.5f;
+    const float tagW = MeasureText(langCaption, tagSize, wui::WeightNormal, kMono) +
+                       scale * 14.0f;
+    const float copyW = scale * 28.0f;
+    return tagW + scale * 4.0f + copyW + scale * 8.0f;
+}
+
+// Greedy character wrap in kMono, using the same MeasureText as the painter,
+// the caret and the selection highlight so all three agree on the break points.
+// `firstMaxW` narrows only the first visual line (to clear the top-right pills).
+std::vector<CodeWrapLine> WrapCodeGlyphs(const std::vector<CodeGlyph>& glyphs,
+                                         float fontSize, float maxW,
+                                         float firstMaxW = 0.0f) {
+    if (firstMaxW <= 0.0f) firstMaxW = maxW;
+    std::vector<CodeWrapLine> out;
+    std::wstring current;
+    size_t gBegin = 0;
+    size_t lastEnd = 0;
+    for (size_t g = 0; g < glyphs.size(); ++g) {
+        const wchar_t ch = glyphs[g].ch;
+        if (ch == L'\n' || ch == L'\r') continue;
+        std::wstring next = current;
+        next.push_back(ch);
+        const float limit = out.empty() ? firstMaxW : maxW;
+        if (!current.empty() && g > gBegin &&
+            MeasureText(next, fontSize, wui::WeightNormal, kMono) > limit) {
+            out.push_back({gBegin, g, glyphs[gBegin].from, glyphs[g - 1].to});
+            current.clear();
+            gBegin = g;
+            next.clear();
+            next.push_back(ch);
+        }
+        current = std::move(next);
+        lastEnd = glyphs[g].to;
+    }
+    if (!current.empty()) {
+        out.push_back({gBegin, glyphs.size(), glyphs[gBegin].from, lastEnd});
+    } else if (out.empty()) {
+        out.push_back({0, 0, 0, 0});
+    }
+    return out;
+}
+
 // Per-line horizontal offset used by DrawText for centred / right-aligned cells.
 float CellAlignOffset(int align, float cellW, float lineW) {
     if (align == 0) return std::max(0.0f, (cellW - lineW) * 0.5f);
@@ -778,6 +853,25 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
     if (flags & 32) color = dark ? Fixed(1.0f, 0.86f, 0.35f) : Rgb(0x8A5A2B);
     if (flags & 64) color = Token(wui::Token::Accent);
     const float right = area.x + area.w;
+
+    // Inline formula: one atomic run typeset by MicroTeX. It never breaks
+    // mid-formula; wrapping happens before it, like a very long word.
+    if (flags & 128) {
+        const wui::Color ink = wui::ResolveColor(color, MakeThemePalette(theme));
+        float mw = 0.0f, mh = 0.0f;
+        if (MeasureInlineMath(text, fontSize, ink, &mw, &mh)) {
+            if (x + mw > right && x > area.x) {
+                x = area.x;
+                y += lineH;
+            }
+            PaintInlineMath(ctx, text, wui::Rect{x, y, mw, lineH}, ink, fontSize);
+            x += mw;
+            return 0.0f;
+        }
+        // Typesetting unavailable: paint the Unicode approximation as text.
+        return DrawSegments(ctx, MathToDisplay(text, false), flags & ~128u, area, x, y, lineH,
+                            fontSize, theme, links);
+    }
 
     for (size_t i = 0; i < text.size();) {
         // Consume one word (or one char for CJK) so wrapping never breaks code.
@@ -1889,7 +1983,7 @@ float PreviewWidget::TextWidth() const {
 // the visual row it landed on, so hit-testing never has to guess the wrap again.
 std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
     const std::string& source, size_t base, float width, float fontSize, int weight,
-    const InlineRefs* refs) {
+    const InlineRefs* refs, Theme theme) {
     std::vector<EditRow::Word> words;
     if (source.empty() || width <= 0.0f) return words;
     // LayoutSegments drops the line break that terminates a block before parsing.
@@ -1905,6 +1999,30 @@ std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
     int visual = 0;
     float x = 0.0f;
     for (const Segment& seg : ParseInline(body, refs)) {
+        if (seg.flags & 128) {
+            // Mirrors DrawSegments: a formula is one atomic advance, measured
+            // through the very cache the painter draws from.
+            const wui::Color ink = wui::ResolveColor(Token(wui::Token::TextPrimary),
+                                                     MakeThemePalette(theme));
+            float mw = 0.0f, mh = 0.0f;
+            if (!MeasureInlineMath(seg.text, fontSize, ink, &mw, &mh)) {
+                mw = MeasureText(MathToDisplay(seg.text, false), fontSize, weight, kUi);
+            }
+            if (mw <= 0.0f) continue;
+            if (x + mw > width && x > 0.0f) {
+                x = 0.0f;
+                ++visual;
+            }
+            EditRow::Word word;
+            word.begin = base + seg.src.front();
+            word.end = base + seg.srcEnd.back();
+            word.x0 = x;
+            word.x1 = x + mw;
+            word.visual = visual;
+            words.push_back(word);
+            x += mw;
+            continue;
+        }
         const int runWeight = (seg.flags & 1) ? wui::WeightSemiBold : weight;
         const std::wstring& family = (seg.flags & 8) ? kMono : kUi;
         size_t i = 0;
@@ -2217,7 +2335,33 @@ std::vector<std::pair<size_t, size_t>> PreviewWidget::VerbatimSpans(const Block&
         }
         if (le > a) spans.emplace_back(a, le);
     }
+    if (spans.empty() && IsVerbatimEditing(block)) {
+        // An emptied formula keeps one blank editable line between the "$$"
+        // fences, so the expanded source editor does not collapse after the
+        // user selects all and deletes it.
+        const size_t line = std::min(block.lineBegin + 1,
+                                     state_->buffer.LineCount() > 0
+                                         ? state_->buffer.LineCount() - 1 : 0);
+        const size_t pos = std::min(
+            std::max(state_->buffer.LineStart(line), block.contentStart), limit);
+        spans.emplace_back(pos, pos);
+    }
     return spans;
+}
+
+std::vector<PreviewWidget::VerbatimVisualLine> PreviewWidget::WrapVerbatimSource(
+    const Block& block, float maxW) const {
+    std::vector<VerbatimVisualLine> out;
+    for (const auto& span : VerbatimSpans(block)) {
+        const std::string text = state_->buffer.Slice(span.first, span.second - span.first);
+        const size_t line = state_->buffer.LineOf(span.first);
+        const auto wraps = WrapCodeGlyphs(CodeGlyphs(text), S(kMonoSize), maxW);
+        for (const auto& w : wraps) {
+            out.push_back({line, span.first + w.byteBegin, span.first + w.byteEnd,
+                           Widen(text.substr(w.byteBegin, w.byteEnd - w.byteBegin))});
+        }
+    }
+    return out;
 }
 
 void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float height) {
@@ -2234,6 +2378,27 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
     if (editing) {
         pitch = S(18.0f);
         top = y + S(8.0f);
+        // The expanded source is soft-wrapped by PaintBlock with the same
+        // WrapVerbatimSource helper; give each visual line its own EditRow so
+        // the caret, selection and hit-test land on the wrapped row painted.
+        const float maxW = std::max(S(24.0f), TextWidth() - S(12.0f));
+        const auto visual = WrapVerbatimSource(block, maxW);
+        for (size_t i = 0; i < visual.size(); ++i) {
+            EditRow e;
+            e.line = visual[i].line;
+            e.top = top + pitch * static_cast<float>(i);
+            e.height = pitch;
+            e.pitch = pitch;
+            e.fontSize = S(kMonoSize);
+            e.weight = wui::WeightNormal;
+            e.textLeft = textLeft;
+            e.contentStart = visual[i].begin;
+            e.contentEnd = visual[i].end;
+            e.kind = block.kind;
+            e.mono = true;
+            editRows_.push_back(e);
+        }
+        return;
     } else if (diagram || block.kind == BlockKind::Math) {
         pitch = std::max(S(4.0f), height / static_cast<float>(spans.size()));
     } else {
@@ -2241,11 +2406,46 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
         top = y + S(16.0f);
         textLeft += S(4.0f);
     }
+    // Plain code blocks soft-wrap long lines; give each visual line its own
+    // EditRow so clicking, arrow keys and selection land on the wrapped row
+    // the painter actually drew. Use TextWidth() as PaintBlock's `avail`.
+    if (!editing && !diagram && block.kind == BlockKind::Code) {
+        const float maxW = std::max(S(24.0f), TextWidth() - S(12.0f));
+        const float firstMaxW = std::max(S(24.0f),
+            maxW - CodeTopButtonsWidth(block, state_->fontScale));
+        size_t row = 0;
+        for (const auto& span : spans) {
+            const size_t line = state_->buffer.LineOf(span.first);
+            const size_t lineStart = state_->buffer.LineStart(line);
+            const std::string text = state_->buffer.Line(line);
+            const bool first = row == 0;
+            const auto wraps = WrapCodeGlyphs(CodeGlyphs(text), S(kMonoSize), maxW,
+                                              first ? firstMaxW : maxW);
+            for (const auto& wrap : wraps) {
+                EditRow e;
+                e.line = line;
+                e.top = top + pitch * static_cast<float>(row);
+                e.height = pitch;
+                e.pitch = pitch;
+                e.fontSize = S(kMonoSize);
+                e.weight = wui::WeightNormal;
+                e.textLeft = textLeft;
+                e.contentStart = lineStart + wrap.byteBegin;
+                e.contentEnd = lineStart + wrap.byteEnd;
+                e.kind = block.kind;
+                e.mono = true;
+                editRows_.push_back(e);
+                ++row;
+            }
+        }
+        return;
+    }
     for (size_t i = 0; i < spans.size(); ++i) {
         EditRow e;
         e.line = state_->buffer.LineOf(spans[i].first);
         e.top = top + pitch * static_cast<float>(i);
         e.height = pitch;
+        e.pitch = pitch;
         e.fontSize = (block.kind == BlockKind::Math && !editing) ? S(16.0f) : S(kMonoSize);
         e.weight = wui::WeightNormal;
         e.textLeft = textLeft;
@@ -2338,7 +2538,14 @@ void PreviewWidget::SyncCaretView() {
     }
     const EditRow* row = nullptr;
     for (const auto& candidate : editRows_) {
-        if (candidate.line == line) { row = &candidate; break; }
+        // A wrapped code line has several EditRows on the same source line:
+        // pick the visual row whose byte range actually contains the caret.
+        if (candidate.line == line && state_->caret >= candidate.contentStart &&
+            state_->caret <= candidate.contentEnd) {
+            row = &candidate;
+            break;
+        }
+        if (!row && candidate.line == line) row = &candidate;
         // A caret sitting exactly on a line boundary can miss its row; fall back
         // to the painted row that starts above it instead of guessing geometry.
         if (candidate.line < line && (!row || candidate.line > row->line)) row = &candidate;
@@ -2414,7 +2621,7 @@ void PreviewWidget::DrawSelectionRows(wui::PaintCtx& ctx,
     const size_t selHi = std::max(state_->selAnchor, state_->caret);
 
     for (const auto& row : editRows_) {
-        if (row.kind == BlockKind::Table || row.kind == BlockKind::Math ||
+        if (row.kind == BlockKind::Table ||
             row.kind == BlockKind::HorizontalRule) {
             continue;
         }
@@ -2426,14 +2633,20 @@ void PreviewWidget::DrawSelectionRows(wui::PaintCtx& ctx,
         if (to <= from) continue;
 
         if (row.words.empty()) {
-            // Blocks without painted words (math, images) keep one band for the line.
+            // Blocks without painted words (math source, images) keep one band
+            // for the line. Offset the band by the text before `from` so a
+            // partial selection starts where the caret actually is, not at the
+            // left margin.
+            const std::wstring family = row.mono ? kMono : kUi;
+            const float before = MeasureText(
+                Widen(state_->buffer.Slice(row.contentStart, from - row.contentStart)),
+                row.fontSize, row.weight, family);
             const std::wstring span = Widen(state_->buffer.Slice(from, to - from));
-            const float width = MeasureText(span, row.fontSize, row.weight,
-                                            row.mono ? kMono : kUi);
+            const float width = MeasureText(span, row.fontSize, row.weight, family);
             if (width > 0.0f) {
                 const float band = std::min(rowBottom - rowTop, std::max(
                     UiLineHeight(row.fontSize), row.pitch));
-                ctx.FillRect(wui::Rect{row.textLeft, rowTop, width, band}, highlight);
+                ctx.FillRect(wui::Rect{row.textLeft + before, rowTop, width, band}, highlight);
             }
             continue;
         }
@@ -2508,7 +2721,8 @@ void PreviewWidget::DrawLanguageTag(wui::PaintCtx& ctx, const Block& block,
     const float tagSize = S(10.5f);
     const float pad = S(14.0f);
     const float tw = MeasureText(caption, tagSize, wui::WeightNormal, kMono);
-    const wui::Rect pill{rightX - tw - pad, topY, tw + pad, S(17.0f)};
+    const float pillH = S(17.0f);
+    const wui::Rect pill{rightX - tw - pad, topY, tw + pad, pillH};
     const bool hot = hoverLang_ == blockIndex;
     ctx.FillRoundRect(pill, S(4.0f), Token(hot ? wui::Token::ControlFillHover
                                             : wui::Token::ControlFill));
@@ -2517,11 +2731,42 @@ void PreviewWidget::DrawLanguageTag(wui::PaintCtx& ctx, const Block& block,
                  tagSize, hot ? wui::WeightSemiBold : wui::WeightNormal,
                  wui::TextAlign::Center, kMono);
     langTags_.push_back(LangTag{blockIndex, pill});
+
+    // "复制" button immediately to the left of the language pill, drawn as two
+    // overlapping squares (the classic copy icon).
+    const bool copied = copiedBlock_ == blockIndex;
+    const float copyW = S(28.0f);
+    const wui::Rect copyBtn{pill.x - S(4.0f) - copyW, topY, copyW, pillH};
+    const bool copyHot = hoverCopy_ == blockIndex || copied;
+    const wui::Color btnBg = Token(copyHot ? wui::Token::ControlFillHover
+                                           : wui::Token::ControlFill);
+    const wui::Color iconColor = Token(copied ? wui::Token::Accent
+                                       : copyHot ? wui::Token::TextPrimary
+                                                 : wui::Token::TextSecondary);
+    ctx.FillRoundRect(copyBtn, S(4.0f), btnBg);
+    const float sq = S(7.0f);
+    const float off = S(2.5f);
+    const float ix = copyBtn.x + (copyBtn.w - sq - off) * 0.5f;
+    const float iy = copyBtn.y + (copyBtn.h - sq - off) * 0.5f;
+    // Back square (top-left) and front square (bottom-right); the front one is
+    // filled with the button background so the overlap reads cleanly.
+    ctx.StrokeRect(wui::Rect{ix, iy, sq, sq}, iconColor, 1.0f, S(1.0f));
+    ctx.FillRoundRect(wui::Rect{ix + off, iy + off, sq, sq}, S(1.0f), btnBg);
+    ctx.StrokeRect(wui::Rect{ix + off, iy + off, sq, sq}, iconColor, 1.0f, S(1.0f));
+    copyButtons_.push_back(CopyButton{blockIndex, copyBtn});
 }
 
 size_t PreviewWidget::LangTagAt(float x, float y) const {
     const wui::Point p{x, y};
     for (auto it = langTags_.rbegin(); it != langTags_.rend(); ++it) {
+        if (it->rect.Contains(p)) return it->block;
+    }
+    return static_cast<size_t>(-1);
+}
+
+size_t PreviewWidget::CopyButtonAt(float x, float y) const {
+    const wui::Point p{x, y};
+    for (auto it = copyButtons_.rbegin(); it != copyButtons_.rend(); ++it) {
         if (it->rect.Contains(p)) return it->block;
     }
     return static_cast<size_t>(-1);
@@ -2611,6 +2856,7 @@ void PreviewWidget::OnContextMenu(const wui::Point& p) {
 }
 
 void PreviewWidget::OnPointerDown(const wui::Point& p) {
+    copiedBlock_ = static_cast<size_t>(-1); // dismiss any previous "已复制" feedback
     if (InScrollbar(Bounds(), p, ContentHeight())) {
         const ScrollGeom g = ScrollGeomFor(Bounds(), state_->previewScroll, ContentHeight());
         if (g.thumb.Contains(p)) {
@@ -2629,6 +2875,28 @@ void PreviewWidget::OnPointerDown(const wui::Point& p) {
     if (const size_t langBlock = LangTagAt(p.x, p.y);
         langBlock != static_cast<size_t>(-1)) {
         if (OnCodeLanguageRequest) OnCodeLanguageRequest(langBlock, p);
+        return;
+    }
+    // A click on the "复制" button copies the block's source (fences excluded)
+    // to the clipboard without moving the caret or starting a selection.
+    if (const size_t copyBlock = CopyButtonAt(p.x, p.y);
+        copyBlock != static_cast<size_t>(-1) &&
+        copyBlock < state_->doc.blocks.size()) {
+        const Block& block = state_->doc.blocks[copyBlock];
+        if (block.kind == BlockKind::Code) {
+            const auto spans = VerbatimSpans(block);
+            if (!spans.empty()) {
+                const size_t from = spans.front().first;
+                const size_t to = std::min(spans.back().second, state_->buffer.Size());
+                const std::wstring text =
+                    to > from ? wui::Utf8ToWide(state_->buffer.Slice(from, to - from))
+                              : std::wstring{};
+                if (auto* cb = wui::ClipboardSystem::Get()) cb->SetText(text);
+                state_->clipboardText = text;
+                copiedBlock_ = copyBlock;
+                Invalidate(wui::AffectsRender);
+            }
+        }
         return;
     }
     // A click on a task checkbox toggles `[ ]` / `[x]` in the source; leave the
@@ -2778,6 +3046,11 @@ void PreviewWidget::OnPointerMove(const wui::Point& p) {
         hoverLang_ = lang;
         Invalidate(wui::AffectsRender);
     }
+    const size_t copy = CopyButtonAt(p.x, p.y);
+    if (copy != hoverCopy_) {
+        hoverCopy_ = copy;
+        Invalidate(wui::AffectsRender);
+    }
     const size_t task = TaskBoxAt(p.x, p.y);
     if (task != hoverTask_) {
         hoverTask_ = task;
@@ -2812,6 +3085,15 @@ bool PreviewWidget::OnKeyDown(int vk, int modifiers) {
         Invalidate(wui::AffectsRender);
         return true;
     };
+    // Backspace / Delete first remove the whole selection when one is active
+    // (whether it was dragged in the preview or selected with Ctrl+A), rather
+    // than deleting a single code point at the caret and leaving the rest.
+    if ((vk == wui::KeyBack || vk == wui::KeyDelete) &&
+        state_->selAnchor != static_cast<size_t>(-1)) {
+        const size_t a = std::min(state_->caret, state_->selAnchor);
+        const size_t b = std::max(state_->caret, state_->selAnchor);
+        if (b > a) return commit(a, b - a, "");
+    }
     if (vk == wui::KeyBack && state_->caret > 0) {
         const size_t prev = state_->buffer.PrevCodePoint(state_->caret);
         return commit(prev, state_->caret - prev, "");
@@ -2867,10 +3149,29 @@ bool PreviewWidget::OnKeyDown(int vk, int modifiers) {
         SyncCaretView(); Invalidate(wui::AffectsRender); return true;
     }
     if ((modifiers & wui::ModCtrl) && vk == 0x41) { // Ctrl+A
-        state_->caret = state_->buffer.Size();
-        state_->selAnchor = 0;
         state_->tableSelActive = false;
         state_->tableTextSel = false;
+        // With a formula / Mermaid source editor expanded, "select all" targets
+        // just that source (fences excluded): Backspace then empties the source
+        // while keeping the block and its editing height intact.
+        const Block* verbatim = nullptr;
+        for (const auto& b : state_->doc.blocks) {
+            if (b.lineBegin == state_->activeVerbatim && IsVerbatimEditing(b)) {
+                verbatim = &b;
+                break;
+            }
+        }
+        if (verbatim) {
+            const auto spans = VerbatimSpans(*verbatim);
+            if (!spans.empty()) {
+                state_->selAnchor = std::min(spans.front().first, state_->buffer.Size());
+                state_->caret = std::min(spans.back().second, state_->buffer.Size());
+                Invalidate(wui::AffectsRender);
+                return true;
+            }
+        }
+        state_->caret = state_->buffer.Size();
+        state_->selAnchor = 0;
         Invalidate(wui::AffectsRender);
         return true;
     }
@@ -2881,7 +3182,11 @@ bool PreviewWidget::OnChar(wchar_t ch) {
     if (state_->mode == Mode::Source || !Focused()) return false;
     if (ch < 0x20 || !composition_.empty()) return false;
     const std::string utf8 = wui::WideToUtf8(std::wstring(1, ch));
-    state_->EditAt(state_->caret, 0, utf8);
+    const size_t a = state_->selAnchor == static_cast<size_t>(-1)
+        ? state_->caret : std::min(state_->caret, state_->selAnchor);
+    const size_t b = state_->selAnchor == static_cast<size_t>(-1)
+        ? state_->caret : std::max(state_->caret, state_->selAnchor);
+    state_->EditAt(a, b - a, utf8);
     state_->selAnchor = static_cast<size_t>(-1);
     SyncCaretView();
     Invalidate(wui::AffectsRender);
@@ -2999,25 +3304,36 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                         return MeasureText(text, fontSize, wui::WeightNormal, kUi);
                     };
                     LayoutMermaid(graph, avail - 16.0f, measure);
-                    // Previewing Diagram Design's own light skin; dark themes
-                    // switch to the Dracula-derived skin instead.
+                    // Light themes derive the diagram skin from the active theme
+                    // (canvas matches the code-block tint); dark themes use the
+                    // Obsidian-matched skin.
                     const MermaidStyle style = ThemeIsDark(state_->theme)
                                                    ? DiagramDesignDarkStyle()
-                                                   : DiagramDesignLightStyle();
+                                                   : ThemeLightMermaidStyle(
+                                                         palette,
+                                                         CodeBlockBackground(state_->theme));
                     const bool editing = IsVerbatimEditing(block);
                     float srcH = 0.0f;
                     if (editing) {
-                        const auto spans = VerbatimSpans(block);
-                        srcH = S(8.0f) + codeLineH * static_cast<float>(spans.size()) + S(8.0f);
+                        const float maxW = std::max(S(24.0f), avail - S(12.0f));
+                        const auto visual = WrapVerbatimSource(block, maxW);
+                        srcH = S(8.0f) + codeLineH * static_cast<float>(visual.size()) + S(8.0f);
                         ctx.FillRoundRect(
                             wui::Rect{left - S(8.0f), y, avail + S(16.0f),
                                       srcH + graph.height + S(28.0f)}, S(6.0f),
                             CodeBlockBackground(theme));
                         float ly = y + S(8.0f);
-                        for (const auto& span : spans) {
-                            ctx.DrawText(Widen(state_->buffer.Slice(
-                                             span.first, span.second - span.first)),
-                                wui::Rect{left, ly, avail, codeLineH},
+                        for (const auto& v : visual) {
+                            // A rect only `avail` wide lets DWrite fold a line
+                            // whose layout is slightly wider than the
+                            // WrapCodeGlyphs prefix measurement, squeezing two
+                            // lines into one codeLineH band and pushing the tail
+                            // line up over the previous. Give it the measured
+                            // width plus slack so it never wraps here.
+                            const float room = std::max(
+                                avail, MeasureText(v.text, S(kMonoSize), wui::WeightNormal, kMono) +
+                                           S(16.0f));
+                            ctx.DrawText(v.text, wui::Rect{left, ly, room, codeLineH},
                                 Token(wui::Token::TextPrimary), S(kMonoSize),
                                 wui::WeightNormal, wui::TextAlign::Left, kMono);
                             ly += codeLineH;
@@ -3033,36 +3349,67 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                     return srcH + graph.height + S(28.0f);
                 }
             }
-            const float h = codeLineH * static_cast<float>(std::max<size_t>(1, lines)) +
-                            S(30.0f);
-            ctx.FillRoundRect(wui::Rect{left - S(8.0f), y, avail + S(16.0f), h}, S(6.0f),
-                              CodeBlockBackground(theme));
-            DrawLanguageTag(ctx, block, left + avail, y + S(4.0f));
+            // Wrap long lines (e.g. minified ECharts JSON) inside the code box
+            // instead of letting them paint past its right edge. Every wrap
+            // shares the same glyph/width measurement as the caret and selection.
+            const float maxW = std::max(S(24.0f), avail - S(12.0f));
+            const float firstMaxW = std::max(S(24.0f),
+                maxW - CodeTopButtonsWidth(block, state_->fontScale));
+            struct CodeSourceLine {
+                std::wstring wide;
+                std::vector<Tok> toks;
+                std::vector<CodeWrapLine> wraps;
+            };
+            std::vector<CodeSourceLine> painted;
             bool inComment = false;
             const Lang lang = LangFromString(block.language);
             for (size_t i = 0; i < lines; ++i) {
                 const std::string line = state_->buffer.Line(first + i);
-                const std::wstring wide = Widen(line);
-                const auto toks = HighlightLine(wide, lang, inComment);
-                float x = left + S(4.0f);
-                const float ly = y + S(16.0f) + i * codeLineH;
-                size_t cursor = 0;
-                auto span = [&](size_t a, size_t z, TokKind kind) {
-                    if (z <= a) return;
-                    const std::wstring text = wide.substr(a, z - a);
-                    const float w = MeasureText(text, S(kMonoSize), wui::WeightNormal, kMono);
-                    ctx.DrawText(text, wui::Rect{x, ly, w, codeLineH},
-                                 SyntaxColor(kind, theme), S(kMonoSize), wui::WeightNormal,
-                                 wui::TextAlign::Left, kMono);
-                    x += w;
-                };
-                for (const auto& t : toks) {
-                    span(cursor, t.start, TokKind::Plain);
-                    span(t.start, t.start + t.len, t.kind);
-                    cursor = t.start + t.len;
-                }
-                span(cursor, wide.size(), TokKind::Plain);
+                CodeSourceLine sl;
+                sl.wide = Widen(line);
+                sl.toks = HighlightLine(sl.wide, lang, inComment);
+                sl.wraps = WrapCodeGlyphs(CodeGlyphs(line), S(kMonoSize), maxW,
+                                          i == 0 ? firstMaxW : maxW);
+                painted.push_back(std::move(sl));
             }
+            size_t visualLines = 0;
+            for (const auto& sl : painted) visualLines += sl.wraps.size();
+            const float h = codeLineH * static_cast<float>(std::max<size_t>(1, visualLines)) +
+                            S(30.0f);
+            ctx.FillRoundRect(wui::Rect{left - S(8.0f), y, avail + S(16.0f), h}, S(6.0f),
+                              CodeBlockBackground(theme));
+            size_t row = 0;
+            for (const auto& sl : painted) {
+                for (const auto& wrap : sl.wraps) {
+                    float x = left + S(4.0f);
+                    const float ly = y + S(16.0f) + static_cast<float>(row) * codeLineH;
+                    ++row;
+                    size_t cursor = wrap.gBegin;
+                    auto span = [&](size_t a, size_t z, TokKind kind) {
+                        if (z <= a) return;
+                        const std::wstring text = sl.wide.substr(a, z - a);
+                        const float w = MeasureText(text, S(kMonoSize), wui::WeightNormal, kMono);
+                        // Give DWrite the full remaining row width: a rect exactly
+                        // `w` wide makes DWrite fold the last glyph onto a second
+                        // line at larger font scales, producing vertical jitter.
+                        const float room = std::max(w, left + avail - x);
+                        ctx.DrawText(text, wui::Rect{x, ly, room, codeLineH},
+                                     SyntaxColor(kind, theme), S(kMonoSize), wui::WeightNormal,
+                                     wui::TextAlign::Left, kMono);
+                        x += w;
+                    };
+                    for (const auto& t : sl.toks) {
+                        if (t.start + t.len <= wrap.gBegin || t.start >= wrap.gEnd) continue;
+                        const size_t a = std::max(t.start, wrap.gBegin);
+                        const size_t b = std::min(t.start + t.len, wrap.gEnd);
+                        span(cursor, a, TokKind::Plain);
+                        span(a, b, t.kind);
+                        cursor = b;
+                    }
+                    span(cursor, wrap.gEnd, TokKind::Plain);
+                }
+            }
+            DrawLanguageTag(ctx, block, left + avail, y + S(4.0f));
             return h + S(8.0f);
         }
         case BlockKind::Math: {
@@ -3075,18 +3422,23 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             const size_t lines = std::max<size_t>(1, block.lineEnd - block.lineBegin);
             const float h = S(54.0f) + LinePitch() * static_cast<float>(lines - 1);
             if (IsVerbatimEditing(block)) {
-                const auto spans = VerbatimSpans(block);
                 const float codeLineH = S(18.0f);
-                const float srcH = S(8.0f) + codeLineH * static_cast<float>(spans.size()) +
+                const float maxW = std::max(S(24.0f), avail - S(12.0f));
+                const auto visual = WrapVerbatimSource(block, maxW);
+                const float srcH = S(8.0f) + codeLineH * static_cast<float>(visual.size()) +
                                   S(8.0f);
                 ctx.FillRoundRect(wui::Rect{left - S(8.0f), y, avail + S(16.0f),
                                             srcH + h + S(8.0f)}, S(6.0f),
                                   CodeBlockBackground(theme));
                 float ly = y + S(8.0f);
-                for (const auto& span : spans) {
-                    ctx.DrawText(Widen(state_->buffer.Slice(
-                                     span.first, span.second - span.first)),
-                        wui::Rect{left, ly, avail, codeLineH},
+                for (const auto& v : visual) {
+                    // Size the rect to the measured width plus slack so DWrite
+                    // never folds a line inside the fixed codeLineH band and
+                    // pushes the tail line up over the previous one.
+                    const float room = std::max(
+                        avail, MeasureText(v.text, S(kMonoSize), wui::WeightNormal, kMono) +
+                                   S(16.0f));
+                    ctx.DrawText(v.text, wui::Rect{left, ly, room, codeLineH},
                         Token(wui::Token::TextPrimary), S(kMonoSize),
                         wui::WeightNormal, wui::TextAlign::Left, kMono);
                     ly += codeLineH;
@@ -3096,11 +3448,13 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                              Token(wui::Token::CardBorder), 1.0f);
                 PaintMath(ctx, expr,
                           wui::Rect{left, y + srcH + S(8.0f), avail, h - S(8.0f)},
-                          Token(wui::Token::TextPrimary), S(16.0f), true);
+                          wui::ResolveColor(Token(wui::Token::TextPrimary), palette),
+                          S(16.0f), true);
                 return srcH + h + S(8.0f);
             }
             PaintMath(ctx, expr, wui::Rect{left, y, avail, h - S(8.0f)},
-                      Token(wui::Token::TextPrimary), S(16.0f), true);
+                      wui::ResolveColor(Token(wui::Token::TextPrimary), palette),
+                      S(16.0f), true);
             return h;
         }
         case BlockKind::Table: {
@@ -3214,10 +3568,19 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 palette.colors[static_cast<int>(wui::Token::Selection)];
             const wui::Color selFill{selBase.r, selBase.g, selBase.b, 0.34f,
                                      wui::Token::None};
-            // The character band sits alone (no cell fill under it), so make it
-            // stronger than the range fill to stay visible on light themes.
-            const wui::Color textSelFill{selBase.r, selBase.g, selBase.b, 0.68f,
-                                         wui::Token::None};
+            // A character selection inside one cell shares the same pale
+            // Selection hue as the cell-range fill and the row hover, so at
+            // plain alpha it blends into them. Nudge the hue slightly toward
+            // the theme's accent and raise opacity just one notch over the
+            // 0.34 cell-range wash -- enough to tell the two apart without
+            // making the text band heavy or obscuring TextPrimary.
+            const wui::Color selAccent =
+                palette.colors[static_cast<int>(wui::Token::Accent)];
+            const wui::Color textSelFill{
+                selBase.r * 0.60f + selAccent.r * 0.40f,
+                selBase.g * 0.60f + selAccent.g * 0.40f,
+                selBase.b * 0.60f + selAccent.b * 0.40f,
+                0.50f, wui::Token::None};
             // A drag inside a single cell selects characters (selAnchor..caret)
             // rather than whole cells; DrawSelectionRows skips table rows, so
             // paint that range here, over the cell background and under the text.
@@ -3422,6 +3785,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     table_ = {};
     tables_.clear();
     langTags_.clear();
+    copyButtons_.clear();
     taskBoxes_.clear();
 
     // Numeric labels keep their number; the definitions are collected below the
@@ -3524,7 +3888,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                     std::max(120.0f, (b.w - kScrollbarW) - pad * 2.0f);
                 const std::string line = state_->buffer.Slice(start, end - start);
                 e.words = LayoutWords(line, start, TextLeft() + avail - e.textLeft,
-                                      e.fontSize, e.weight, &refs);
+                                      e.fontSize, e.weight, &refs, state_->theme);
                 e.pitch = LinePitch(); // the text layout's fixed row pitch
             }
             editRows_.push_back(std::move(e));
@@ -3915,28 +4279,47 @@ std::wstring& FindBarWidget::ActiveText() {
     return activeField_ == Field::Replace ? state_->replaceText : state_->findText;
 }
 
+wui::Rect FindBarWidget::ButtonRect(Button button) const {
+    const wui::Rect b = Bounds();
+    switch (button) {
+        case Button::TabFind:    return {b.x + 8,          b.y + 5,  56, 24};
+        case Button::TabReplace: return {b.x + 70,         b.y + 5,  56, 24};
+        case Button::TabMark:    return {b.x + 132,        b.y + 5,  56, 24};
+        case Button::Regex:      return {b.Right() - 152,  b.y + 5,  112, 24};
+        case Button::Close:      return {b.Right() - 30,   b.y + 5,  24, 24};
+        case Button::Prev:       return {b.Right() - 100,  b.y + 42, 40, 28};
+        case Button::Next:       return {b.Right() - 54,   b.y + 42, 40, 28};
+        case Button::ReplaceOne:
+        case Button::AddMark:    return {b.Right() - 180,  b.y + 80, 80, 28};
+        case Button::ReplaceAll:
+        case Button::RemoveMark: return {b.Right() - 92,   b.y + 80, 80, 28};
+        default:                 return {};
+    }
+}
+
 wui::Rect FindBarWidget::FieldRect(Field field) const {
     const wui::Rect b = Bounds();
-    if (field == Field::Replace) return wui::Rect{b.x + 12, b.y + 80, b.w - 24, 28};
-    return wui::Rect{b.x + 12, b.y + 42, b.w - 24, 28};
+    // Leave the right edge clear for the row's buttons (上一个/下一个 on the
+    // find row, 替换/全部替换 on the replace row) so input text and buttons
+    // never share the same pixels.
+    if (field == Field::Replace)
+        return {b.x + 12, b.y + 80, std::max(60.0f, b.w - 204), 28};
+    return {b.x + 12, b.y + 42, std::max(60.0f, b.w - 120), 28};
 }
 
 FindBarWidget::Button FindBarWidget::Hit(const wui::Point& p) const {
-    const wui::Rect b = Bounds();
-    float x = b.x + 8.0f;
     for (int i = 0; i < 3; ++i) {
-        if (wui::Rect{x, b.y + 5, 56.0f, 24.0f}.Contains(p))
-            return static_cast<Button>(static_cast<int>(Button::TabFind) + i);
-        x += 62.0f;
+        const Button tab = static_cast<Button>(static_cast<int>(Button::TabFind) + i);
+        if (ButtonRect(tab).Contains(p)) return tab;
     }
-    if (wui::Rect{b.Right() - 34, b.y + 5, 26.0f, 24.0f}.Contains(p)) return Button::Close;
-    if (wui::Rect{b.Right() - 152, b.y + 5, 112.0f, 24.0f}.Contains(p)) return Button::Regex;
-    if (wui::Rect{b.Right() - 100, b.y + 42, 40.0f, 28.0f}.Contains(p)) return Button::Prev;
-    if (wui::Rect{b.Right() - 54, b.y + 42, 40.0f, 28.0f}.Contains(p)) return Button::Next;
+    if (ButtonRect(Button::Close).Contains(p)) return Button::Close;
+    if (ButtonRect(Button::Regex).Contains(p)) return Button::Regex;
+    if (ButtonRect(Button::Prev).Contains(p)) return Button::Prev;
+    if (ButtonRect(Button::Next).Contains(p)) return Button::Next;
     if (state_->findTab >= 1) {
-        if (wui::Rect{b.x + 222, b.y + 76, 80.0f, 28.0f}.Contains(p))
+        if (ButtonRect(Button::ReplaceOne).Contains(p))
             return state_->findTab == 1 ? Button::ReplaceOne : Button::AddMark;
-        if (wui::Rect{b.x + 310, b.y + 76, 96.0f, 28.0f}.Contains(p))
+        if (ButtonRect(Button::ReplaceAll).Contains(p))
             return state_->findTab == 1 ? Button::ReplaceAll : Button::RemoveMark;
     }
     return Button::None;
@@ -3950,9 +4333,9 @@ void FindBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                  Token(wui::Token::CardBorder), 1.0f);
 
     const wchar_t* tabs[] = {L"查找", L"替换", L"标记"};
-    float x = b.x + 8.0f;
     for (int i = 0; i < 3; ++i) {
-        const wui::Rect r{x, b.y + 5, 56.0f, 24.0f};
+        const wui::Rect r = ButtonRect(
+            static_cast<Button>(static_cast<int>(Button::TabFind) + i));
         if (state_->findTab == i) {
             ctx.FillRoundRect(r, 5.0f, Token(wui::Token::Accent));
             ctx.DrawText(tabs[i], r, Token(wui::Token::TextOnAccent), 11.5f,
@@ -3961,16 +4344,29 @@ void FindBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             ctx.DrawText(tabs[i], r, Token(wui::Token::TextSecondary), 11.5f,
                          wui::WeightNormal, wui::TextAlign::Center, kUi);
         }
-        x += 62.0f;
     }
 
-    const wui::Rect regexRect{b.Right() - 152, b.y + 5, 112.0f, 24.0f};
+    // Match counter sits on the tab row between the tabs and the regex toggle,
+    // clear of both the find field and the replace row.
+    const std::wstring counter = state_->findMatchCount == 0
+        ? (state_->findText.empty() ? L"输入关键字开始搜索" : L"无匹配")
+        : std::to_wstring(state_->findHit) + L" / " + std::to_wstring(state_->findMatchCount) +
+          (state_->findMarks.empty() ? L"" : L"  标记 " + std::to_wstring(state_->findMarks.size()));
+    const float counterX = b.x + 196.0f;
+    const float counterW = std::max(0.0f, (b.Right() - 160.0f) - counterX);
+    if (counterW > 8.0f) {
+        ctx.DrawText(counter, wui::Rect{counterX, b.y + 5, counterW, 24},
+                     Token(wui::Token::TextSecondary), 11.5f, wui::WeightNormal,
+                     wui::TextAlign::Left, kUi);
+    }
+
+    const wui::Rect regexRect = ButtonRect(Button::Regex);
     ctx.FillRoundRect(regexRect, 5.0f, Token(state_->findRegex
         ? wui::Token::Accent : wui::Token::ControlFill));
     ctx.DrawText(state_->findRegex ? L".* 正则" : L"普通文本", regexRect,
                  Token(state_->findRegex ? wui::Token::TextOnAccent : wui::Token::TextSecondary),
                  11.0f, wui::WeightNormal, wui::TextAlign::Center, kUi);
-    ctx.DrawText(L"✕", wui::Rect{b.Right() - 30, b.y + 5, 24, 24},
+    ctx.DrawText(L"✕", ButtonRect(Button::Close),
                  Token(wui::Token::TextSecondary), 12.0f, wui::WeightNormal,
                  wui::TextAlign::Center, kUi);
 
@@ -3982,6 +4378,15 @@ void FindBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                  Token(wui::Token::TextPrimary), 12.5f, wui::WeightNormal,
                  wui::TextAlign::Left, kUi);
 
+    const wchar_t* nav[] = {L"上一个", L"下一个"};
+    for (int i = 0; i < 2; ++i) {
+        const wui::Rect r = ButtonRect(i == 0 ? Button::Prev : Button::Next);
+        ctx.FillRoundRect(r, 5.0f, Token(wui::Token::CardBackground));
+        ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 5.0f);
+        ctx.DrawText(nav[i], r, Token(wui::Token::TextPrimary), 11.0f,
+                     wui::WeightNormal, wui::TextAlign::Center, kUi);
+    }
+
     if (state_->findTab >= 1) {
         const wui::Rect field = FieldRect(Field::Replace);
         ctx.FillRoundRect(field, 5.0f, Token(wui::Token::ControlFill));
@@ -3991,31 +4396,13 @@ void FindBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                      wui::Rect{field.x + 8, field.y, field.w - 16, field.h},
                      Token(wui::Token::TextPrimary), 12.5f, wui::WeightNormal,
                      wui::TextAlign::Left, kUi);
-    }
 
-    const std::wstring counter = state_->findMatchCount == 0
-        ? (state_->findText.empty() ? L"输入关键字开始搜索" : L"无匹配")
-        : std::to_wstring(state_->findHit) + L" / " + std::to_wstring(state_->findMatchCount) +
-          (state_->findMarks.empty() ? L"" : L"  标记 " + std::to_wstring(state_->findMarks.size()));
-    ctx.DrawText(counter, wui::Rect{b.x + 12, b.y + 76, 210, 28},
-                 Token(wui::Token::TextSecondary), 11.5f, wui::WeightNormal,
-                 wui::TextAlign::Left, kUi);
-
-    const wchar_t* nav[] = {L"上一个", L"下一个"};
-    for (int i = 0; i < 2; ++i) {
-        const wui::Rect r{b.Right() - 100 + i * 46, b.y + 42, 40, 28};
-        ctx.FillRoundRect(r, 5.0f, Token(wui::Token::CardBackground));
-        ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 5.0f);
-        ctx.DrawText(nav[i], r, Token(wui::Token::TextPrimary), 11.0f,
-                     wui::WeightNormal, wui::TextAlign::Center, kUi);
-    }
-
-    if (state_->findTab >= 1) {
         static const wchar_t* kReplaceLabels[] = {L"替换", L"全部替换"};
         static const wchar_t* kMarkLabels[] = {L"标记", L"取消标记"};
         const wchar_t** labels = state_->findTab == 1 ? kReplaceLabels : kMarkLabels;
+        const Button btns[] = {Button::ReplaceOne, Button::ReplaceAll};
         for (int i = 0; i < 2; ++i) {
-            const wui::Rect r{b.x + 222 + i * 88, b.y + 76, 80, 28};
+            const wui::Rect r = ButtonRect(btns[i]);
             ctx.FillRoundRect(r, 5.0f, Token(wui::Token::CardBackground));
             ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 5.0f);
             ctx.DrawText(labels[i], r, Token(wui::Token::TextPrimary), 11.0f,

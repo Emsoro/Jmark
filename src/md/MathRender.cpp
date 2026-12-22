@@ -2,9 +2,12 @@
 #include "MathRender.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
 #include <unordered_map>
 #include <vector>
+
+#include "MicroTexWin32.h"
 
 namespace jrim {
 namespace {
@@ -890,8 +893,51 @@ std::wstring MathToDisplay(const std::wstring& latex, bool multiline) {
     return Trim(Convert(latex, multiline));
 }
 
-void PaintMath(wui::PaintCtx& ctx, const std::wstring& latex, const wui::Rect& rect,
-               const wui::Color& color, float fontSize, bool block) {
+namespace {
+
+// MicroTeX rasterizes at a supersampled size; the bitmap is blitted back down
+// to the logical size so glyph edges stay smooth on 100% and 200% displays.
+constexpr float kMathSuperSample = 2.0f;
+
+uint32_t ArgbOf(const wui::Color& c) {
+    const auto channel = [](float v) {
+        return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+    };
+    return (channel(c.a) << 24) | (channel(c.r) << 16) | (channel(c.g) << 8) | channel(c.b);
+}
+
+// Bounded cache: preview paints on every scroll/hover frame, so re-typesetting
+// the same formula each time would be the single most expensive part of a frame.
+std::unordered_map<std::wstring, MathBitmap>& MathCache() {
+    static std::unordered_map<std::wstring, MathBitmap> cache;
+    return cache;
+}
+
+// Returns the rendered formula at `logicalSize`, or nullptr when MicroTeX cannot
+// typeset it (missing resources, malformed source), in which case the caller
+// falls back to the Unicode-text renderer.
+const MathBitmap* GetMathBitmap(const std::wstring& latex, float logicalSize, uint32_t argb) {
+    std::wstring key = latex;
+    key += L"|";
+    key += std::to_wstring(static_cast<int>(std::lround(logicalSize * 4.0f)));
+    key += L"|";
+    key += std::to_wstring(argb);
+    auto& cache = MathCache();
+    const auto it = cache.find(key);
+    if (it != cache.end()) return &it->second;
+    MathBitmap image;
+    if (!RenderMathBitmap(latex, logicalSize * kMathSuperSample, argb, image)) return nullptr;
+    image.width /= kMathSuperSample;
+    image.height /= kMathSuperSample;
+    image.baseline /= kMathSuperSample;
+    if (cache.size() > 128) cache.clear();
+    return &cache.emplace(std::move(key), std::move(image)).first->second;
+}
+
+// Fallback used when MicroTeX is unavailable: the LaTeX subset translated to
+// Unicode and laid out with the host text engine.
+void PaintMathText(wui::PaintCtx& ctx, const std::wstring& latex, const wui::Rect& rect,
+                   const wui::Color& color, float fontSize, bool block) {
     const std::wstring text = MathToDisplay(latex);
     if (text.empty()) return;
     const float size = block ? fontSize * 1.15f : fontSize;
@@ -926,6 +972,74 @@ void PaintMath(wui::PaintCtx& ctx, const std::wstring& latex, const wui::Rect& r
                      L"Cambria Math");
         y += lineH;
     }
+}
+
+} // namespace
+
+void PaintMath(wui::PaintCtx& ctx, const std::wstring& latex, const wui::Rect& rect,
+               const wui::Color& color, float fontSize, bool block) {
+    const std::wstring expr = Trim(latex);
+    if (expr.empty()) return;
+    const float baseSize = block ? fontSize * 1.15f : fontSize;
+    // A theme token has no concrete colour until a backend resolves it, and the
+    // bitmap cache needs real pixels; callers pass a resolved colour, and an
+    // unresolved token keeps using the text path (the backend resolves it).
+    if (color.token == wui::Token::None) {
+        const uint32_t argb = ArgbOf(color);
+        const MathBitmap* image = GetMathBitmap(expr, baseSize, argb);
+        if (image != nullptr) {
+            // A formula wider than its column shrinks to fit instead of spilling out.
+            // The second lookup may evict the cache, so the first pointer is never
+            // touched again after it.
+            if (rect.w > 1.0f && image->width > rect.w) {
+                const float factor = std::max(0.25f, rect.w / image->width);
+                image = GetMathBitmap(expr, baseSize * factor, argb);
+            }
+            if (image != nullptr && image->width > 0.0f && image->height > 0.0f) {
+                float x = block ? rect.x + (rect.w - image->width) * 0.5f : rect.x;
+                if (block && x < rect.x) x = rect.x;
+                const float y = rect.y + (rect.h - image->height) * 0.5f;
+                ctx.DrawBitmap(&image->bitmap,
+                               wui::Rect{x, y, image->width, image->height});
+                return;
+            }
+        }
+    }
+    PaintMathText(ctx, latex, rect, color, fontSize, block);
+}
+
+bool MeasureInlineMath(const std::wstring& latex, float fontSize, const wui::Color& color,
+                       float* width, float* height) {
+    if (color.token != wui::Token::None) return false;
+    const std::wstring expr = Trim(latex);
+    if (expr.empty()) return false;
+    const MathBitmap* image = GetMathBitmap(expr, fontSize, ArgbOf(color));
+    if (image == nullptr || image->width <= 0.0f || image->height <= 0.0f) return false;
+    if (width != nullptr) *width = image->width;
+    if (height != nullptr) *height = image->height;
+    return true;
+}
+
+void PaintInlineMath(wui::PaintCtx& ctx, const std::wstring& latex, const wui::Rect& rect,
+                     const wui::Color& color, float fontSize) {
+    if (color.token == wui::Token::None) {
+        const std::wstring expr = Trim(latex);
+        if (!expr.empty()) {
+            if (const MathBitmap* image = GetMathBitmap(expr, fontSize, ArgbOf(color))) {
+                if (image->width > 0.0f && image->height > 0.0f) {
+                    const float y = rect.y + (rect.h - image->height) * 0.5f;
+                    ctx.DrawBitmap(&image->bitmap,
+                                   wui::Rect{rect.x, y, image->width, image->height});
+                    return;
+                }
+            }
+        }
+    }
+    // Fallback: the Unicode substitution painted by the host text engine.
+    const std::wstring text = MathToDisplay(latex, false);
+    if (text.empty()) return;
+    ctx.DrawText(text, rect, color, fontSize, wui::WeightNormal, wui::TextAlign::Left,
+                 L"Cambria Math");
 }
 
 } // namespace jrim

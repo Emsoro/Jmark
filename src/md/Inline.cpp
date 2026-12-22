@@ -8,7 +8,6 @@
 
 #include "Core.h"
 #include "HtmlEntities.h"
-#include "MathRender.h"
 
 namespace jrim {
 namespace {
@@ -140,6 +139,9 @@ constexpr unsigned kStrike = 4;
 constexpr unsigned kCode = 8;
 constexpr unsigned kLink = 16;
 constexpr unsigned kHighlight = 32;
+// Inline formula ($...$): `text` carries the raw LaTeX so the painter can
+// typeset it with MicroTeX instead of showing a Unicode approximation.
+constexpr unsigned kMath = 128;
 
 struct Piece {
     std::wstring text;
@@ -748,8 +750,8 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
             if (end < s.size() && end > i + 1) {
                 flush();
                 pieces.push_back(Synthesised(
-                    MathToDisplay(wui::Utf8ToWide(s.substr(i + 1, end - i - 1)), false),
-                    0, i, end + 1));
+                    wui::Utf8ToWide(s.substr(i + 1, end - i - 1)),
+                    kMath, i, end + 1));
                 i = end + 1;
                 continue;
             }
@@ -801,7 +803,9 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
     std::vector<InlineSpan> out;
     for (Piece& p : pieces) {
         if (p.text.empty()) continue;
-        if (!out.empty() && out.back().flags == p.flags) {
+        // Formulas are never merged with a neighbour: two adjacent `$a$$b$`
+        // runs would otherwise concatenate their LaTeX into one wrong formula.
+        if (!out.empty() && out.back().flags == p.flags && (p.flags & kMath) == 0) {
             InlineSpan& back = out.back();
             back.text += p.text;
             back.src.insert(back.src.end(), p.src.begin(), p.src.end());

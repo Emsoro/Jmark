@@ -142,6 +142,68 @@ void DrawCubic(wui::PaintCtx& ctx, wui::Point p0, wui::Point p1, wui::Point p2,
     }
 }
 
+// Soft-elevated card surface: expanding translucent round rects form a diffuse
+// micro-shadow, a 1px hairline defines the edge and a faint top highlight adds
+// the "lifted paper" sheen. Uses only basic PaintCtx primitives so the D2D,
+// software raster and headless recording backends all render the same way.
+void PaintSoftCard(wui::PaintCtx& ctx, const wui::Rect& r, float radius,
+                   const wui::Color& fill, const wui::Color& border,
+                   const MermaidStyle& style, float shadowScale = 1.0f,
+                   bool topHighlight = true) {
+    if (style.shadow.a > 0.0f && style.shadowSpread > 0.0f && shadowScale > 0.0f) {
+        constexpr int kLayers = 5;
+        for (int i = kLayers; i >= 1; --i) {
+            const float spread = style.shadowSpread * shadowScale *
+                                 static_cast<float>(i) / static_cast<float>(kLayers);
+            wui::Color layer = style.shadow;
+            // Wide faint halo outside, slightly denser closer to the card.
+            layer.a = style.shadow.a * (0.10f + 0.06f * static_cast<float>(kLayers - i));
+            ctx.FillRoundRect(wui::Rect{r.x - spread, r.y + style.shadowOffsetY - spread,
+                                        r.w + 2.0f * spread, r.h + 2.0f * spread},
+                              radius + spread, layer);
+        }
+    }
+    ctx.FillRoundRect(r, radius, fill);
+    if (border.a > 0.0f) ctx.StrokeRect(r, border, 1.0f, radius);
+    if (topHighlight && style.highlight.a > 0.0f && r.w > radius * 2.0f + 8.0f) {
+        ctx.DrawLine({r.x + radius, r.y + 0.75f},
+                     {r.Right() - radius, r.y + 0.75f}, style.highlight, 1.0f);
+    }
+}
+
+// Diamond vertices clockwise from the top, for FillPolygon.
+void DiamondPoints(const wui::Rect& r, wui::Point (&pts)[4]) {
+    pts[0] = {r.x + r.w * 0.5f, r.y};
+    pts[1] = {r.Right(), r.y + r.h * 0.5f};
+    pts[2] = {r.x + r.w * 0.5f, r.Bottom()};
+    pts[3] = {r.x, r.y + r.h * 0.5f};
+}
+
+// Diamond decision node with the same soft-elevated card treatment.
+void PaintSoftDiamond(wui::PaintCtx& ctx, const wui::Rect& r,
+                      const wui::Color& fill, const wui::Color& border,
+                      const MermaidStyle& style) {
+    wui::Point pts[4];
+    if (style.shadow.a > 0.0f && style.shadowSpread > 0.0f) {
+        constexpr int kLayers = 5;
+        for (int i = kLayers; i >= 1; --i) {
+            const float spread = style.shadowSpread * static_cast<float>(i) /
+                                 static_cast<float>(kLayers);
+            wui::Color layer = style.shadow;
+            layer.a = style.shadow.a * (0.10f + 0.06f * static_cast<float>(kLayers - i));
+            DiamondPoints(wui::Rect{r.x - spread, r.y + style.shadowOffsetY - spread,
+                                    r.w + 2.0f * spread, r.h + 2.0f * spread}, pts);
+            ctx.FillPolygon(pts, 4, layer);
+        }
+    }
+    DiamondPoints(r, pts);
+    ctx.FillPolygon(pts, 4, fill);
+    ctx.DrawLine(pts[0], pts[1], border, 1.0f);
+    ctx.DrawLine(pts[1], pts[2], border, 1.0f);
+    ctx.DrawLine(pts[2], pts[3], border, 1.0f);
+    ctx.DrawLine(pts[3], pts[0], border, 1.0f);
+}
+
 // --- flowchart parsing -----------------------------------------------------
 struct NodeRef {
     std::wstring id;
@@ -852,7 +914,6 @@ void LayoutGantt(MermaidGraph& graph, float maxWidth, const MermaidMeasure& meas
 float PaintFlowchart(wui::PaintCtx& ctx, const MermaidGraph& graph,
                      const wui::Rect& rect, const MermaidStyle& style) {
     if (!graph.valid || graph.nodes.empty()) return 0.0f;
-    ctx.FillRoundRect(rect, 8.0f, style.paper);
     const float ox = rect.x + 10.0f;
     const float oy = rect.y + 10.0f;
 
@@ -920,25 +981,15 @@ float PaintFlowchart(wui::PaintCtx& ctx, const MermaidGraph& graph,
         const bool focal = i == focalNode;
         const wui::Color fill = focal ? style.accentTint
             : node.shape == MermaidShape::Oval ? style.terminalFill : style.nodeFill;
-        const wui::Color border = focal ? style.accent
-            : node.shape == MermaidShape::Oval ? style.rule : style.ink;
+        const wui::Color border = focal ? style.accent : style.cardBorder;
 
         if (node.shape == MermaidShape::Diamond) {
-            const wui::Point top{r.x + r.w * 0.5f, r.y};
-            const wui::Point right{r.Right(), r.y + r.h * 0.5f};
-            const wui::Point bottom{r.x + r.w * 0.5f, r.Bottom()};
-            const wui::Point left{r.x, r.y + r.h * 0.5f};
-            ctx.DrawLine(top, right, border, 1.0f);
-            ctx.DrawLine(right, bottom, border, 1.0f);
-            ctx.DrawLine(bottom, left, border, 1.0f);
-            ctx.DrawLine(left, top, border, 1.0f);
+            PaintSoftDiamond(ctx, r, style.nodeFill, style.cardBorder, style);
         } else if (node.shape == MermaidShape::Oval) {
             const float radius = r.h * 0.42f;
-            ctx.FillRoundRect(r, radius, fill);
-            ctx.StrokeRect(r, border, 1.0f, radius);
+            PaintSoftCard(ctx, r, radius, fill, border, style, 0.7f, false);
         } else {
-            ctx.FillRoundRect(r, 6.0f, fill);
-            ctx.StrokeRect(r, border, 1.0f, 6.0f);
+            PaintSoftCard(ctx, r, 10.0f, fill, border, style);
         }
         ctx.DrawText(node.label, r, style.ink, 12.0f,
                      wui::WeightSemiBold, wui::TextAlign::Center, L"Segoe UI");
@@ -966,8 +1017,7 @@ void PaintSequence(wui::PaintCtx& ctx, const MermaidGraph& graph, const wui::Rec
     // Participant boxes.
     for (const auto& actor : graph.actors) {
         const wui::Rect r{ox + actor.x - actor.w * 0.5f, oy + headerY, actor.w, actorH};
-        ctx.FillRoundRect(r, 6.0f, style.nodeFill);
-        ctx.StrokeRect(r, style.ink, 1.0f, 6.0f);
+        PaintSoftCard(ctx, r, 8.0f, style.nodeFill, style.cardBorder, style);
         ctx.DrawText(actor.label, r, style.ink, 12.0f, wui::WeightSemiBold,
                      wui::TextAlign::Center, L"Segoe UI");
     }
@@ -1028,18 +1078,15 @@ void PaintMindmap(wui::PaintCtx& ctx, const MermaidGraph& graph, const wui::Rect
         const wui::Rect r{ox + node.x, oy + node.y, node.w, node.h};
         if (node.depth == 0) {
             const float radius = r.h * 0.5f;
-            ctx.FillRoundRect(r, radius, style.accentTint);
-            ctx.StrokeRect(r, style.accent, 1.5f, radius);
+            PaintSoftCard(ctx, r, radius, style.accentTint, style.accent, style, 0.8f, false);
             ctx.DrawText(node.label, r, style.ink, 13.0f, wui::WeightSemiBold,
                          wui::TextAlign::Center, L"Segoe UI");
         } else if (node.depth == 1) {
-            ctx.FillRoundRect(r, 8.0f, style.nodeFill);
-            ctx.StrokeRect(r, style.ink, 1.0f, 8.0f);
+            PaintSoftCard(ctx, r, 10.0f, style.nodeFill, style.cardBorder, style);
             ctx.DrawText(node.label, r, style.ink, 12.0f, wui::WeightSemiBold,
                          wui::TextAlign::Center, L"Segoe UI");
         } else {
-            ctx.FillRoundRect(r, 8.0f, style.terminalFill);
-            ctx.StrokeRect(r, style.rule, 1.0f, 8.0f);
+            PaintSoftCard(ctx, r, 8.0f, style.terminalFill, style.cardBorder, style, 0.7f);
             ctx.DrawText(node.label, r, style.ink, 12.0f, wui::WeightNormal,
                          wui::TextAlign::Center, L"Segoe UI");
         }
@@ -1061,7 +1108,9 @@ void PaintGantt(wui::PaintCtx& ctx, const MermaidGraph& graph, const wui::Rect& 
                      wui::WeightSemiBold, wui::TextAlign::Left, L"Segoe UI");
     }
     const float headerY = oy + graph.ganttHeaderY;
-    ctx.FillRoundRect(wui::Rect{ox, headerY, totalW, kHeaderH}, 4.0f, style.terminalFill);
+    const wui::Rect headerRect{ox, headerY, totalW, kHeaderH};
+    ctx.FillRoundRect(headerRect, 6.0f, style.terminalFill);
+    ctx.StrokeRect(headerRect, style.cardBorder, 1.0f, 6.0f);
     ctx.DrawText(L"任务", wui::Rect{ox + 8.0f, headerY, labelW - 12.0f, kHeaderH},
                  style.muted, 10.5f, wui::WeightSemiBold, wui::TextAlign::Left, L"Segoe UI");
 
@@ -1130,7 +1179,8 @@ void PaintGantt(wui::PaintCtx& ctx, const MermaidGraph& graph, const wui::Rect& 
         const float w = std::max(6.0f, task.durationDays * dayW - 4.0f);
         const float y = oy + task.y + 6.0f;
         const float h = task.h - 12.0f;
-        ctx.FillRoundRect(wui::Rect{x, y, w, h}, 4.0f, style.accent);
+        PaintSoftCard(ctx, wui::Rect{x, y, w, h}, 5.0f, style.accent,
+                      style.accent, style, 0.5f, false);
         if (w >= 44.0f && task.durationDays > 0) {
             const std::wstring text = std::to_wstring(task.durationDays) + L"d";
             ctx.DrawText(text, wui::Rect{x, y, w, h}, style.paper, 10.0f,
@@ -1142,11 +1192,11 @@ void PaintGantt(wui::PaintCtx& ctx, const MermaidGraph& graph, const wui::Rect& 
 } // namespace
 
 MermaidStyle DiagramDesignLightStyle() {
-    const auto rgb = [](unsigned hex) {
+    const auto rgb = [](unsigned hex, float alpha = 1.0f) {
         return wui::Color{static_cast<float>((hex >> 16) & 0xFF) / 255.0f,
                           static_cast<float>((hex >> 8) & 0xFF) / 255.0f,
                           static_cast<float>(hex & 0xFF) / 255.0f,
-                          1.0f, wui::Token::None};
+                          alpha, wui::Token::None};
     };
     MermaidStyle style;
     style.paper = rgb(0xF5F5F5);        // white-smoke
@@ -1157,15 +1207,46 @@ MermaidStyle DiagramDesignLightStyle() {
     style.accentTint = rgb(0xF7E9E4);   // accent @ 8% over paper
     style.nodeFill = rgb(0xFFFFFF);     // backend white
     style.terminalFill = rgb(0xF0F0F0); // external, ink @ 3-5%
+    style.cardBorder = rgb(0xE2E5EB);   // hairline card edge
+    style.shadow = rgb(0x1F2430, 0.06f);// soft cool-slate micro-shadow
+    style.highlight = rgb(0xFFFFFF, 0.90f); // inner top-edge sheen
+    style.shadowSpread = 3.0f;
+    style.shadowOffsetY = 1.5f;
+    return style;
+}
+
+MermaidStyle ThemeLightMermaidStyle(const wui::ThemePalette& palette, wui::Color canvas) {
+    const auto at = [&](wui::Token t) {
+        return wui::ResolveColor(wui::Color{0.0f, 0.0f, 0.0f, 1.0f, t}, palette);
+    };
+    const auto mix = [](const wui::Color& a, const wui::Color& b, float t) {
+        return wui::Color{a.r + (b.r - a.r) * t,
+                          a.g + (b.g - a.g) * t,
+                          a.b + (b.b - a.b) * t, 1.0f, wui::Token::None};
+    };
+    MermaidStyle style;
+    style.paper = canvas;                            // theme's code/diagram surface
+    style.ink = at(wui::Token::TextPrimary);
+    style.muted = at(wui::Token::TextSecondary);
+    style.rule = at(wui::Token::CardBorder);
+    style.accent = at(wui::Token::Accent);
+    style.accentTint = mix(canvas, style.accent, 0.10f); // soft accent wash over canvas
+    style.nodeFill = at(wui::Token::CardBackground);     // white card lifted off canvas
+    style.terminalFill = mix(canvas, style.nodeFill, 0.55f);
+    style.cardBorder = at(wui::Token::CardBorder);
+    style.shadow = wui::Color{0.12f, 0.14f, 0.19f, 0.06f, wui::Token::None};
+    style.highlight = wui::Color{1.0f, 1.0f, 1.0f, 0.90f, wui::Token::None};
+    style.shadowSpread = 3.0f;
+    style.shadowOffsetY = 1.5f;
     return style;
 }
 
 MermaidStyle DiagramDesignDarkStyle() {
-    const auto rgb = [](unsigned hex) {
+    const auto rgb = [](unsigned hex, float alpha = 1.0f) {
         return wui::Color{static_cast<float>((hex >> 16) & 0xFF) / 255.0f,
                           static_cast<float>((hex >> 8) & 0xFF) / 255.0f,
                           static_cast<float>(hex & 0xFF) / 255.0f,
-                          1.0f, wui::Token::None};
+                          alpha, wui::Token::None};
     };
     MermaidStyle style;
     // Same couture palette as the Obsidian editor theme: black paper, ivory ink,
@@ -1178,6 +1259,11 @@ MermaidStyle DiagramDesignDarkStyle() {
     style.accentTint = rgb(0x453A26);
     style.nodeFill = rgb(0x232019);
     style.terminalFill = rgb(0x201E1A);
+    style.cardBorder = rgb(0x4A4336);
+    style.shadow = rgb(0x000000, 0.18f);
+    style.highlight = rgb(0xF5F0E8, 0.10f);
+    style.shadowSpread = 3.5f;
+    style.shadowOffsetY = 1.5f;
     return style;
 }
 
@@ -1222,12 +1308,14 @@ void LayoutMermaid(MermaidGraph& graph, float maxWidth, const MermaidMeasure& me
 float PaintMermaid(wui::PaintCtx& ctx, const MermaidGraph& graph,
                    const wui::Rect& rect, const MermaidStyle& style) {
     if (!graph.valid) return 0.0f;
-    if (graph.kind == MermaidKind::Flowchart) {
-        return PaintFlowchart(ctx, graph, rect, style);
-    }
-    if (graph.width <= 0.0f || graph.height <= 0.0f) return 0.0f;
-    ctx.FillRoundRect(rect, 8.0f, style.paper);
+    if (graph.kind == MermaidKind::Flowchart && graph.nodes.empty()) return 0.0f;
+    if (graph.kind != MermaidKind::Flowchart &&
+        (graph.width <= 0.0f || graph.height <= 0.0f)) return 0.0f;
+    PaintSoftCard(ctx, rect, 12.0f, style.paper, style.cardBorder, style, 1.2f);
     switch (graph.kind) {
+        case MermaidKind::Flowchart:
+            PaintFlowchart(ctx, graph, rect, style);
+            break;
         case MermaidKind::Sequence:
             PaintSequence(ctx, graph, rect, style);
             break;
@@ -1236,8 +1324,6 @@ float PaintMermaid(wui::PaintCtx& ctx, const MermaidGraph& graph,
             break;
         case MermaidKind::Gantt:
             PaintGantt(ctx, graph, rect, style);
-            break;
-        case MermaidKind::Flowchart:
             break;
     }
     return graph.height + 20.0f;

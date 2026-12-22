@@ -31,7 +31,17 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.3.10.0";
+constexpr wchar_t kAppVersion[] = L"2.4.0.0";
+
+// Name of the built-in example document. Edits to it are auto-saved next to
+// the executable under this name, so they survive without touching draft.json.
+constexpr wchar_t kDemoFileName[] = L"Jmark 使用示例.md";
+
+std::wstring ExeDir() {
+    wchar_t module[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, module, MAX_PATH);
+    return std::filesystem::path(module).parent_path().wstring();
+}
 
 std::wstring StartupPath() {
     int argc = 0;
@@ -44,23 +54,6 @@ std::wstring StartupPath() {
         LocalFree(argv);
     }
     return path;
-}
-
-std::wstring FindSample() {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (fs::exists(L"JmarkSample.md", ec)) return L"JmarkSample.md";
-    wchar_t module[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, module, MAX_PATH);
-    const fs::path candidate = fs::path(module).parent_path() / "JmarkSample.md";
-    if (fs::exists(candidate, ec)) return candidate.wstring();
-    return {};
-}
-
-std::string ReadSample(const std::wstring& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return {};
-    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
 size_t TableCellOffset(const std::string& text, size_t line, size_t col) {
@@ -452,6 +445,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         savedRevision = state->doc.revision;
     };
 
+    auto isDemoDoc = [](const AppState& s) {
+        return s.filePath.empty() && s.fileName == kDemoFileName;
+    };
+
+    // The built-in example has no backing file. As soon as it is edited, save
+    // the content next to the executable (not to draft.json) so edits are easy
+    // to find and survive; writes happen on the same idle auto-save cadence as
+    // file-backed tabs, not only on close.
+    auto saveDemoNow = [&]() {
+        if (state->showWelcome || state->buffer.Size() == 0) return;
+        const std::wstring target = ExeDir() + L"\\" + std::wstring(kDemoFileName);
+        if (!WriteTextAtomic(target, state->buffer.Snapshot())) return;
+        state->dirty = false;
+        if (activeTab < tabs.size()) {
+            tabs[activeTab] = state->Capture();
+            tabs[activeTab].dirty = false;
+        }
+        ClearDraft();
+        syncTabs();
+        savedRevision = state->doc.revision;
+    };
+
     // Auto mode: file-backed tabs are written to disk after a short idle delay.
     // Untitled tabs keep only the local draft; no dialog interrupts editing or exit.
     auto autoSaveNow = [&]() {
@@ -466,7 +481,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (activeTab < tabs.size()) state->dirty = tabs[activeTab].dirty;
         if (changed) syncTabs();
         if (state->dirty && !state->showWelcome && state->buffer.Size() != 0) {
-            saveDraftNow();
+            if (isDemoDoc(*state)) saveDemoNow();
+            else saveDraftNow();
         } else if (!state->dirty && !state->showWelcome) {
             ClearDraft();
         }
@@ -639,12 +655,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     };
 
     auto openDemo = [&]() {
-        const std::wstring sample = FindSample();
+        // Always show the built-in example document, never a JmarkSample.md
+        // lying next to the executable or in the current working directory.
         state->filePath.clear();
-        state->fileName = L"Jmark 使用示例.md";
-        state->SetText(sample.empty() ? DemoMarkdown() : ReadSample(sample));
+        state->fileName = kDemoFileName;
+        state->SetText(DemoMarkdown());
         state->showWelcome = false;
-        state->mode = Mode::Split;
+        state->mode = Mode::Preview;
         if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
         setSidebarRootFromState();
         syncTabs();

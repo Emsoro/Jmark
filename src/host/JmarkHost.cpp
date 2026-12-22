@@ -180,6 +180,25 @@ public:
                 D2D1::Point2F(r.x + r.w * 0.5f, r.y + r.h * 0.5f), r.w * 0.5f, r.h * 0.5f), b);
         }
     }
+    void FillPolygon(const wui::Point* pts, size_t count, const wui::Color& c) override {
+        auto* b = Brush(Tint(wui::ResolveColor(c, palette_)));
+        if (!b || !pts || count < 3) return;
+        ComPtr<ID2D1Factory> factory;
+        app_.target->GetFactory(factory.GetAddressOf());
+        if (!factory) return;
+        ComPtr<ID2D1PathGeometry> geometry;
+        if (FAILED(factory->CreatePathGeometry(geometry.GetAddressOf()))) return;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(geometry->Open(sink.GetAddressOf()))) return;
+        std::vector<D2D1_POINT_2F> dpts(count);
+        for (size_t i = 0; i < count; ++i) dpts[i] = D2D1::Point2F(pts[i].x, pts[i].y);
+        sink->SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+        sink->BeginFigure(dpts[0], D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLines(dpts.data() + 1, static_cast<UINT32>(count - 1));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (FAILED(sink->Close())) return;
+        app_.target->FillGeometry(geometry.Get(), b);
+    }
     void DrawLine(const wui::Point& a, const wui::Point& b, const wui::Color& c,
                   float width) override {
         if (auto* brush = Brush(Tint(wui::ResolveColor(c, palette_)))) {
@@ -210,7 +229,7 @@ public:
     }
     void DrawText(const std::wstring& text, const wui::Rect& r, const wui::Color& c,
                   float fontSize, int weight, wui::TextAlign align,
-                  const std::wstring& family) override {
+                  const std::wstring& family, bool italic = false) override {
         auto* b = Brush(Tint(wui::ResolveColor(c, palette_)));
         auto* f = Format(fontSize, weight, family);
         if (!b || !f || text.empty()) return;
