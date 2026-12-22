@@ -31,7 +31,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.3.9.0";
+constexpr wchar_t kAppVersion[] = L"2.3.10.0";
 
 std::wstring StartupPath() {
     int argc = 0;
@@ -178,6 +178,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     state->theme = settings.theme;
     state->mode = settings.mode;
     state->splitRatio = settings.splitRatio;
+    state->fontScale = std::clamp(settings.fontScale, AppState::kMinFontScale,
+                                  AppState::kMaxFontScale);
     std::vector<RecentEntry> recent = LoadRecent();
 
     const std::wstring startup = StartupPath();
@@ -260,6 +262,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         out.theme = state->theme;
         out.mode = state->mode;
         out.splitRatio = state->splitRatio;
+        out.fontScale = state->fontScale;
         out.activeTab = activeTab;
         out.sidebarOpen = state->sidebarOpen;
         out.sidebarPage = state->sidebarPage;
@@ -1392,6 +1395,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     JmarkHost::Options options;
     options.title = L"Jmark — 原生 Markdown 编辑器";
     options.theme = [state]() { return state->theme; };
+    options.onFontZoom = [&](float steps) {
+        if (!state->ZoomFont(steps)) return;
+        root->Invalidate(wui::AffectsMeasure | wui::AffectsRender);
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
     options.onDropFile = [&](const std::wstring& path) {
         std::wstring ext = std::filesystem::path(path).extension().wstring();
         std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) {

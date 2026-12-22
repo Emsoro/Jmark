@@ -94,6 +94,9 @@ struct AppState {
     // Status bar: click the leading mode chip to fold away the right-hand
     // metrics (characters / blocks / timings). Persisted across sessions.
     bool statusMetricsVisible = true;
+    // Ctrl + wheel zoom for the source editor and the preview. Global (not per
+    // tab) so switching documents does not change the reading size.
+    float fontScale = 1.0f;
 
     size_t caret = 0;
     size_t selAnchor = static_cast<size_t>(-1);
@@ -165,6 +168,10 @@ struct AppState {
     // edit goes through EditAt so undo, dirty state and find offsets follow;
     // returns false when the block is not code or the fence would not change.
     bool SetCodeLanguage(size_t blockIndex, const std::string& language);
+    // Toggles a task list item's `[ ]` / `[x]` marker in the source buffer.
+    // Goes through EditAt so undo, dirty state and find offsets follow; returns
+    // false when the block is not a task or its marker is not recognised.
+    bool ToggleTask(size_t blockIndex);
 
     bool OpenFile(const std::wstring& path);
     bool SaveFile(const std::wstring& path);
@@ -195,7 +202,23 @@ struct AppState {
     static constexpr float kPreviewRowGap = 6.0f;
     static constexpr float kPreviewRowHeight = kPreviewLinePitch + kPreviewRowGap;
 
+    static constexpr float kMinFontScale = 0.7f;
+    static constexpr float kMaxFontScale = 2.5f;
+    static constexpr float kFontScaleStep = 0.1f;
+
+    float Scale(float base) const { return base * fontScale; }
+    float LineHeight() const { return kLineHeight * fontScale; }
+    float PreviewLinePitch() const { return kPreviewLinePitch * fontScale; }
+    float PreviewRowGap() const { return kPreviewRowGap * fontScale; }
+    float PreviewRowHeight() const { return PreviewLinePitch() + PreviewRowGap(); }
+    // Clamps and applies a new zoom factor, rebuilding cached row heights.
+    // Returns false if the scale did not change.
+    bool SetFontScale(float scale);
+    // `steps` is the number of mouse-wheel notches (positive = larger text).
+    bool ZoomFont(float steps);
+
 private:
+    void ApplyBlockRowHeight(const Block& b);
     void InvalidateFrom(size_t firstLine);
     // Keeps findMatches/findMarks in step with an edit so replace/jump never
     // lands on a stale offset.

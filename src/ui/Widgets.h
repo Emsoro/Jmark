@@ -130,6 +130,10 @@ private:
     void SelectAll();
     void InsertText(const std::string& utf8);
 
+    float S(float base) const { return state_->Scale(base); }
+    float LineH() const { return state_->LineHeight(); }
+    float PreviewTopPad() const { return S(10.0f); }
+
     std::shared_ptr<AppState> state_;
     mutable std::vector<WrapRow> wrapRows_;
     // Advance widths are pure metrics; the map is dropped wholesale once it grows
@@ -137,6 +141,7 @@ private:
     mutable std::unordered_map<wchar_t, float> glyphWidths_;
     static constexpr size_t kMaxGlyphWidths = 4096;
     mutable float wrapWidth_ = -1.0f;
+    mutable float wrapFontScale_ = -1.0f;
     mutable unsigned long long wrapRevision_ = ~0ULL;
     mutable size_t wrapBufferSize_ = 0;
     mutable size_t wrapLineCount_ = 0;
@@ -209,6 +214,11 @@ private:
         size_t block = static_cast<size_t>(-1);
         wui::Rect rect{};
     };
+    // Painted clickable task checkbox; stores the block index and its box.
+    struct TaskBox {
+        size_t block = static_cast<size_t>(-1);
+        wui::Rect rect{};
+    };
     struct EditRow {
         size_t line = 0;
         size_t contentStart = 0; // absolute offset after block marker
@@ -263,6 +273,7 @@ private:
     // Language pill: painted per code block, hit-tested for click / right-click.
     void DrawLanguageTag(wui::PaintCtx& ctx, const Block& block, float rightX, float topY);
     size_t LangTagAt(float x, float y) const;
+    size_t TaskBoxAt(float x, float y) const;
     float ContentHeight() const;
     void ApplyScroll(float value);
     // Footnotes are scanned incrementally as the parser appends blocks. A
@@ -309,6 +320,12 @@ private:
     void SyncCaretView();
     void DrawSelectionRows(wui::PaintCtx& ctx, const wui::ThemePalette& palette) const;
 
+    float S(float base) const { return state_->Scale(base); }
+    float LineH() const { return state_->LineHeight(); }
+    float LinePitch() const { return state_->PreviewLinePitch(); }
+    float RowGap() const { return state_->PreviewRowGap(); }
+    float RowHeight() const { return state_->PreviewRowHeight(); }
+
     std::shared_ptr<AppState> state_;
     // Images are cached by path, but a document that scrolls through hundreds of
     // them would otherwise hold every decoded bitmap until the tab closes. The
@@ -322,6 +339,8 @@ private:
     std::vector<TableGeom> tables_;
     std::vector<LangTag> langTags_;
     size_t hoverLang_ = static_cast<size_t>(-1);
+    std::vector<TaskBox> taskBoxes_;
+    size_t hoverTask_ = static_cast<size_t>(-1);
     bool scrolling_ = false;
     bool selecting_ = false;
     // A drag that crossed a cell border is a cell-range drag from then on,

@@ -210,9 +210,9 @@ public:
     }
     void DrawText(const std::wstring& text, const wui::Rect& r, const wui::Color& c,
                   float fontSize, int weight, wui::TextAlign align,
-                  const std::wstring& family, bool italic = false) override {
+                  const std::wstring& family) override {
         auto* b = Brush(Tint(wui::ResolveColor(c, palette_)));
-        auto* f = Format(fontSize, weight, family, italic);
+        auto* f = Format(fontSize, weight, family);
         if (!b || !f || text.empty()) return;
         f->SetTextAlignment(align == wui::TextAlign::Center ? DWRITE_TEXT_ALIGNMENT_CENTER
                             : align == wui::TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING
@@ -267,19 +267,16 @@ private:
                 D2D1::ColorF(c.r, c.g, c.b, c.a), brush.GetAddressOf()))) return nullptr;
         return app_.brushes.emplace(key, brush).first->second.Get();
     }
-    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family,
-                              bool italic = false) {
+    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family) {
         const std::wstring key = std::to_wstring(static_cast<int>(fontSize * 4)) + L"/" +
-                                 std::to_wstring(weight) + L"/" + family +
-                                 (italic ? L"/i" : L"/n");
+                                 std::to_wstring(weight) + L"/" + family;
         auto it = app_.formats.find(key);
         if (it != app_.formats.end()) return it->second.Get();
         ComPtr<IDWriteTextFormat> format;
         if (FAILED(app_.dwrite->CreateTextFormat(
                 family.empty() ? L"Segoe UI" : family.c_str(), nullptr,
                 static_cast<DWRITE_FONT_WEIGHT>(wui::FontWeightToDWrite(weight)),
-                italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
                 format.GetAddressOf()))) return nullptr;
         format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         return app_.formats.emplace(key, format).first->second.Get();
@@ -1049,6 +1046,15 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wui::Widget* target = self->Hit(pt.x, pt.y);
         if (!target) target = self->root_.get();
         const int notches = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
+        // Ctrl + wheel over either text surface changes the font size instead
+        // of scrolling; other wheels and targets keep the normal behaviour.
+        if ((GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) && self->options_.onFontZoom &&
+            (dynamic_cast<SourceEditorWidget*>(target) ||
+             dynamic_cast<PreviewWidget*>(target))) {
+            self->options_.onFontZoom(static_cast<float>(notches));
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (target && target->OnPointerWheel(static_cast<float>(notches) * 3.0f)) {
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;

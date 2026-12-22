@@ -241,6 +241,10 @@ PersistSettings DeserializeSettings(const std::string& text) {
     if (theme >= 0 && theme <= 6) result.theme = static_cast<Theme>(theme);
     const double ratio = root.NumberOr("splitRatio", 0.52);
     if (ratio >= 0.15 && ratio <= 0.85) result.splitRatio = static_cast<float>(ratio);
+    const double zoom = root.NumberOr("fontScale", 1.0);
+    result.fontScale = static_cast<float>(std::clamp(zoom,
+        static_cast<double>(AppState::kMinFontScale),
+        static_cast<double>(AppState::kMaxFontScale)));
     result.activeTab = static_cast<size_t>(std::max(0.0, root.NumberOr("activeTab", 0)));
     result.sidebarOpen = root.BoolOr("sidebarOpen", false);
     result.sidebarPage = static_cast<int>(std::clamp(root.NumberOr("sidebarPage", 0),
@@ -284,6 +288,7 @@ std::string SerializeSettings(const PersistSettings& settings) {
     std::string json = "{\n  \"theme\": " + std::to_string(static_cast<int>(settings.theme)) +
         ",\n  \"mode\": " + std::to_string(static_cast<int>(settings.mode)) +
         ",\n  \"splitRatio\": " + std::to_string(settings.splitRatio) +
+        ",\n  \"fontScale\": " + std::to_string(settings.fontScale) +
         ",\n  \"activeTab\": " + std::to_string(settings.activeTab) +
         ",\n  \"sidebarOpen\": " + (settings.sidebarOpen ? "true" : "false") +
         ",\n  \"sidebarPage\": " + std::to_string(settings.sidebarPage) +

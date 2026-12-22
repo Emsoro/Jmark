@@ -96,7 +96,7 @@ private:
 class NonAdditiveTextService final : public wui::ITextService {
 public:
     wui::Size Measure(const std::wstring& text, float fontSize, int weight,
-                      const std::wstring&, bool italic = false) override {
+                      const std::wstring&) override {
         float units = 0;
         for (wchar_t c : text) units += (c >= 0x2E80) ? 2.0f : 1.0f;
         float w = units * fontSize * 0.55f;
@@ -2614,9 +2614,11 @@ TEST("workspace: each file keeps its own view mode across save/load") {
     saved.tabModes = {Mode::Source, Mode::Preview, Mode::Split};
     saved.statusMetricsVisible = false;
     saved.sidebarRoot = L"D:\\docs\\项目";
+    saved.fontScale = 1.4f;
 
     const PersistSettings loaded = DeserializeSettings(SerializeSettings(saved));
     CHECK_EQ(loaded.sidebarRoot, saved.sidebarRoot);
+    CHECK_NEAR(loaded.fontScale, 1.4f, 0.001f);
     CHECK_EQ(loaded.tabPaths.size(), loaded.tabModes.size());
     CHECK_EQ(static_cast<int>(loaded.tabModes[0]), static_cast<int>(Mode::Source));
     CHECK_EQ(static_cast<int>(loaded.tabModes[1]), static_cast<int>(Mode::Preview));
@@ -2635,6 +2637,31 @@ TEST("workspace: each file keeps its own view mode across save/load") {
     CHECK_EQ(odd.tabModes.size(), static_cast<size_t>(3));
     CHECK_EQ(static_cast<int>(odd.tabModes[1]), static_cast<int>(Mode::Split));
     CHECK_EQ(static_cast<int>(odd.tabModes[2]), static_cast<int>(Mode::Split));
+    CHECK_NEAR(DeserializeSettings("{\"fontScale\":99}").fontScale,
+               AppState::kMaxFontScale, 0.001f);
+    CHECK_NEAR(DeserializeSettings("{\"fontScale\":-1}").fontScale,
+               AppState::kMinFontScale, 0.001f);
+}
+
+TEST("state: font zoom rescales rows and clamps") {
+    auto state = MakeState("a\n\n# H\n");
+    state->ParseBudget(10000, 500.0);
+    const float pitch = state->PreviewLinePitch();
+    const float total = state->rows.Total();
+
+    CHECK(state->ZoomFont(1.0f));
+    CHECK_NEAR(state->fontScale, 1.1f, 0.001f);
+    CHECK(state->PreviewLinePitch() > pitch);
+    CHECK(state->rows.Total() > total);
+
+    CHECK(state->ZoomFont(-1.0f));
+    CHECK_NEAR(state->fontScale, 1.0f, 0.001f);
+    CHECK_NEAR(state->rows.Total(), total, 0.01f);
+
+    for (int i = 0; i < 50; ++i) state->ZoomFont(1.0f);
+    CHECK_NEAR(state->fontScale, AppState::kMaxFontScale, 0.001f);
+    for (int i = 0; i < 50; ++i) state->ZoomFont(-1.0f);
+    CHECK_NEAR(state->fontScale, AppState::kMinFontScale, 0.001f);
 }
 
 // ===========================================================================
@@ -3460,6 +3487,23 @@ TEST("preview render: closing ATX hashes are not painted as title text") {
     CHECK(!Contains(recorder.Text(), "text \"标题 ##\""));
 }
 
+TEST("preview render: ordered list items show their numbers instead of bullets") {
+    InstallServices();
+    auto state = MakeState("1. 第一项\n2. 第二项\n3. 第三项\n");
+    state->mode = Mode::Preview;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 600.0f});
+    preview.ForceLayout(wui::Size{640.0f, 600.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    const std::string ops = recorder.Text();
+    CHECK(Contains(ops, "text \"1.\""));
+    CHECK(Contains(ops, "text \"2.\""));
+    CHECK(Contains(ops, "text \"3.\""));
+    CHECK(Contains(ops, "text \"第一项\""));
+    CHECK(!Contains(ops, "text \"·\""));
+}
+
 TEST("table: copied text and copied cells are classified separately") {
     using jrim::ClipboardKind;
     CHECK(ClipboardKindOf(L"甲乙", false, L"甲乙") == ClipboardKind::Text);
@@ -3613,6 +3657,177 @@ TEST("inline: links, reference links, autolinks and footnote refs") {
     CHECK(InlineDebug("see https://example.com now") ==
           "[see :0][https://example.com:16][ now:0]");
     CHECK(InlineDebug("[^note]", &refs) == "[[3]:64]");
+}
+
+TEST("preview: consecutive quote lines paint one continuous vertical rule") {
+    InstallServices();
+    auto state = MakeState("> \n> \n> \n> \n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+
+    // Quote accent bars are 3 DIP wide; collect them in paint order.
+    std::vector<std::pair<float, float>> bars;
+    for (const std::string& line : FillOps(recorder.Text())) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(line.c_str() + 5, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+            std::fabs(w - 3.0f) < 0.01f && h >= 20.0f && h <= 60.0f) {
+            bars.push_back({y, y + h});
+        }
+    }
+    CHECK_EQ(bars.size(), 4u);
+    for (size_t i = 1; i < bars.size(); ++i) {
+        CHECK(std::fabs(bars[i].first - bars[i - 1].second) < 0.01f);
+    }
+}
+
+TEST("preview: a soft-wrapped quote line draws one bar across all visual rows") {
+    InstallServices();
+    std::string quote = "> ";
+    for (int i = 0; i < 60; ++i) quote += "alpha beta gamma ";
+    quote += "\n";
+    auto state = MakeState(quote);
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+
+    std::vector<std::pair<float, float>> bars;
+    for (const std::string& line : FillOps(recorder.Text())) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(line.c_str() + 5, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+            std::fabs(w - 3.0f) < 0.01f && h > 26.0f) {
+            bars.push_back({y, h});
+        }
+    }
+    CHECK_EQ(bars.size(), 1u);
+    if (bars.size() == 1u) {
+        // Bar height is a whole number of wrapped text rows (not the 26 DIP
+        // single-line minimum).
+        const float rows = std::round(bars[0].second / state->PreviewLinePitch());
+        CHECK(rows >= 4.0f);
+        CHECK(std::fabs(bars[0].second - rows * state->PreviewLinePitch()) < 0.5f);
+    }
+}
+
+TEST("preview: quote rules break only between separate or nested groups") {
+    InstallServices();
+    auto state = MakeState("> a\n>> b\n> c\n\n> d\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+
+    struct Bar { float x, y, h; };
+    std::vector<Bar> bars;
+    for (const std::string& line : FillOps(recorder.Text())) {
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(line.c_str() + 5, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+            std::fabs(w - 3.0f) < 0.01f && h >= 20.0f && h <= 60.0f) {
+            bars.push_back({x, y, h});
+        }
+    }
+    // Outer rule spans the three adjacent lines; the inner one covers only ">> b";
+    // the blank line separates the final "> d" rule.
+    CHECK_EQ(bars.size(), 5u);
+    if (bars.size() == 5u) {
+        CHECK(std::fabs(bars[1].x - bars[0].x) < 0.01f);
+        CHECK(bars[2].x > bars[0].x + 10.0f); // nested bar is indented
+        CHECK(std::fabs(bars[2].y - bars[1].y) < 0.01f);
+        CHECK(std::fabs(bars[1].y - bars[0].y - bars[0].h) < 0.01f);
+        CHECK(std::fabs(bars[3].x - bars[0].x) < 0.01f);
+        CHECK(std::fabs(bars[3].y - bars[1].y - bars[1].h) < 0.01f);
+        CHECK(bars[4].y > bars[3].y + bars[3].h + 8.0f);
+        CHECK(std::fabs(bars[4].x - bars[0].x) < 0.01f);
+    }
+}
+
+TEST("state: ToggleTask flips the marker, keeps caret and undoes") {
+    auto state = MakeState("- [ ] 待办\n- [x] 已完成\n1. [X] 有序\n");
+    CHECK_EQ(state->doc.blocks.size(), (size_t)3);
+    state->caret = 6;
+    state->selAnchor = 3;
+    CHECK(state->ToggleTask(0));
+    CHECK(state->buffer.Line(0) == "- [x] 待办");
+    CHECK(state->doc.blocks[0].taskDone);
+    CHECK_EQ(state->caret, (size_t)6);
+    CHECK_EQ(state->selAnchor, (size_t)3);
+    CHECK(state->ToggleTask(1));
+    CHECK(state->buffer.Line(1) == "- [ ] 已完成");
+    CHECK(!state->doc.blocks[1].taskDone);
+    CHECK(state->ToggleTask(2));
+    CHECK(state->buffer.Line(2) == "1. [ ] 有序");
+    CHECK(!state->ToggleTask(99));
+    CHECK(state->ToggleTask(0));
+    CHECK(state->buffer.Line(0) == "- [ ] 待办");
+    state->Undo();
+    CHECK(state->buffer.Line(0) == "- [x] 待办");
+    state->Undo();
+    CHECK(state->buffer.Line(2) == "1. [X] 有序");
+}
+
+TEST("preview: clicking a task checkbox toggles its state in the source") {
+    InstallServices();
+    auto state = MakeState("- [ ] first\n- [x] second\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+
+    auto checkboxes = [&]() {
+        wui::RecordingPaintContext recorder;
+        preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+        std::vector<std::pair<float, float>> boxes;
+        size_t pos = 0;
+        while (pos < recorder.Text().size()) {
+            const size_t end = recorder.Text().find('\n', pos);
+            const std::string line = recorder.Text().substr(pos, end == std::string::npos
+                ? std::string::npos : end - pos);
+            if (line.rfind("stroke ", 0) == 0) {
+                float x = 0, y = 0, w = 0, h = 0;
+                if (std::sscanf(line.c_str() + 7, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+                    std::fabs(w - 13.0f) < 0.01f && std::fabs(h - 13.0f) < 0.01f &&
+                    Contains(line, "w=1.3")) {
+                    boxes.push_back({x + w * 0.5f, y + h * 0.5f});
+                }
+            }
+            if (end == std::string::npos) break;
+            pos = end + 1;
+        }
+        return boxes;
+    };
+
+    const auto first = checkboxes();
+    CHECK_EQ(first.size(), 2u);
+    if (first.size() == 2u) {
+        const auto before = state->caret;
+        const wui::Point p0{first[0].first, first[0].second};
+        const wui::Point p1{first[1].first, first[1].second};
+        preview.OnPointerDown(p0);
+        CHECK(state->buffer.Line(0) == "- [x] first");
+        CHECK(state->doc.blocks[0].taskDone);
+        CHECK_EQ(state->caret, before);
+        CHECK_EQ(state->selAnchor, static_cast<size_t>(-1));
+        // Clicking the same box again unchecks it.
+        preview.OnPointerDown(p0);
+        CHECK(state->buffer.Line(0) == "- [ ] first");
+        CHECK(!state->doc.blocks[0].taskDone);
+        // An already-checked item unchecks on click.
+        preview.OnPointerDown(p1);
+        CHECK(state->buffer.Line(1) == "- [ ] second");
+        CHECK(!state->doc.blocks[1].taskDone);
+    }
 }
 
 int main(int argc, char** argv) {

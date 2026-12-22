@@ -46,6 +46,9 @@ public:
         std::function<bool()> onClosing;
         std::function<Theme()> theme;
         std::function<void(const std::wstring&)> onDropFile;
+        // Ctrl + wheel over the source / preview surface. `steps` is signed
+        // wheel notches; the app maps it to AppState::ZoomFont.
+        std::function<void(float)> onFontZoom;
     };
 
     static JmarkHost* Instance() { return instance_; }

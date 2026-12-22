@@ -48,7 +48,7 @@ void AppState::SetText(std::string text, bool resetUndo) {
     parser = std::make_unique<Parser>(buffer, doc);
     appliedBlocks_ = 0;
     parsedBlocks = 0;
-    rows.Init(buffer.LineCount(), kPreviewRowHeight);
+    rows.Init(buffer.LineCount(), PreviewRowHeight());
     caret = 0;
     selAnchor = static_cast<size_t>(-1);
     caretColumn = 0;
@@ -111,7 +111,7 @@ void AppState::Restore(const DocSnapshot& s) {
     parser = std::make_unique<Parser>(buffer, doc);
     appliedBlocks_ = 0;
     parsedBlocks = 0;
-    rows.Init(buffer.LineCount(), kPreviewRowHeight);
+    rows.Init(buffer.LineCount(), PreviewRowHeight());
     filePath = s.filePath;
     fileName = s.fileName;
     dirty = s.dirty;
@@ -202,13 +202,13 @@ void AppState::InvalidateFrom(size_t firstLine) {
     // Keep the existing heights: RowFenwick::Resize is O(changed rows × log n)
     // and the parser re-applies the real heights for the re-parsed spans on the
     // next frame. A full Init() here made every keystroke O(total lines).
-    rows.Resize(lineCount, kPreviewRowHeight);
+    rows.Resize(lineCount, PreviewRowHeight());
     if (oldLineCount != lineCount) {
         // A newline shifted every later line, so the cached heights from here on
         // belong to the old lines. A blank line could inherit a tall table row
         // and the preview showed a huge gap above it. Drop the suffix to the
         // default and let ParseBudget re-measure the blocks that live there.
-        rows.ResetFrom(start, kPreviewRowHeight);
+        rows.ResetFrom(start, PreviewRowHeight());
     }
 }
 
@@ -313,6 +313,41 @@ bool AppState::SetCodeLanguage(size_t blockIndex, const std::string& language) {
     return true;
 }
 
+bool AppState::ToggleTask(size_t blockIndex) {
+    if (blockIndex >= doc.blocks.size()) return false;
+    const Block block = doc.blocks[blockIndex];
+    if (block.kind != BlockKind::Task || block.lineBegin >= buffer.LineCount()) return false;
+    const size_t lineStart = buffer.LineStart(block.lineBegin);
+    const std::string line = buffer.Line(block.lineBegin);
+    // Locate `[ ]` / `[x]` / `[X]` after the list marker, matching the parser.
+    size_t p = 0;
+    while (p < line.size() && (line[p] == ' ' || line[p] == '\t')) ++p;
+    if (p + 1 < line.size() && (line[p] == '-' || line[p] == '+' || line[p] == '*') &&
+        (line[p + 1] == ' ' || line[p + 1] == '\t')) {
+        p += 2;
+    } else {
+        size_t q = p;
+        while (q < line.size() && std::isdigit(static_cast<unsigned char>(line[q]))) ++q;
+        if (q < line.size() && (line[q] == '.' || line[q] == ')') &&
+            q + 1 < line.size() && (line[q + 1] == ' ' || line[q + 1] == '\t')) {
+            p = q + 2;
+        } else {
+            return false;
+        }
+    }
+    if (p + 2 >= line.size() || line[p] != '[' || line[p + 2] != ']') return false;
+    const char state = line[p + 1];
+    if (state != ' ' && state != 'x' && state != 'X') return false;
+    const size_t prevCaret = caret;
+    const size_t prevAnchor = selAnchor;
+    // EditAt parks the caret after the inserted byte; clicking a checkbox must
+    // not move the caret or drop a selection in the document.
+    EditAt(lineStart + p + 1, 1, std::string(1, state == ' ' ? 'x' : ' '));
+    caret = prevCaret;
+    selAnchor = prevAnchor;
+    return true;
+}
+
 void AppState::Undo() {
     if (undo.empty()) return;
     const EditOp op = undo.back();
@@ -402,36 +437,61 @@ bool AppState::SaveFile(const std::wstring& path) {
     return true;
 }
 
+void AppState::ApplyBlockRowHeight(const Block& b) {
+    if (b.kind == BlockKind::Footnote) {
+        // Rendered in the collected list at the end; leave no gap here.
+        rows.Update(b.lineBegin, 0.0f);
+        return;
+    }
+    const size_t lines = std::max<size_t>(1, b.lineEnd - b.lineBegin);
+    float first;
+    if (b.kind == BlockKind::Quote) {
+        // Quote lines draw a continuous 26 DIP accent bar with no gap between
+        // adjacent lines, so start there (PaintBlock adds the trailing group gap
+        // only after the last line of a quote).
+        first = Scale(26.0f);
+    } else if (b.kind == BlockKind::Paragraph || b.kind == BlockKind::Bullet ||
+        b.kind == BlockKind::Ordered || b.kind == BlockKind::Task) {
+        // PaintBlock lays these out with a 22 DIP pitch and 6 DIP gap.
+        // Guessing the same height keeps a newly typed paragraph from growing
+        // its row (and shifting the rest of the document) on the first frame.
+        first = PreviewRowHeight() + PreviewLinePitch() * static_cast<float>(lines - 1);
+    } else {
+        first = LineHeight() * static_cast<float>(lines);
+        if (b.kind == BlockKind::Heading) first += Scale(6.0f) * b.level;
+    }
+    rows.Update(b.lineBegin, first);
+    for (size_t l = b.lineBegin + 1; l < b.lineEnd && l < rows.Count(); ++l) {
+        rows.Update(l, 0.0f);
+    }
+}
+
+bool AppState::SetFontScale(float scale) {
+    const float next = std::clamp(scale, kMinFontScale, kMaxFontScale);
+    if (std::fabs(next - fontScale) < 0.001f) return false;
+    const float ratio = next / fontScale;
+    fontScale = next;
+    // Rebuild the row index at the new scale and re-apply every parsed block's
+    // height; ParseBudget stops running once the parser is done.
+    rows.Init(buffer.LineCount(), PreviewRowHeight());
+    for (const Block& b : doc.blocks) ApplyBlockRowHeight(b);
+    appliedBlocks_ = doc.blocks.size();
+    sourceScroll = std::max(0.0f, sourceScroll * ratio);
+    previewScroll = std::max(0.0f, previewScroll * ratio);
+    return true;
+}
+
+bool AppState::ZoomFont(float steps) {
+    return SetFontScale(fontScale + steps * kFontScaleStep);
+}
+
 bool AppState::ParseBudget(size_t maxLines, double maxMs) {
     if (!parser || parser->Done()) return false;
     const auto begin = std::chrono::steady_clock::now();
     parser->ParseMore(maxLines, maxMs);
     bool changed = false;
     for (size_t i = appliedBlocks_; i < doc.blocks.size(); ++i) {
-        const Block& b = doc.blocks[i];
-        if (b.kind == BlockKind::Footnote) {
-            // Rendered in the collected list at the end; leave no gap here.
-            rows.Update(b.lineBegin, 0.0f);
-        } else {
-            const size_t lines = std::max<size_t>(1, b.lineEnd - b.lineBegin);
-            float first;
-            if (b.kind == BlockKind::Paragraph || b.kind == BlockKind::Bullet ||
-                b.kind == BlockKind::Ordered || b.kind == BlockKind::Task ||
-                b.kind == BlockKind::Quote) {
-                // PaintBlock lays these out with a 22 DIP pitch and 6 DIP gap.
-                // Guessing the same height keeps a newly typed paragraph from
-                // growing its row (and shifting the rest of the document) on
-                // the first painted frame.
-                first = kPreviewRowHeight + kPreviewLinePitch * (lines - 1);
-            } else {
-                first = kLineHeight * static_cast<float>(lines);
-                if (b.kind == BlockKind::Heading) first += 6.0f * b.level;
-            }
-            rows.Update(b.lineBegin, first);
-            for (size_t l = b.lineBegin + 1; l < b.lineEnd && l < rows.Count(); ++l) {
-                rows.Update(l, 0.0f);
-            }
-        }
+        ApplyBlockRowHeight(doc.blocks[i]);
         changed = true;
     }
     appliedBlocks_ = doc.blocks.size();
@@ -521,7 +581,7 @@ bool AppState::FindNext(bool forward) {
     caret = findPos;
     selAnchor = findPos + match.second;
     const size_t line = buffer.LineOf(findPos);
-    sourceScroll = std::max(0.0f, static_cast<float>(line) * kLineHeight - kLineHeight * 2.0f);
+    sourceScroll = std::max(0.0f, static_cast<float>(line) * LineHeight() - LineHeight() * 2.0f);
     return true;
 }
 

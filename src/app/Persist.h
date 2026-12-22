@@ -36,6 +36,8 @@ struct PersistSettings {
     Theme theme = kDefaultTheme;
     Mode mode = Mode::Split;
     float splitRatio = 0.52f;
+    // Global text zoom (Ctrl + wheel); shared by source and preview surfaces.
+    float fontScale = 1.0f;
     size_t activeTab = 0;
     bool sidebarOpen = false;
     int sidebarPage = 0; // 0 = files, 1 = outline
