@@ -3117,6 +3117,26 @@ TEST("find: mark buttons add, remove and clear marks") {
     CHECK(state->findMarks.empty());
 }
 
+TEST("title bar: leaving the strip clears the window button hover") {
+    InstallServices();
+    auto state = MakeState("body");
+    TitleBarWidget title(state);
+    title.Arrange(wui::Rect{0.0f, 0.0f, 500.0f, 40.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    // Close button hover paints the red danger fill.
+    title.OnPointerMove(wui::Point{484.0f, 20.0f});
+    wui::RecordingPaintContext hovered;
+    title.OnPaint(hovered, palette);
+    CHECK(Contains(hovered.Text(), "0.850,0.250,0.270,1.000"));
+
+    // Moving the pointer off the title strip (into the document) must clear it.
+    title.OnPointerLeave();
+    wui::RecordingPaintContext left;
+    title.OnPaint(left, palette);
+    CHECK(!Contains(left.Text(), "0.850,0.250,0.270,1.000"));
+}
+
 TEST("title bar: window buttons and the split button fire their handlers") {
     InstallServices();
     auto state = MakeState("body");

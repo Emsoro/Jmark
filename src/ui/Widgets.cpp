@@ -1188,6 +1188,13 @@ void TitleBarWidget::OnPointerMove(const wui::Point& p) {
     if (hit != hover_) { hover_ = hit; Invalidate(wui::AffectsRender); }
 }
 
+void TitleBarWidget::OnPointerLeave() {
+    wui::Widget::OnPointerLeave();
+    // Leaving the strip (into the document, tabs or another control) must drop
+    // the button highlight; otherwise the last hovered glyph stays lit.
+    if (hover_ != 0) { hover_ = 0; Invalidate(wui::AffectsRender); }
+}
+
 void TitleBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
     (void)palette;
     const wui::Rect b = Bounds();
