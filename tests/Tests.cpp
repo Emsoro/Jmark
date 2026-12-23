@@ -252,6 +252,39 @@ TEST("buffer: invariants across the 4 KiB chunk boundary") {
     CHECK_EQ(buffer.Slice(0, 3), std::string("aaa"));
 }
 
+TEST("buffer: line views match copied lines across chunks and edits") {
+    std::string text;
+    for (int i = 0; i < 600; ++i) {
+        text += "第" + std::to_string(i) + "行：**粗体**、`code`、[链接](https://example.com/" +
+                std::to_string(i) + ") 与 ASCII tail";
+        if (i % 11 == 0) text.append(130, 'x'); // push lines across the 4 KiB chunk edges
+        text.push_back('\n');
+    }
+    text.push_back('z');
+    TextBuffer buffer;
+    buffer.AssignRange(text.data(), text.size());
+    CHECK_EQ(buffer.LineCount(), 601u);
+
+    size_t expectedChars = 0;
+    for (unsigned char c : text) {
+        if ((c & 0xC0) != 0x80) ++expectedChars;
+    }
+    CHECK_EQ(buffer.CharCount(), expectedChars);
+
+    std::string scratch;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (size_t line = 0; line < buffer.LineCount(); ++line) {
+            const std::string_view view = buffer.LineView(line, scratch);
+            const std::string copied = buffer.Line(line);
+            CHECK(view == std::string_view(copied));
+        }
+        // An edit between passes must not leave the line / chunk hints stale.
+        buffer.Edit(buffer.Size() / 2, 0, "\n插入\n");
+    }
+    const std::string range = buffer.Slice(4090, 24);
+    CHECK(buffer.RangeView(4090, 4114, scratch) == std::string_view(range));
+}
+
 TEST("buffer: edit only rewrites the touched chunks") {
     TextBuffer buffer;
     std::string text(20000, 'x');
@@ -293,6 +326,34 @@ TEST("buffer: snapshot and restore share the text") {
     CHECK_EQ(buffer.Size(), 13u);
     CHECK_EQ(buffer.Line(1), std::string("second"));
     CHECK_EQ(buffer.LineCount(), 3u);
+}
+
+TEST("state: open maps LF files and normalises BOM / CRLF alike") {
+    const fs::path dir = MakeTempDir("open-eol");
+    const fs::path lf = dir / "lf.md";
+    const fs::path crlf = dir / "crlf.md";
+    {
+        std::ofstream out(lf, std::ios::binary | std::ios::trunc);
+        out << "行一\nabc\n";
+    }
+    {
+        std::ofstream out(crlf, std::ios::binary | std::ios::trunc);
+        out << "\xEF\xBB\xBF"
+               "行一\r\nabc\r\n";
+    }
+
+    AppState mapped;
+    CHECK(mapped.OpenFile(lf.wstring()));
+    AppState fallback;
+    CHECK(fallback.OpenFile(crlf.wstring()));
+
+    CHECK_EQ(mapped.buffer.Size(), fallback.buffer.Size());
+    CHECK_EQ(mapped.buffer.LineCount(), fallback.buffer.LineCount());
+    CHECK_EQ(mapped.buffer.CharCount(), fallback.buffer.CharCount());
+    CHECK_EQ(mapped.buffer.Slice(0, mapped.buffer.Size()), std::string("行一\nabc\n"));
+    CHECK_EQ(fallback.buffer.Slice(0, fallback.buffer.Size()), std::string("行一\nabc\n"));
+    CHECK(mapped.baseline && fallback.baseline);
+    CHECK(!mapped.OpenFile((dir / "missing.md").wstring()));
 }
 
 TEST("baseline: auto-save keeps the saved text and close-discard restores it") {
@@ -1095,12 +1156,13 @@ TEST("preview: a wrapped paragraph selects the visual row it was clicked on") {
         preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
     }
 
-    // Text starts 10 DIP below the top; rows are painted on a 22 DIP pitch.
+    // Text starts 10 DIP below the top; rows are painted on PreviewLinePitch.
     const float textTop = 10.0f;
+    const float pitch = state->PreviewLinePitch();
     state->caret = 0;
     state->selAnchor = static_cast<size_t>(-1);
-    // Click 20 DIP into the SECOND visual row of the paragraph.
-    preview.OnPointerDown(wui::Point{60.0f, textTop + 22.0f + 6.0f});
+    // Click 6 DIP into the SECOND visual row of the paragraph.
+    preview.OnPointerDown(wui::Point{60.0f, textTop + pitch + 6.0f});
     CHECK(state->buffer.LineOf(state->caret) == 0u);
     // The caret must land on the continuation text of that row, not at the start of
     // the paragraph (which is what per-source-line mapping produced).
@@ -1124,9 +1186,9 @@ TEST("preview: a wrapped paragraph selects the visual row it was clicked on") {
     int added = 0;
     float tallest = 0.0f;
     AddedFills(plain.Text(), selected.Text(), &added, &tallest);
-    CHECK(added >= 2);           // one band per wrapped visual row, never one block
-    CHECK(tallest <= 23.0f);     // and none of them spans several rows
-    CHECK(tallest >= 15.0f);     // a real band, not a 1 px sliver from a flat drag
+    CHECK(added >= 2);                    // one band per wrapped visual row, never one block
+    CHECK(tallest <= pitch + 1.0f);       // and none of them spans several rows
+    CHECK(tallest >= pitch - 10.0f);      // a real band, not a 1 px sliver from a flat drag
 }
 
 TEST("preview: a short horizontal drag paints a full-height band") {
@@ -1163,9 +1225,10 @@ TEST("preview: a short horizontal drag paints a full-height band") {
     int added = 0;
     float tallest = 0.0f;
     AddedFills(plain.Text(), selected.Text(), &added, &tallest);
+    const float pitch = state->PreviewLinePitch();
     CHECK(added >= 1);
-    CHECK(tallest >= 15.0f); // the band is a text row tall, not a sliver
-    CHECK(tallest <= 23.0f); // and never taller than one row
+    CHECK(tallest >= pitch - 10.0f); // the band is a text row tall, not a sliver
+    CHECK(tallest <= pitch + 1.0f);  // and never taller than one row
 }
 
 TEST("preview: a backwards selection paints the same bands as a forwards one") {
@@ -1281,7 +1344,10 @@ TEST("preview: the highlight edge lands on the caret, not a measured prefix away
     CHECK(bandX0 > 0.0f);
     CHECK_NEAR(bandX0, 50.0f, 1.0f);  // selection starts at the column edge
     CHECK_NEAR(bandX1, caretX, 1.0f); // and ends exactly on the caret
-    CHECK_NEAR(bandX1 - bandX0, 30.8f, 1.5f); // two glyphs, painted width
+    // Two individual CJK glyphs, each measured on its own (non-additive service).
+    const float twoGlyphs = 2.0f * wui::TextSystem::Get()
+                                      ->Measure(L"一", 16.0f, wui::WeightNormal, L"").w;
+    CHECK_NEAR(bandX1 - bandX0, twoGlyphs, 1.5f);
 
     InstallServices(); // back to the linear fake for the following tests
 }
@@ -1361,8 +1427,8 @@ TEST("preview: a fully selected wrapped paragraph highlights every painted row")
         CHECK(x + w <= 420.0f);     // and never run past the widget
     }
     CHECK_EQ(static_cast<int>(bandRows.size()), rows); // every visual row, no extras
-    CHECK(shortest >= 20.0f); // a whole text row tall, never a sliver
-    CHECK(tallest <= 23.0f);
+    CHECK(shortest >= state->PreviewLinePitch() - 2.0f); // a whole text row tall, never a sliver
+    CHECK(tallest <= state->PreviewLinePitch() + 2.0f);
 }
 
 TEST("preview: the caret follows the visual row it was placed on") {
@@ -1384,7 +1450,8 @@ TEST("preview: the caret follows the visual row it was placed on") {
     }
 
     // Click 6 DIP into the SECOND visual row of the paragraph.
-    preview.OnPointerDown(wui::Point{60.0f, 10.0f + 22.0f + 6.0f});
+    const float pitch = state->PreviewLinePitch();
+    preview.OnPointerDown(wui::Point{60.0f, 10.0f + pitch + 6.0f});
     CHECK(state->buffer.LineOf(state->caret) == 0u);
     CHECK(state->caret > 0u);
 
@@ -1414,8 +1481,8 @@ TEST("preview: the caret follows the visual row it was placed on") {
         pos = end + 1;
     }
     CHECK(found);
-    CHECK_NEAR(cy, 10.0f + 22.0f + 1.0f, 2.0f); // second visual row, not the first
-    CHECK(ch >= 18.0f && ch <= 22.0f);
+    CHECK_NEAR(cy, 10.0f + pitch + 1.0f, 2.0f); // second visual row, not the first
+    CHECK(ch >= state->kLineHeight - 4.0f && ch <= state->kLineHeight + 4.0f);
     CHECK(cx >= 45.0f);  // column of the click, not pushed right by the previous row
     CHECK(cx <= 70.0f);
 }
@@ -1440,10 +1507,15 @@ TEST("preview: a click in a row's bottom padding still selects that row") {
     // The paragraph is 10 visual rows plus 6 DIP of bottom padding. A click in that
     // padding used to fall past the last painted row and jump to the paragraph end,
     // which read as "the last line cannot be clicked".
-    preview.OnPointerDown(wui::Point{60.0f, 10.0f + 22.0f * 10.0f + 3.0f});
+    wui::RecordingPaintContext plain;
+    preview.PaintTree(plain, MakeThemePalette(kDefaultTheme));
+    // Click in the bottom padding of the actual last visual row (whose height
+    // depends on the wrap rule), not at a hard-coded row index.
+    const float lastRowBottom = 10.0f + state->rows.Get(0);
+    preview.OnPointerDown(wui::Point{60.0f, lastRowBottom - 3.0f});
     CHECK(state->caret > 0u);
-    CHECK(state->caret < state->buffer.Size() - 30u); // last row's start, not the end
-    CHECK(state->caret > state->buffer.Size() / 2);   // and inside the last row
+    CHECK(state->caret < state->buffer.Size() - 1u); // inside the last row, not the end
+    CHECK(state->caret > state->buffer.Size() / 2);  // and in the last visual row
 }
 
 TEST("preview: every source line of a soft-wrapped document is selectable") {
@@ -1464,12 +1536,13 @@ TEST("preview: every source line of a soft-wrapped document is selectable") {
         preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
     }
 
-    // Rows are 28 DIP tall in the fake metrics; the fifth line starts at 10 + 28*5.
+    // Soft-break lines in one paragraph share a 22 DIP pitch; locate line 5
+    // through the row prefix instead of hard-coding a 28 DIP row height.
     const size_t line5 = state->buffer.LineStart(5);
     const size_t line6 = state->buffer.LineStart(6);
     state->caret = 0;
     state->selAnchor = static_cast<size_t>(-1);
-    preview.OnPointerDown(wui::Point{120.0f, 10.0f + 28.0f * 5.0f + 6.0f});
+    preview.OnPointerDown(wui::Point{120.0f, 10.0f + state->rows.Prefix(5) + 6.0f});
     CHECK(state->caret >= line5);
     CHECK(state->caret < line6);
 
@@ -2659,6 +2732,391 @@ TEST("find: match counting, next and replace all") {
     CHECK(!Contains(text, "alpha"));
 }
 
+TEST("find: active field paints a caret and typing follows the visible tab") {
+    InstallServices();
+    auto state = MakeState("alpha alpha");
+    state->findOpen = true;
+    state->findTab = 0;
+    state->findText = L"alpha";
+
+    FindBarWidget find(state);
+    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
+    wui::RecordingPaintContext rec;
+    find.OnPaint(rec, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = rec.Text();
+    size_t lineOps = 0;
+    for (size_t pos = 0; (pos = ops.find("line (", pos)) != std::string::npos; pos += 6) {
+        ++lineOps;
+    }
+    // Top border plus the insertion caret in the focused find field.
+    CHECK(lineOps >= 2);
+    CHECK(Contains(ops, "stroke ")); // focus ring around the active input
+
+    // On the find tab Tab must not move typing into the hidden replace field.
+    CHECK(find.OnKeyDown(VK_TAB, 0));
+    CHECK(find.OnChar(L'b'));
+    CHECK_EQ(state->findText, std::wstring(L"alphab"));
+    CHECK(state->replaceText.empty());
+
+    // Switching to 替换 and clicking the second field moves the caret there;
+    // clicking back on the 查找 tab sends typing to the find field again.
+    state->findTab = 1;
+    find.OnPointerDown(wui::Point{40.0f, 94.0f});
+    CHECK(find.ImeCaret().y > 80.0f);
+    find.OnChar(L'x');
+    CHECK_EQ(state->replaceText, std::wstring(L"x"));
+    find.OnPointerDown(wui::Point{30.0f, 17.0f}); // 查找 tab
+    CHECK_EQ(state->findTab, 0);
+    find.OnChar(L'c');
+    CHECK_EQ(state->findText, std::wstring(L"alphabc"));
+    CHECK_EQ(state->replaceText, std::wstring(L"x"));
+}
+
+TEST("find: matches and marks paint visible highlight bands in source and preview") {
+    InstallServices();
+    auto state = MakeState("alpha beta alpha gamma alpha\n");
+    state->mode = Mode::Split;
+    state->showWelcome = false;
+    SourceEditorWidget editor(state);
+    editor.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 300.0f});
+    editor.ForceLayout(wui::Size{600.0f, 300.0f});
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 300.0f});
+    preview.ForceLayout(wui::Size{640.0f, 300.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    state->findOpen = false;
+
+    const auto addedFills = [](const std::string& plain, const std::string& lit) {
+        const auto before = FillOps(plain);
+        std::vector<std::string> out;
+        for (const auto& line : FillOps(lit)) {
+            if (std::find(before.begin(), before.end(), line) != before.end()) continue;
+            out.push_back(line);
+        }
+        return out;
+    };
+    const auto uniqueColors = [](const std::vector<std::string>& fills) {
+        std::vector<std::string> colors;
+        for (const auto& line : fills) {
+            const size_t sp = line.rfind(' ');
+            if (sp == std::string::npos) continue;
+            const std::string color = line.substr(sp + 1);
+            if (std::find(colors.begin(), colors.end(), color) == colors.end()) {
+                colors.push_back(color);
+            }
+        }
+        return colors;
+    };
+
+    wui::RecordingPaintContext plainSource;
+    editor.PaintTree(plainSource, palette);
+    wui::RecordingPaintContext plainPreview;
+    preview.PaintTree(plainPreview, palette);
+
+    state->findOpen = true;
+    state->findText = L"alpha";
+    state->RefreshFindMatches();
+    CHECK(state->FindNext(true));
+    state->selAnchor = static_cast<size_t>(-1); // keep the selection band out of the comparison
+
+    wui::RecordingPaintContext litSource;
+    editor.PaintTree(litSource, palette);
+    wui::RecordingPaintContext litPreview;
+    preview.PaintTree(litPreview, palette);
+    const auto sourceFills = addedFills(plainSource.Text(), litSource.Text());
+    const auto previewFills = addedFills(plainPreview.Text(), litPreview.Text());
+    CHECK(sourceFills.size() >= 3);   // three matches, one of them the active hit
+    CHECK(previewFills.size() >= 3);
+    // Hits and the active hit use two distinct theme colours in both views.
+    CHECK_EQ(uniqueColors(sourceFills).size(), 2u);
+    CHECK_EQ(uniqueColors(previewFills).size(), 2u);
+
+    // Preview bands must be emitted before the text so the glyphs stay crisp
+    // on top of the highlight instead of being tinted by it.
+    CHECK(!previewFills.empty());
+    if (!previewFills.empty()) {
+        const size_t bandAt = litPreview.Text().find(previewFills.front());
+        const size_t firstText = litPreview.Text().find("text \"");
+        CHECK(bandAt != std::string::npos);
+        CHECK(firstText == std::string::npos || bandAt < firstText);
+    }
+
+    // Bookmark the first hit, move to the second: a third mark colour appears.
+    CHECK(state->FindNext(false));
+    state->ToggleMark();
+    state->FindNext(true);
+    state->selAnchor = static_cast<size_t>(-1);
+    wui::RecordingPaintContext markedSource;
+    editor.PaintTree(markedSource, palette);
+    wui::RecordingPaintContext markedPreview;
+    preview.PaintTree(markedPreview, palette);
+    CHECK_EQ(uniqueColors(addedFills(plainSource.Text(), markedSource.Text())).size(), 3u);
+    CHECK_EQ(uniqueColors(addedFills(plainPreview.Text(), markedPreview.Text())).size(), 3u);
+
+    // Closing the find bar drops the search hits but keeps the bookmark band.
+    state->findOpen = false;
+    wui::RecordingPaintContext closedSource;
+    editor.PaintTree(closedSource, palette);
+    wui::RecordingPaintContext closedPreview;
+    preview.PaintTree(closedPreview, palette);
+    const SearchPalette paper = MakeSearchPalette(Theme::Paper);
+    const SearchPalette bloom = MakeSearchPalette(Theme::Bloom);
+    char markColor[64];
+    snprintf(markColor, sizeof(markColor), "%.3f,%.3f,%.3f,%.3f",
+             paper.mark.r, paper.mark.g, paper.mark.b, paper.mark.a);
+    const auto closedSourceColors = uniqueColors(addedFills(plainSource.Text(), closedSource.Text()));
+    const auto closedPreviewFills = addedFills(plainPreview.Text(), closedPreview.Text());
+    const auto closedPreviewColors = uniqueColors(closedPreviewFills);
+    CHECK_EQ(closedSourceColors.size(), 1u);
+    CHECK_EQ(closedPreviewColors.size(), 1u);
+    if (!closedSourceColors.empty()) CHECK_EQ(closedSourceColors[0], std::string(markColor));
+    if (!closedPreviewColors.empty()) CHECK_EQ(closedPreviewColors[0], std::string(markColor));
+    // The persistent band is still drawn under the preview text.
+    if (!closedPreviewFills.empty()) {
+        const size_t bandAt = closedPreview.Text().find(closedPreviewFills.front());
+        const size_t firstText = closedPreview.Text().find("text \"");
+        CHECK(bandAt != std::string::npos);
+        CHECK(firstText == std::string::npos || bandAt < firstText);
+    }
+
+    // The highlight palette follows the theme accent instead of fixed colours.
+    CHECK(paper.match.r != paper.current.r || paper.match.g != paper.current.g);
+    CHECK(paper.mark.r != paper.match.r || paper.mark.g != paper.match.g);
+    CHECK(paper.match.g != bloom.match.g || paper.current.r != bloom.current.r);
+}
+
+TEST("find: next and previous reveal the matched line and scroll the preview") {
+    InstallServices();
+    std::string text;
+    for (int i = 0; i < 160; ++i) {
+        if (i == 0 || i == 120) text += "alpha line\n";
+        else text += "line " + std::to_string(i) + "\n";
+    }
+    auto state = MakeState(text);
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    state->ParseBudget(100000, 0.0);
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 200.0f});
+    preview.ForceLayout(wui::Size{640.0f, 200.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, palette);
+    }
+    state->findOpen = true;
+    state->findTab = 0;
+    state->findText = L"alpha";
+    state->RefreshFindMatches();
+    CHECK_EQ(state->findMatches.size(), 2u);
+    state->findHit = 0;
+
+    FindBarWidget find(state);
+    std::vector<size_t> revealed;
+    find.OnRevealLine = [&](size_t line) {
+        revealed.push_back(line);
+        preview.RevealLine(line);
+    };
+    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
+
+    CHECK(find.OnKeyDown(wui::KeyDown, 0)); // 下一个 -> line 0
+    CHECK(find.OnKeyDown(wui::KeyDown, 0)); // 下一个 -> line 120
+    CHECK_EQ(revealed.size(), 2u);
+    if (revealed.size() == 2) {
+        CHECK_EQ(revealed[0], 0u);
+        CHECK_EQ(revealed[1], 120u);
+    }
+    for (int i = 0; i < 4; ++i) {
+        wui::RecordingPaintContext rec;
+        preview.PaintTree(rec, palette);
+    }
+    // The status line moved to line 121 (1-based); the preview must scroll too.
+    CHECK_EQ(state->buffer.LineOf(state->caret), 120u);
+    CHECK(state->previewScroll > 100.0f);
+
+    CHECK(find.OnKeyDown(wui::KeyUp, 0)); // 上一个 -> line 0
+    CHECK_EQ(revealed.size(), 3u);
+    if (revealed.size() == 3) CHECK_EQ(revealed[2], 0u);
+    for (int i = 0; i < 4; ++i) {
+        wui::RecordingPaintContext rec;
+        preview.PaintTree(rec, palette);
+    }
+    CHECK_EQ(state->buffer.LineOf(state->caret), 0u);
+    CHECK(state->previewScroll < 100.0f);
+}
+
+TEST("find: mark tab clears every mark with 取消所有标记") {
+    InstallServices();
+    auto state = MakeState("alpha alpha alpha");
+    state->findOpen = true;
+    state->findTab = 2;
+    state->findText = L"alpha";
+    state->RefreshFindMatches();
+    CHECK(state->FindNext(true));
+    state->ToggleMark();
+    CHECK(state->FindNext(true));
+    state->ToggleMark();
+    CHECK_EQ(state->findMarks.size(), 2u);
+
+    FindBarWidget find(state);
+    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
+    wui::RecordingPaintContext before;
+    find.OnPaint(before, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = before.Text();
+    CHECK(Contains(ops, "标记 2"));
+    CHECK(Contains(ops, "取消所有标记"));
+
+    const size_t at = ops.find("text \"取消所有标记\" ");
+    CHECK(at != std::string::npos);
+    float x = 0, y = 0, w = 0, h = 0;
+    CHECK(sscanf(ops.c_str() + at + std::string("text \"取消所有标记\" ").size(),
+                 "%f %f %f %f", &x, &y, &w, &h) == 4);
+    find.OnPointerDown(wui::Point{x + w * 0.5f, y + h * 0.5f});
+    CHECK(state->findMarks.empty());
+
+    wui::RecordingPaintContext after;
+    find.OnPaint(after, MakeThemePalette(kDefaultTheme));
+    CHECK(!Contains(after.Text(), "标记 2"));
+}
+
+TEST("find: selecting text in an input paints a selection range") {
+    InstallServices();
+    auto state = MakeState("alpha beta alpha");
+    state->findOpen = true;
+    state->findTab = 1;
+    state->findText = L"alpha";
+    state->replaceText = L"omega";
+
+    FindBarWidget find(state);
+    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    // Drag across the replace field: selection runs from index 0 to its end.
+    find.OnPointerDown(wui::Point{20.0f, 94.0f});
+    find.OnPointerMove(wui::Point{250.0f, 94.0f});
+    find.OnPointerUp(wui::Point{250.0f, 94.0f});
+    wui::RecordingPaintContext rec;
+    find.OnPaint(rec, palette);
+    const std::string& ops = rec.Text();
+    const size_t fillAt = ops.find(",0.320"); // accent selection band
+    const size_t textAt = ops.find("text \"替换为： omega\"");
+    CHECK(fillAt != std::string::npos);
+    CHECK(textAt != std::string::npos);
+    CHECK(fillAt != std::string::npos && textAt != std::string::npos && fillAt < textAt);
+
+    // Typing replaces the selected range instead of appending.
+    CHECK(find.OnChar(L'X'));
+    CHECK_EQ(state->replaceText, std::wstring(L"X"));
+
+    // Ctrl+A selects everything, Backspace clears it, typing inserts at the caret.
+    CHECK(find.OnKeyDown('A', wui::ModCtrl));
+    CHECK(find.OnKeyDown(VK_BACK, 0));
+    CHECK(state->replaceText.empty());
+    for (wchar_t ch : std::wstring(L"abcd")) CHECK(find.OnChar(ch));
+    CHECK_EQ(state->replaceText, std::wstring(L"abcd"));
+    find.OnPointerDown(wui::Point{20.0f, 94.0f}); // caret before 'a'
+    CHECK(find.OnChar(L'Z'));
+    CHECK_EQ(state->replaceText, std::wstring(L"Zabcd"));
+}
+
+TEST("find: clipboard paste works in the replace and find inputs") {
+    InstallServices();
+    auto state = MakeState("alpha beta alpha");
+    state->findOpen = true;
+    state->findTab = 1;
+    state->findText = L"alpha";
+    state->replaceText = L"old";
+
+    FindBarWidget find(state);
+    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
+    const auto clipboard = []() { return wui::ClipboardSystem::Get(); };
+
+    find.OnPointerDown(wui::Point{20.0f, 94.0f}); // focus the replace field
+    find.OnKeyDown('A', wui::ModCtrl);
+    if (auto* cb = clipboard()) cb->SetText(L"omega");
+    CHECK(find.OnKeyDown('V', wui::ModCtrl));
+    CHECK_EQ(state->replaceText, std::wstring(L"omega"));
+
+    // Multi-line clipboard text is flattened for the single-line input.
+    if (auto* cb = clipboard()) cb->SetText(L"one\ntwo\r\nthree\tfour");
+    find.OnKeyDown('A', wui::ModCtrl);
+    CHECK(find.OnKeyDown('V', wui::ModCtrl));
+    CHECK_EQ(state->replaceText, std::wstring(L"one two three four"));
+
+    // Selecting the whole value and cutting clears the field.
+    find.OnPointerDown(wui::Point{20.0f, 94.0f});
+    find.OnPointerMove(wui::Point{450.0f, 94.0f});
+    find.OnPointerUp(wui::Point{450.0f, 94.0f});
+    CHECK(find.OnKeyDown('C', wui::ModCtrl));
+    if (auto* cb = clipboard()) CHECK_EQ(cb->GetText(), std::wstring(L"one two three four"));
+    CHECK(find.OnKeyDown('X', wui::ModCtrl));
+    CHECK(state->replaceText.empty());
+
+    // Paste into the find field searches the pasted query immediately.
+    find.OnPointerDown(wui::Point{30.0f, 17.0f}); // 查找 tab
+    CHECK_EQ(state->findTab, 0);
+    find.OnPointerDown(wui::Point{40.0f, 56.0f}); // find field row
+    if (auto* cb = clipboard()) cb->SetText(L"alpha");
+    find.OnKeyDown('A', wui::ModCtrl);
+    CHECK(find.OnKeyDown('V', wui::ModCtrl));
+    CHECK_EQ(state->findText, std::wstring(L"alpha"));
+    CHECK_EQ(state->findMatchCount, 2u);
+}
+
+TEST("find: mark buttons add, remove and clear marks") {
+    InstallServices();
+    auto state = MakeState("alpha beta alpha gamma alpha");
+    state->findOpen = true;
+    state->findTab = 2;
+    state->findText = L"alpha";
+    state->RefreshFindMatches();
+    CHECK(state->FindNext(true)); // first hit at offset 0
+
+    FindBarWidget find(state);
+    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    const auto clickLabel = [&](const std::string& label) {
+        wui::RecordingPaintContext rec;
+        find.OnPaint(rec, palette);
+        const std::string& ops = rec.Text();
+        const std::string needle = "text \"" + label + "\" ";
+        size_t at = std::string::npos;
+        float x = 0, y = 0, w = 0, h = 0;
+        for (size_t pos = 0; (pos = ops.find(needle, pos)) != std::string::npos;
+             pos += needle.size()) {
+            float px = 0, py = 0, pw = 0, ph = 0;
+            if (sscanf(ops.c_str() + pos + needle.size(), "%f %f %f %f",
+                       &px, &py, &pw, &ph) != 4) continue;
+            if (py < 70.0f) continue; // skip the identically named tab label on top
+            at = pos;
+            x = px; y = py; w = pw; h = ph;
+            break;
+        }
+        CHECK(at != std::string::npos);
+        if (at == std::string::npos) return;
+        find.OnPointerDown(wui::Point{x + w * 0.5f, y + h * 0.5f});
+        find.OnPointerUp(wui::Point{x + w * 0.5f, y + h * 0.5f});
+    };
+
+    clickLabel("标记");
+    CHECK_EQ(state->findMarks.size(), 1u);
+    clickLabel("取消标记");
+    CHECK(state->findMarks.empty());
+
+    clickLabel("标记");            // mark hit #1 (offset 0)
+    CHECK(state->FindNext(true));  // focus hit #2
+    clickLabel("标记");
+    CHECK_EQ(state->findMarks.size(), 2u);
+    // 取消标记 removes only the focused hit, leaving the first mark in place.
+    clickLabel("取消标记");
+    CHECK_EQ(state->findMarks.size(), 1u);
+    if (!state->findMarks.empty()) CHECK_EQ(state->findMarks[0].first, 0u);
+    clickLabel("取消所有标记");
+    CHECK(state->findMarks.empty());
+}
+
 TEST("title bar: window buttons and the split button fire their handlers") {
     InstallServices();
     auto state = MakeState("body");
@@ -2744,17 +3202,17 @@ TEST("preview: dragging inside one cell selects its characters, not the cell ran
     wui::RecordingPaintContext warm;
     preview.PaintTree(warm, palette);
 
-    // Header row, first cell. The header is centred, so the painted run starts
-    // around x=152; press inside the run and drag forward inside that same cell.
-    // A press starts a cell selection; moving inside it must switch to a
-    // character selection (selAnchor/caret).
-    preview.OnPointerDown(wui::Point{160.0f, 30.0f});
+    // Header row, first cell. With `---` the header is left-aligned, so the
+    // painted run starts around x=66; press inside the run and drag forward in
+    // that same cell. A press starts a cell selection; moving inside it must
+    // switch to a character selection (selAnchor/caret).
+    preview.OnPointerDown(wui::Point{70.0f, 30.0f});
     CHECK(state->tableSelActive);
     CHECK(!state->tableTextSel);
     CHECK_EQ(state->selAnchor, static_cast<size_t>(-1));
     const size_t start = state->caret;
 
-    preview.OnPointerMove(wui::Point{205.0f, 30.0f});
+    preview.OnPointerMove(wui::Point{110.0f, 30.0f});
     CHECK(state->tableTextSel);
     CHECK_EQ(state->selAnchor, start);
     CHECK(state->caret > start);
@@ -2809,7 +3267,7 @@ TEST("preview: dragging inside one cell selects its characters, not the cell ran
               std::fabs(bb - selBase.b) > 0.05f);
 
     // Moving into another cell returns to range selection.
-    preview.OnPointerDown(wui::Point{160.0f, 30.0f});
+    preview.OnPointerDown(wui::Point{70.0f, 30.0f});
     preview.OnPointerMove(wui::Point{430.0f, 70.0f});
     CHECK(!state->tableTextSel);
     CHECK_EQ(state->selAnchor, static_cast<size_t>(-1));
@@ -3261,9 +3719,9 @@ TEST("preview: the caret sits on the wrapped line inside a table cell") {
     CHECK(firstY > -100000.0f);
     CHECK(secondY > -100000.0f);
     CHECK(secondY > firstY + 15.0f); // ...and the caret moved down a visual row
-    // Table glyphs are 14 DIP; the caret used to be 20 DIP and towered over them.
-    CHECK_NEAR(firstBox.h, 14.0f, 0.25f);
-    CHECK_NEAR(secondBox.h, 14.0f, 0.25f);
+    // Table glyphs are kTableCellSize DIP; the caret matches them.
+    CHECK_NEAR(firstBox.h, 16.0f, 0.25f);
+    CHECK_NEAR(secondBox.h, 16.0f, 0.25f);
 }
 
 TEST("preview: every painted table opens the table context menu") {
@@ -3429,6 +3887,35 @@ TEST("table: a grid without a leading pipe keeps every cell") {
     CHECK_EQ(bordered.rows[0][1], std::wstring(L"d"));
 }
 
+TEST("preview: table header follows the delimiter alignment") {
+    InstallServices();
+    // GFM applies the delimiter row's alignment to header cells too:
+    // `---` / `:---` left (0), `:---:` centre (1), `---:` right (2).
+    // TextAlign is recorded as `align=<int>` on the header's text op.
+    const auto headerAlign = [](const std::string& delim) -> int {
+        auto state = MakeState("| 甲乙丙丁 |\n| " + delim + " |\n| 1 |\n");
+        state->mode = Mode::Preview;
+        state->showWelcome = false;
+        PreviewWidget preview(state);
+        preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+        preview.ForceLayout(wui::Size{640.0f, 700.0f});
+        wui::RecordingPaintContext paint;
+        preview.PaintTree(paint, MakeThemePalette(kDefaultTheme));
+        const std::string& ops = paint.Text();
+        const size_t at = ops.find("text \"甲乙丙丁\"");
+        if (at == std::string::npos) return -1;
+        const size_t end = ops.find('\n', at);
+        const std::string line = ops.substr(at, end == std::string::npos
+                                                  ? std::string::npos : end - at);
+        const size_t a = line.find("align=");
+        return a == std::string::npos ? -1 : std::atoi(line.c_str() + a + 6);
+    };
+    CHECK_EQ(headerAlign("---"), static_cast<int>(wui::TextAlign::Left));
+    CHECK_EQ(headerAlign(":---"), static_cast<int>(wui::TextAlign::Left));
+    CHECK_EQ(headerAlign(":---:"), static_cast<int>(wui::TextAlign::Center));
+    CHECK_EQ(headerAlign("---:"), static_cast<int>(wui::TextAlign::Right));
+}
+
 TEST("preview: a pipe table without spaces paints all of its cells") {
     InstallServices();
     auto state = MakeState("1|2|\n|--|--|\n|||\n");
@@ -3443,7 +3930,7 @@ TEST("preview: a pipe table without spaces paints all of its cells") {
     // Both header cells and the bordered variant must be present as draw ops.
     CHECK(ops.find("\"1\"") != std::string::npos);
     CHECK(ops.find("\"2\"") != std::string::npos);
-    CHECK(ops.find("size=14.00 weight=2") != std::string::npos);
+    CHECK(ops.find("size=16.00 weight=2") != std::string::npos);
 }
 
 TEST("preview: caret on a header-only table sits in a cell, not over the header") {
@@ -3546,14 +4033,17 @@ TEST("preview: a wrapped line's right blank maps to its own visual row") {
     const float textWidth = 346.0f - 36.0f;
     const float top = 10.0f;
     const float height = state->rows.Get(0);
-    const int rows = static_cast<int>((height - 6.0f) / 22.0f);
+    const float pitch = state->PreviewLinePitch();
+    // The first line is a soft-break paragraph adjacent to "next line", so its
+    // block carries no trailing gap: height is a whole number of pitches.
+    const int rows = static_cast<int>(height / pitch + 0.5f);
     CHECK(rows >= 2);
     const size_t lineEnd = state->buffer.LineEnd(0);
     size_t previous = 0;
     for (int r = 0; r < rows; ++r) {
         state->caret = 0;
         preview.OnPointerDown(wui::Point{textLeft + textWidth - 8.0f,
-                                         top + 22.0f * static_cast<float>(r) + 11.0f});
+                                         top + pitch * static_cast<float>(r) + pitch * 0.5f});
         CHECK_EQ(state->buffer.LineOf(state->caret), static_cast<size_t>(0));
         CHECK(state->caret > previous); // every visual row advances through the line
         previous = state->caret;
@@ -3561,12 +4051,18 @@ TEST("preview: a wrapped line's right blank maps to its own visual row") {
     // Right blank of the last visual row reaches the source line end, never the
     // next line's start (the trailing newline used to act as a phantom last word).
     CHECK_EQ(previous, lineEnd);
-    // A click in the bottom padding still belongs to the last visual row.
+    // A click near the bottom of the last visual row still belongs to it.
     state->caret = 0;
     preview.OnPointerDown(wui::Point{textLeft + textWidth - 8.0f,
-                                     top + 22.0f * static_cast<float>(rows) + 3.0f});
+                                     top + pitch * static_cast<float>(rows - 1) + pitch - 4.0f});
     CHECK_EQ(state->buffer.LineOf(state->caret), static_cast<size_t>(0));
     CHECK_EQ(state->caret, lineEnd);
+    // The next source line is a soft break with no paragraph gap, so just past
+    // the last visual row already lands on line 1.
+    state->caret = 0;
+    preview.OnPointerDown(wui::Point{textLeft + textWidth - 8.0f,
+                                     top + pitch * static_cast<float>(rows) + 3.0f});
+    CHECK_EQ(state->buffer.LineOf(state->caret), static_cast<size_t>(1));
 }
 
 TEST("preview: typing a closing ~~ or == paints the parsed line on the first frame") {
@@ -3817,26 +4313,27 @@ TEST("preview: typing on a fresh empty line does not shift the rows below") {
     };
 
     // Enter in the middle of the document inserts a blank line. Its row has no
-    // block, so it keeps the default preview row height.
+    // block, so it keeps the default preview row height (line pitch + gap).
     state->EditAt(state->buffer.LineEnd(0), 0, "\n");
     state->ParseBudget(10000, 500.0);
     paintFrame();
     const float blankH = state->rows.Get(1);
-    const float belowTop = state->rows.Prefix(2);
 
-    // Typing the first character turns the blank line into a paragraph block.
-    // The parser/measurement must agree on the row height, otherwise every row
-    // below drops by a few pixels on this one keystroke.
+    // Typing the first character turns the blank line into a paragraph block
+    // that is adjacent to the following line, so its trailing paragraph gap is
+    // omitted and the row settles to one line pitch. The parser/measurement must
+    // agree on that height, otherwise every row below shifts on a keystroke.
     state->EditAt(state->buffer.LineStart(1), 0, "x");
     paintFrame();
-    CHECK_NEAR(state->rows.Get(1), blankH, 0.5f);
-    CHECK_NEAR(state->rows.Prefix(2), belowTop, 0.5f);
+    const float typedH = state->rows.Get(1);
+    const float typedBelowTop = state->rows.Prefix(2);
+    CHECK_NEAR(typedH, state->PreviewLinePitch(), 0.5f);
 
     // More characters on the same line do not change the layout either.
     state->EditAt(state->buffer.LineEnd(1), 0, "yz");
     paintFrame();
-    CHECK_NEAR(state->rows.Get(1), blankH, 0.5f);
-    CHECK_NEAR(state->rows.Prefix(2), belowTop, 0.5f);
+    CHECK_NEAR(state->rows.Get(1), typedH, 0.5f);
+    CHECK_NEAR(state->rows.Prefix(2), typedBelowTop, 0.5f);
 }
 
 TEST("mermaid: the starter flowchart inserted from the context menu is valid") {
@@ -3863,7 +4360,7 @@ TEST("preview render: heading sizes and h1/h2 rules follow VSCode markdown.css")
     wui::RecordingPaintContext recorder;
     preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
     const std::string& ops = recorder.Text();
-    // markdown.css at the default 14px body: 2em / 1.5em / 1.25em / 1em /
+    // markdown.css at the 16 DIP body: 2em / 1.5em / 1.25em / 1em /
     // 0.875em / 0.85em, weight 600. The recorder prints sizes with two decimals.
     const auto sizeFor = [&ops](const std::string& label) -> std::string {
         const std::string needle = "text \"" + label + "\"";
@@ -3876,12 +4373,12 @@ TEST("preview render: heading sizes and h1/h2 rules follow VSCode markdown.css")
         return sizeAt == std::string::npos ? std::string{}
                                            : line.substr(sizeAt + 5, 5);
     };
-    CHECK_EQ(sizeFor("一级"), std::string("28.00"));
-    CHECK_EQ(sizeFor("二级"), std::string("21.00"));
-    CHECK_EQ(sizeFor("三级"), std::string("17.50"));
-    CHECK_EQ(sizeFor("四级"), std::string("14.00"));
-    CHECK_EQ(sizeFor("五级"), std::string("12.25"));
-    CHECK_EQ(sizeFor("六级"), std::string("11.90"));
+    CHECK_EQ(sizeFor("一级"), std::string("32.00"));
+    CHECK_EQ(sizeFor("二级"), std::string("24.00"));
+    CHECK_EQ(sizeFor("三级"), std::string("20.00"));
+    CHECK_EQ(sizeFor("四级"), std::string("16.00"));
+    CHECK_EQ(sizeFor("五级"), std::string("14.00"));
+    CHECK_EQ(sizeFor("六级"), std::string("13.60"));
     CHECK(Contains(ops, "weight=2")); // WeightSemiBold
     // h1 and h2 each get a hairline under the text, h3..h6 do not.
     size_t ruleCount = 0;
@@ -3941,8 +4438,8 @@ TEST("preview: a table drag crossing a border stays a cell-range drag") {
     wui::RecordingPaintContext warm; // establishes table geometry
     preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
 
-    preview.OnPointerDown(wui::Point{160.0f, 30.0f});
-    preview.OnPointerMove(wui::Point{205.0f, 30.0f});
+    preview.OnPointerDown(wui::Point{70.0f, 30.0f});
+    preview.OnPointerMove(wui::Point{110.0f, 30.0f});
     CHECK(state->tableTextSel);
     const std::string chars = state->buffer.Slice(
         std::min(state->selAnchor, state->caret),
@@ -3956,9 +4453,9 @@ TEST("preview: a table drag crossing a border stays a cell-range drag") {
     CHECK_EQ(state->tableSelCol1, 1u);
     // Coming back to the start cell must not silently become a character drag
     // that spans two cells again.
-    preview.OnPointerMove(wui::Point{160.0f, 30.0f});
+    preview.OnPointerMove(wui::Point{70.0f, 30.0f});
     CHECK(!state->tableTextSel);
-    preview.OnPointerUp(wui::Point{160.0f, 30.0f});
+    preview.OnPointerUp(wui::Point{70.0f, 30.0f});
 }
 
 TEST("shortcuts: single chords and Ctrl+K V follow VSCode key dispatch") {
@@ -4213,7 +4710,7 @@ TEST("preview: clicking a task checkbox toggles its state in the source") {
             if (line.rfind("stroke ", 0) == 0) {
                 float x = 0, y = 0, w = 0, h = 0;
                 if (std::sscanf(line.c_str() + 7, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
-                    std::fabs(w - 13.0f) < 0.01f && std::fabs(h - 13.0f) < 0.01f &&
+                    std::fabs(w - 15.0f) < 0.01f && std::fabs(h - 15.0f) < 0.01f &&
                     Contains(line, "w=1.3")) {
                     boxes.push_back({x + w * 0.5f, y + h * 0.5f});
                 }
@@ -4244,6 +4741,46 @@ TEST("preview: clicking a task checkbox toggles its state in the source") {
         CHECK(state->buffer.Line(1) == "- [ ] second");
         CHECK(!state->doc.blocks[1].taskDone);
     }
+}
+
+TEST("preview: a completed - [X] task toggles on a single click, even twice in a row") {
+    InstallServices();
+    auto state = MakeState("- [X] done\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 420.0f, 600.0f});
+    preview.ForceLayout(wui::Size{420.0f, 600.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+
+    // Center of the painted 15x15 checkbox, from the stroke op.
+    float bx = -1.0f, by = -1.0f;
+    size_t pos = 0;
+    while (pos < recorder.Text().size()) {
+        const size_t end = recorder.Text().find('\n', pos);
+        const std::string line = recorder.Text().substr(pos, end == std::string::npos
+            ? std::string::npos : end - pos);
+        if (line.rfind("stroke ", 0) == 0) {
+            float x = 0, y = 0, w = 0, h = 0;
+            if (std::sscanf(line.c_str() + 7, "%f %f %f %f", &x, &y, &w, &h) == 4 &&
+                std::fabs(w - 15.0f) < 0.01f && Contains(line, "w=1.3")) {
+                bx = x + w * 0.5f;
+                by = y + h * 0.5f;
+                break;
+            }
+        }
+        if (end == std::string::npos) break;
+        pos = end + 1;
+    }
+    CHECK(bx > 0.0f);
+    const wui::Point p{bx, by};
+    // First click unchecks without needing a repaint between clicks; the cached
+    // hit rect resolves its block by source line so a re-parse cannot stale it.
+    preview.OnPointerDown(p);
+    CHECK(state->buffer.Line(0) == "- [ ] done");
+    preview.OnPointerDown(p);
+    CHECK(state->buffer.Line(0) == "- [x] done");
 }
 
 TEST("math: greek, blackboard and script fonts render with the stripped res bundle") {
@@ -4469,6 +5006,215 @@ TEST("preview: formula source lines never fold inside their draw rect") {
     }
     CHECK(checked >= 4);
     wui::TextSystem::Set(&g_fakeText);
+}
+
+TEST("preview: soft-break lines in one paragraph use uniform line pitch") {
+    InstallServices();
+    // Three consecutive source lines with no blank line between them are one
+    // CommonMark paragraph (soft breaks). They must be spaced by LinePitch,
+    // the same as an auto-wrapped line, not LinePitch + RowGap.
+    auto state = MakeState("first soft line\nsecond soft line\nthird soft line\n\nseparate paragraph\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    CHECK_EQ(state->doc.blocks.size(), (size_t)4);
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK_EQ(static_cast<int>(state->doc.blocks[i].kind),
+                 static_cast<int>(BlockKind::Paragraph));
+    }
+    const float pitch = state->PreviewLinePitch();
+    const float gap = state->PreviewRowGap();
+    // Only the last line of the paragraph carries the trailing RowGap.
+    CHECK_NEAR(state->rows.Get(0), pitch, 0.5f);
+    CHECK_NEAR(state->rows.Get(1), pitch, 0.5f);
+    CHECK_NEAR(state->rows.Get(2), pitch + gap, 0.5f);
+    CHECK_NEAR(state->rows.Get(4), pitch + gap, 0.5f);
+
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 620.0f, 600.0f});
+    preview.ForceLayout(wui::Size{620.0f, 600.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+
+    // Distinct y of non-empty text runs are the painted visual rows.
+    std::vector<float> ys;
+    std::istringstream iss(recorder.Text());
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind("text \"", 0) != 0) continue;
+        const size_t open = line.find('"');
+        const size_t close = line.find('"', open + 1);
+        if (close == std::string::npos || close == open + 1) continue;
+        float x = 0, y = 0, w = 0, h = 0;
+        if (std::sscanf(line.c_str() + close + 1, "%f %f %f %f", &x, &y, &w, &h) != 4) continue;
+        if (std::find(ys.begin(), ys.end(), y) == ys.end()) ys.push_back(y);
+    }
+    std::sort(ys.begin(), ys.end());
+    CHECK(ys.size() >= 4u);
+    if (ys.size() >= 4u) {
+        CHECK_NEAR(ys[1] - ys[0], pitch, 0.5f);
+        CHECK_NEAR(ys[2] - ys[1], pitch, 0.5f);
+        // A blank line separates the second paragraph: extra vertical space.
+        CHECK(ys[3] - ys[2] > pitch + gap - 0.5f);
+    }
+}
+
+
+TEST("inline: link spans carry their resolved destination") {
+    InlineRefs refs;
+    refs.links[NormaliseLabel("Ref Label")] = "https://example.com/ref";
+    refs.links[NormaliseLabel("shortcut")] = "https://shortcut.example";
+    auto spans = ParseInline(
+        "[label](https://example.com/a \"t\") [text][ref label] [shortcut] "
+        "<https://auto.example> <me@example.com> www.site.example", &refs);
+    auto destFor = [&](const std::wstring& label) {
+        for (const auto& span : spans) {
+            if ((span.flags & 16) && span.text == label) return span.dest;
+        }
+        return std::string("(missing)");
+    };
+    CHECK_EQ(destFor(L"label"), std::string("https://example.com/a"));
+    CHECK_EQ(destFor(L"text"), std::string("https://example.com/ref"));
+    CHECK_EQ(destFor(L"shortcut"), std::string("https://shortcut.example"));
+    CHECK_EQ(destFor(L"https://auto.example"), std::string("https://auto.example"));
+    CHECK_EQ(destFor(L"me@example.com"), std::string("mailto:me@example.com"));
+    CHECK_EQ(destFor(L"www.site.example"), std::string("http://www.site.example"));
+}
+
+TEST("parser: details block collapses its body and toggles open") {
+    InstallServices();
+    auto state = MakeState(
+        "<details><summary>引用 11 篇资料作为参考</summary>\n\n"
+        "1. [GPU 渲染管线和硬件架构浅谈](https://cloud.tencent.com/developer/article/2016951)\n\n"
+        "</details>\n");
+    CHECK_EQ(state->doc.details.size(), (size_t)1);
+    if (state->doc.details.size() == 1) {
+        const Doc::DetailsGroup& group = state->doc.details[0];
+        CHECK_EQ(group.startLine, (size_t)0);
+        CHECK_EQ(group.endLine, (size_t)5);
+        CHECK(group.hasSummary);
+        CHECK(!group.open);
+    }
+    bool hasSummary = false, hasTag = false, hasOrdered = false;
+    for (const Block& b : state->doc.blocks) {
+        if (b.kind == BlockKind::DetailsSummary) {
+            hasSummary = true;
+            CHECK_EQ(state->buffer.Slice(b.summaryBegin, b.summaryEnd - b.summaryBegin),
+                     std::string("引用 11 篇资料作为参考"));
+        }
+        if (b.kind == BlockKind::DetailsTag) hasTag = true;
+        if (b.kind == BlockKind::Ordered) hasOrdered = true;
+    }
+    CHECK(hasSummary);
+    CHECK(hasTag);
+    CHECK(hasOrdered);
+    // Collapsed by default: only the summary header keeps a row height.
+    CHECK(state->rows.Get(0) > 0.0f);
+    CHECK_NEAR(state->rows.Get(1), 0.0f, 0.01f);
+    CHECK_NEAR(state->rows.Get(2), 0.0f, 0.01f);
+    CHECK_NEAR(state->rows.Get(3), 0.0f, 0.01f);
+    CHECK_NEAR(state->rows.Get(4), 0.0f, 0.01f);
+    // Expanding restores the body rows; the closing tag stays hidden.
+    CHECK(state->ToggleDetails(0));
+    CHECK(state->doc.details[0].open);
+    CHECK(state->rows.Get(2) > 0.0f);
+    CHECK_NEAR(state->rows.Get(4), 0.0f, 0.01f);
+    // Editing inside an expanded group keeps it open across the re-parse.
+    const std::string all = state->buffer.Slice(0, state->buffer.Size());
+    const size_t gpu = all.find("GPU");
+    CHECK(gpu != std::string::npos);
+    if (gpu != std::string::npos) {
+        state->EditAt(gpu, 0, "X");
+        CHECK_EQ(state->doc.details.size(), (size_t)1);
+        if (state->doc.details.size() == 1) CHECK(state->doc.details[0].open);
+        CHECK(state->rows.Get(2) > 0.0f);
+        CHECK_EQ(state->buffer.Slice(gpu, 4), std::string("XGPU"));
+    }
+    CHECK(state->ToggleDetails(0));
+    CHECK_NEAR(state->rows.Get(2), 0.0f, 0.01f);
+}
+
+TEST("parser: bare <details> and <summary> lines form one group") {
+    InstallServices();
+    auto state = MakeState(
+        "<details open>\n"
+        "<summary>标题</summary>\n"
+        "\n"
+        "正文\n"
+        "</details>\n");
+    CHECK_EQ(state->doc.details.size(), (size_t)1);
+    if (state->doc.details.size() == 1) {
+        const Doc::DetailsGroup& g = state->doc.details[0];
+        CHECK_EQ(g.startLine, (size_t)0);
+        CHECK_EQ(g.endLine, (size_t)5);
+        CHECK(g.open);
+        CHECK_EQ(g.summaryLine, (size_t)1);
+    }
+    CHECK_NEAR(state->rows.Get(0), 0.0f, 0.01f); // <details> line hidden
+    CHECK(state->rows.Get(1) > 0.0f);            // summary header visible
+    CHECK(state->rows.Get(3) > 0.0f);            // body visible because open
+    CHECK_NEAR(state->rows.Get(4), 0.0f, 0.01f); // </details> hidden
+    CHECK(state->ToggleDetails(0));
+    CHECK_NEAR(state->rows.Get(3), 0.0f, 0.01f);
+}
+
+TEST("preview: details summary toggles and links are styled clickable") {
+    InstallServices();
+    auto state = MakeState(
+        "<details><summary>引用 11 篇资料作为参考</summary>\n\n"
+        "1. [GPU 渲染管线和硬件架构浅谈](https://cloud.tencent.com/developer/article/2016951)\n\n"
+        "</details>\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 620.0f, 600.0f});
+    preview.ForceLayout(wui::Size{620.0f, 600.0f});
+    {
+        wui::RecordingPaintContext collapsed;
+        preview.PaintTree(collapsed, MakeThemePalette(kDefaultTheme));
+        const std::string& ops = collapsed.Text();
+        CHECK(Contains(ops, "引用 11 篇资料作为参考"));
+        CHECK(Contains(ops, "▸") || Contains(ops, "▾"));
+        CHECK(!Contains(ops, "GPU 渲染管线"));
+        CHECK(!Contains(ops, "<details>"));
+        CHECK(!Contains(ops, "<summary>"));
+        CHECK(ops.find("line (") == std::string::npos);
+    }
+    // Clicking the summary expands the group; the body link is painted with
+    // an underline and can be clicked into editable text.
+    preview.OnPointerDown(wui::Point{80.0f, 18.0f});
+    CHECK(state->doc.details.size() == 1 && state->doc.details[0].open);
+    {
+        wui::RecordingPaintContext expanded;
+        preview.PaintTree(expanded, MakeThemePalette(kDefaultTheme));
+        const std::string& ops = expanded.Text();
+        CHECK(Contains(ops, "GPU 渲染管线和硬件架构浅谈"));
+        CHECK(!Contains(ops, "<details>"));
+        CHECK(ops.find("line (") != std::string::npos); // underlined link
+    }
+    std::string opened;
+    int opens = 0;
+    preview.OnOpenLink = [&](const std::string& url) { opened = url; ++opens; };
+    // Plain click on the link text puts the caret inside the link and leaves
+    // the edit area active; it does not open the browser.
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    preview.OnPointerDown(wui::Point{150.0f, 84.0f});
+    const size_t lineStart = state->buffer.LineStart(2);
+    CHECK(state->caret > lineStart + 4u && state->caret <= lineStart + 45u);
+    CHECK_EQ(opens, 0);
+    CHECK(!preview.HandleLinkClick(wui::Point{150.0f, 84.0f}, false));
+    // Ctrl+click opens the destination instead of moving the caret.
+    const size_t caretBefore = state->caret;
+    CHECK(preview.HandleLinkClick(wui::Point{150.0f, 84.0f}, true));
+    CHECK_EQ(opens, 1);
+    CHECK_EQ(opened, std::string("https://cloud.tencent.com/developer/article/2016951"));
+    CHECK_EQ(state->caret, caretBefore);
+    // Clicking the header again folds the group back.
+    preview.OnPointerDown(wui::Point{80.0f, 18.0f});
+    CHECK(state->doc.details.size() == 1 && !state->doc.details[0].open);
+    wui::RecordingPaintContext folded;
+    preview.PaintTree(folded, MakeThemePalette(kDefaultTheme));
+    CHECK(!Contains(folded.Text(), "GPU 渲染管线"));
 }
 
 int main(int argc, char** argv) {

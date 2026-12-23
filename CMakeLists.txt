@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.4.0.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.4.1.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -254,6 +254,23 @@ target_include_directories(JmarkTests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
 target_link_libraries(JmarkTests PRIVATE wui_framework clatexmath winhttp)
+
+# Headless load benchmark: times OpenFile / first-screen / streaming parse on a
+# large sample (pass the path as the first argument, default perf100mb.md).
+add_executable(JmarkPerf
+    tools/PerfLoad.cpp
+    src/md/Buffer.cpp
+    src/md/Parser.cpp
+    src/md/Inline.cpp
+    src/md/Table.cpp
+    src/md/Layout.cpp
+    src/ui/AppState.cpp
+    src/ui/Theme.cpp)
+target_include_directories(JmarkPerf PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
+target_link_libraries(JmarkPerf PRIVATE wui_framework)
 
 # Spec probe: a tiny headless bridge for tools/spec_report.py. It uses the same
 # buffer, block parser, inline parser and table reader as the preview, but no UI

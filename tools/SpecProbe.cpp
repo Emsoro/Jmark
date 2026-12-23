@@ -124,7 +124,15 @@ std::string InlineText(const std::string& markdown, const jrim::InlineRefs& refs
 std::string BlockText(const jrim::TextBuffer& buffer, const jrim::Block& b,
                       const jrim::InlineRefs& refs) {
     using jrim::BlockKind;
-    if (b.kind == BlockKind::LinkDef || b.kind == BlockKind::HorizontalRule) return {};
+    if (b.kind == BlockKind::LinkDef || b.kind == BlockKind::HorizontalRule ||
+        b.kind == BlockKind::DetailsTag) return {};
+    if (b.kind == BlockKind::DetailsSummary) {
+        if (b.summaryEnd > b.summaryBegin) {
+            return InlineText(buffer.Slice(b.summaryBegin, b.summaryEnd - b.summaryBegin),
+                              refs) + "\n";
+        }
+        return {};
+    }
 
     if (b.kind == BlockKind::Table) {
         const auto table = jrim::ParseTable(buffer.Slice(b.start, b.end - b.start));

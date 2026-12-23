@@ -31,7 +31,12 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.4.0.0";
+constexpr wchar_t kAppVersion[] = L"2.4.1.0";
+
+// Streaming parse budget: the millisecond limit is what bounds a frame; the
+// line cap is only a safety net so a fast machine is not held to 2000 lines
+// per tick (which would stretch a 100 MB file to many seconds of catch-up).
+constexpr size_t kParseFrameLines = size_t{1} << 20;
 
 // Name of the built-in example document. Edits to it are auto-saved next to
 // the executable under this name, so they survive without touching draft.json.
@@ -371,6 +376,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (saveWorkspaceSettings) saveWorkspaceSettings();
     };
     auto findBar = std::make_shared<FindBarWidget>(state);
+    const auto revealFindLine = [source, preview, state, hostPtr = host.get()](size_t line) {
+        // Moving between hits changes the caret (status bar line/column) and has
+        // to bring the target line on screen in both the source editor and the
+        // rendered preview; only updating state left the viewport behind.
+        source->RevealCaret();
+        if (state->mode != Mode::Source) preview->RevealLine(line);
+        source->Invalidate(wui::AffectsRender);
+        preview->Invalidate(wui::AffectsRender);
+        if (hostPtr && hostPtr->Window()) InvalidateRect(hostPtr->Window(), nullptr, FALSE);
+    };
+    findBar->OnRevealLine = revealFindLine;
     auto welcome = std::make_shared<WelcomeWidget>(state);
     tabBar = std::make_shared<TabBarWidget>(state);
     sidebar = std::make_shared<SidebarWidget>(state);
@@ -496,7 +512,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
         activeTab = index;
         state->Restore(tabs[activeTab]);
-        state->ParseBudget(2000, 4.0);
+        state->ParseBudget(kParseFrameLines, 4.0);
         setSidebarRootFromState();
         syncTabs();
         if (saveWorkspaceSettings) saveWorkspaceSettings();
@@ -531,7 +547,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         activeTab = std::min(index, tabs.size() - 1);
         state->Restore(tabs[activeTab]);
-        state->ParseBudget(2000, 4.0);
+        state->ParseBudget(kParseFrameLines, 4.0);
         setSidebarRootFromState();
         syncTabs();
         if (saveWorkspaceSettings) saveWorkspaceSettings();
@@ -575,7 +591,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         }
         savedRevision = state->doc.revision;
         seenRevision = state->doc.revision;
-        state->ParseBudget(2000, 4.0);
+        state->ParseBudget(kParseFrameLines, 4.0);
         setSidebarRootFromState();
         syncTabs();
         if (saveWorkspaceSettings) saveWorkspaceSettings();
@@ -583,7 +599,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     };
 
     auto finishTabChange = [&]() {
-        state->ParseBudget(2000, 4.0);
+        state->ParseBudget(kParseFrameLines, 4.0);
         setSidebarRootFromState();
         syncTabs();
         if (saveWorkspaceSettings) saveWorkspaceSettings();
@@ -642,7 +658,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             activeTab = tabs.size() - 1;
         }
         state->Restore(snapshot);
-        state->ParseBudget(2000, 4.0);
+        state->ParseBudget(kParseFrameLines, 4.0);
         PushRecent(recent, state->filePath, state->fileName);
         SaveRecent(recent);
         setSidebarRootFromState();
@@ -962,7 +978,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         state->EditAt(block.start, block.end - block.start, serialized);
         state->caret = block.start + cell;
         state->selAnchor = static_cast<size_t>(-1);
-        state->ParseBudget(2000, 4.0);
+        state->ParseBudget(kParseFrameLines, 4.0);
         setTableSelection(blockIndex, range);
         if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
     };
@@ -1170,7 +1186,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         state->caret = lineStart + prefix + TableCellOffset(inserted, prefix, 0);
         state->selAnchor = static_cast<size_t>(-1);
         state->tableSelActive = false;
-        state->ParseBudget(2000, 4.0);
+        state->ParseBudget(kParseFrameLines, 4.0);
         source->RevealCaret();
         if (state->mode == Mode::Split || state->mode == Mode::Preview) preview->RevealLine(line + prefix);
     };
@@ -1334,7 +1350,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             state->caret = std::min(at, state->buffer.Size());
             state->selAnchor = static_cast<size_t>(-1);
             state->tableSelActive = false;
-            state->ParseBudget(2000, 4.0);
+            state->ParseBudget(kParseFrameLines, 4.0);
             if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
         });
         host->ShowMenu(std::move(items), anchor);
@@ -1399,6 +1415,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     preview->OnContextMenuRequest = showInsertMenu;
     preview->OnTableContextMenuRequest = showTableMenu;
     preview->OnCodeLanguageRequest = showLanguageMenu;
+    // Ctrl+click on a rendered link opens it in the system browser.
+    preview->OnOpenLink = [](const std::string& url) {
+        if (url.empty()) return;
+        const std::wstring target = wui::Utf8ToWide(url);
+        ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    };
     source->OnPaste = [pasteText]() { pasteText(); };
     openFind = [&]() {
         state->findOpen = true;
@@ -1438,8 +1460,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         {L"Ctrl+X", command([copySelection]() { copySelection(true); })},
         {L"Ctrl+V", command([pasteText]() { pasteText(); })},
         {L"Ctrl+F", command([openFind]() { openFind(); })},
-        {L"F3", command([state]() { state->FindNext(true); })},
-        {L"Shift+F3", command([state]() { state->FindNext(false); })},
+        {L"F3", command([state, revealFindLine]() {
+            if (state->FindNext(true)) revealFindLine(state->buffer.LineOf(state->findPos));
+        })},
+        {L"Shift+F3", command([state, revealFindLine]() {
+            if (state->FindNext(false)) revealFindLine(state->buffer.LineOf(state->findPos));
+        })},
         // VSCode parity: Ctrl+Shift+V toggles the preview; Ctrl+K then V
         // toggles the side-by-side split. Back in source, both keys return
         // to the view they came from.
@@ -1476,7 +1502,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         // First screen: a bounded prefix. The tail is streamed on later frames,
         // so a 100 MB file never blocks the UI thread.
         const bool animating = status->AdvanceAnimations(dt);
-        return state->ParseBudget(2000, 2.0) || animating;
+        return state->ParseBudget(kParseFrameLines, 2.0) || animating;
     };
     options.onClosing = [&]() -> bool {
         autoSaveNow();
@@ -1487,7 +1513,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     const bool pendingRestore = hasDraft && !draft.content.empty() &&
                                 !draft.path.empty() && startup.empty();
-    state->ParseBudget(2000, 4.0); // first-screen budget before the first paint
+    state->ParseBudget(kParseFrameLines, 4.0); // first-screen budget before the first paint
     options.onFrame = [base = std::move(options.onFrame), &host, &state, &draft, &recent,
                        &welcome, &openPathInTab, &activeTab, &tabs,
                        &setSidebarRootFromState, &syncTabs, &saveWorkspaceSettings,

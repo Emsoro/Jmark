@@ -10,6 +10,7 @@
 #include <iosfwd>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace jrim {
@@ -48,8 +49,18 @@ public:
     // Number of lines = number of '\n' + 1 (an empty buffer has one empty line).
     size_t LineCount() const { return lineCount_; }
 
+    // Rebuilds the chunks from a contiguous byte range (mapped file / string)
+    // without requiring an owning std::string.
+    void AssignRange(const char* data, size_t len);
+
     std::string Slice(size_t off, size_t len) const;
     std::string Line(size_t line) const;      // excludes the trailing '\n'
+    // Zero-copy view of a line while it lives inside one chunk (the common
+    // case); a line straddling a chunk boundary is copied into `scratch`.
+    // Valid while the buffer is not edited.
+    std::string_view LineView(size_t line, std::string& scratch) const;
+    // Same for an arbitrary byte range already resolved by the caller.
+    std::string_view RangeView(size_t begin, size_t end, std::string& scratch) const;
     // Returns '\0' for an offset outside the buffer; it never synthesises a
     // newline, so a bogus caller fails visibly instead of silently reading text.
     char At(size_t off) const;
@@ -93,6 +104,11 @@ private:
     size_t size_ = 0;
     size_t charCount_ = 0;
     size_t lineCount_ = 1;
+    // Last-hit hints for the two binary searches; sequential line / offset
+    // walks (parser, paint, search) then stay O(1) amortised. They are only
+    // caches: an out-of-range or stale hint falls back to the full search.
+    mutable size_t lineHint_ = 0;
+    mutable size_t chunkHint_ = 0;
 };
 
 } // namespace jrim

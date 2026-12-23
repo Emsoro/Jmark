@@ -19,6 +19,9 @@ struct InlineSpan {
     // glyph (formula, image badge) points at the construct that replaced it.
     std::vector<size_t> src;
     std::vector<size_t> srcEnd;
+    // Destination of a link span (kLink); empty for every other style. The
+    // preview uses this to open the URL on Ctrl+click.
+    std::string dest;
 };
 
 struct InlineRefs {

@@ -67,6 +67,9 @@ struct DocSnapshot {
     size_t tableRow = 0;
     size_t tableCol = 0;
     size_t activeVerbatim = static_cast<size_t>(-1);
+    // Explicit open/closed state of <details> groups, keyed by opening line.
+    // Stored on the snapshot so switching tabs keeps what the user expanded.
+    std::unordered_map<size_t, bool> detailsState;
     std::vector<EditOp> undo;
     std::vector<EditOp> redo;
 };
@@ -155,6 +158,9 @@ struct AppState {
     bool IsDark() const { return ThemeIsDark(theme); }
 
     void SetText(std::string text, bool resetUndo = true);
+    // Installs bytes that are already BOM-free and LF-only without an
+    // intermediate copy (used by the memory-mapped open path).
+    void SetTextRaw(const char* data, size_t len, bool resetUndo = true);
     // Points the rollback baseline at the current buffer. Explicit Save and
     // Open call this; auto-save deliberately does not.
     void ResetBaseline();
@@ -172,6 +178,12 @@ struct AppState {
     // Goes through EditAt so undo, dirty state and find offsets follow; returns
     // false when the block is not a task or its marker is not recognised.
     bool ToggleTask(size_t blockIndex);
+    // Expands / collapses the <details> group whose opening line is `startLine`
+    // and rebuilds the row heights across it. False when no such group exists.
+    bool ToggleDetails(size_t startLine);
+    // Re-applies row heights for every line of a <details> group after its
+    // open state changed.
+    void RefreshDetailsRows(const Doc::DetailsGroup& group);
 
     bool OpenFile(const std::wstring& path);
     bool SaveFile(const std::wstring& path);
@@ -193,13 +205,13 @@ struct AppState {
     void MarkDirty();
 
     // Source editor pitch; the preview lays text out on its own rhythm.
-    static constexpr float kLineHeight = 21.0f;
-    // Preview paragraph rows: 22 DIP text pitch + 6 DIP inter-block gap. A blank
-    // line has no block, so it must use the same height as an empty paragraph
-    // or typing the first character would grow the row and push everything
-    // below it down.
-    static constexpr float kPreviewLinePitch = 22.0f;
-    static constexpr float kPreviewRowGap = 6.0f;
+    static constexpr float kLineHeight = 24.0f;
+    // Preview paragraph rows: 25 DIP text pitch + 7 DIP inter-block gap, tuned
+    // for the 16 DIP body base. A blank line has no block, so it must use the
+    // same height as an empty paragraph or typing the first character would
+    // grow the row and push everything below it down.
+    static constexpr float kPreviewLinePitch = 25.0f;
+    static constexpr float kPreviewRowGap = 7.0f;
     static constexpr float kPreviewRowHeight = kPreviewLinePitch + kPreviewRowGap;
 
     static constexpr float kMinFontScale = 0.7f;
@@ -218,6 +230,7 @@ struct AppState {
     bool ZoomFont(float steps);
 
 private:
+    void ApplyText(const char* data, size_t len, bool resetUndo);
     void ApplyBlockRowHeight(const Block& b);
     void InvalidateFrom(size_t firstLine);
     // Keeps findMatches/findMarks in step with an edit so replace/jump never

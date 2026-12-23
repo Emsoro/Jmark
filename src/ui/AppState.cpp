@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "AppState.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -21,6 +24,7 @@ void StripBom(std::string& s) {
 }
 
 void NormalizeEol(std::string& s) {
+    if (s.empty() || std::memchr(s.data(), '\r', s.size()) == nullptr) return;
     size_t w = 0;
     for (size_t r = 0; r < s.size(); ++r) {
         char c = s[r];
@@ -43,7 +47,15 @@ std::wstring FileNameOf(const std::wstring& path) {
 void AppState::SetText(std::string text, bool resetUndo) {
     StripBom(text);
     NormalizeEol(text);
-    buffer.Assign(std::move(text));
+    ApplyText(text.data(), text.size(), resetUndo);
+}
+
+void AppState::SetTextRaw(const char* data, size_t len, bool resetUndo) {
+    ApplyText(data, len, resetUndo);
+}
+
+void AppState::ApplyText(const char* data, size_t len, bool resetUndo) {
+    buffer.AssignRange(data, len);
     doc.Reset(buffer.LineCount());
     parser = std::make_unique<Parser>(buffer, doc);
     appliedBlocks_ = 0;
@@ -99,6 +111,7 @@ DocSnapshot AppState::Capture() const {
     s.tableRow = tableRow;
     s.tableCol = tableCol;
     s.activeVerbatim = activeVerbatim;
+    s.detailsState = doc.detailsState;
     s.undo = undo;
     s.redo = redo;
     return s;
@@ -144,6 +157,7 @@ void AppState::Restore(const DocSnapshot& s) {
     tableSelRow0 = tableSelCol0 = 0;
     tableSelRow1 = tableSelCol1 = 0;
     activeVerbatim = s.activeVerbatim;
+    doc.detailsState = s.detailsState;
     undo = s.undo;
     redo = s.redo;
     showWelcome = false;
@@ -174,12 +188,40 @@ void AppState::InvalidateFrom(size_t firstLine) {
             }
         }
     }
+    // A <details> group is rebuilt as a unit: an edit on any line inside it
+    // rewinds to the opening <details> line so the parser re-discovers the
+    // summary and closing tag together with the blocks between them.
+    for (const Doc::DetailsGroup& g : doc.details) {
+        if (start >= g.startLine && start < g.endLine) {
+            start = std::min(start, g.startLine);
+            break;
+        }
+    }
     const size_t lineCount = buffer.LineCount();
 
     // The line -> block map has to follow the new line count. Without this the
     // lines an edit inserted stayed unmapped (-1) and the preview kept drawing
     // them as raw text until the whole document was reloaded.
     const size_t oldLineCount = doc.lineToBlock.size();
+    if (!doc.detailsState.empty() && oldLineCount != lineCount) {
+        // Keep toggled <details> state attached to its group when lines are
+        // inserted or removed above it.
+        const long long delta = static_cast<long long>(lineCount) -
+                                static_cast<long long>(oldLineCount);
+        std::unordered_map<size_t, bool> shifted;
+        for (const auto& entry : doc.detailsState) {
+            if (entry.first <= firstLine) {
+                shifted[entry.first] = entry.second;
+            } else {
+                const long long moved = static_cast<long long>(entry.first) + delta;
+                if (moved > static_cast<long long>(firstLine) &&
+                    moved < static_cast<long long>(lineCount)) {
+                    shifted[static_cast<size_t>(moved)] = entry.second;
+                }
+            }
+        }
+        doc.detailsState.swap(shifted);
+    }
     if (oldLineCount != lineCount) {
         doc.lineToBlock.resize(lineCount, -1);
     }
@@ -194,6 +236,11 @@ void AppState::InvalidateFrom(size_t firstLine) {
     const auto first = std::lower_bound(doc.blocks.begin(), doc.blocks.end(), start,
         [](const Block& b, size_t line) { return b.lineBegin < line; });
     doc.blocks.resize(static_cast<size_t>(first - doc.blocks.begin()));
+    // Same for <details> groups: everything from the rewound line on is
+    // re-discovered by the parser, including groups after the edit.
+    doc.details.erase(std::remove_if(doc.details.begin(), doc.details.end(),
+        [start](const Doc::DetailsGroup& g) { return g.startLine >= start; }),
+        doc.details.end());
 
     if (parser) parser->ResetContinuation();
     appliedBlocks_ = doc.blocks.size();
@@ -348,6 +395,39 @@ bool AppState::ToggleTask(size_t blockIndex) {
     return true;
 }
 
+bool AppState::ToggleDetails(size_t startLine) {
+    for (size_t i = 0; i < doc.details.size(); ++i) {
+        if (doc.details[i].startLine != startLine) continue;
+        Doc::DetailsGroup& group = doc.details[i];
+        group.open = !group.open;
+        doc.detailsState[startLine] = group.open;
+        RefreshDetailsRows(group);
+        return true;
+    }
+    return false;
+}
+
+void AppState::RefreshDetailsRows(const Doc::DetailsGroup& group) {
+    const size_t lo = group.startLine;
+    const size_t hi = std::min(group.endLine, rows.Count());
+    for (size_t l = lo; l < hi; ++l) rows.Update(l, 0.0f);
+    const auto first = std::lower_bound(doc.blocks.begin(), doc.blocks.end(), lo,
+        [](const Block& b, size_t line) { return b.lineBegin < line; });
+    for (auto it = first; it != doc.blocks.end() && it->lineBegin < hi; ++it) {
+        if (it->details >= 0 && it->details < static_cast<int>(doc.details.size()) &&
+            doc.details[static_cast<size_t>(it->details)].startLine == group.startLine) {
+            ApplyBlockRowHeight(*it);
+        }
+    }
+    if (group.open) {
+        // Blank lines between the summary and the closing tag keep the same
+        // spacing as blank lines outside the group.
+        for (size_t l = lo; l < hi; ++l) {
+            if (doc.BlockForLine(l) == nullptr) rows.Update(l, PreviewRowHeight());
+        }
+    }
+}
+
 void AppState::Undo() {
     if (undo.empty()) return;
     const EditOp op = undo.back();
@@ -378,19 +458,58 @@ void AppState::Redo() {
 }
 
 bool AppState::OpenFile(const std::wstring& path) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) return false;
     const auto begin = std::chrono::steady_clock::now();
-    const std::streamsize bytes = in.tellg();
-    if (bytes < 0) return false;
-    std::string text(static_cast<size_t>(bytes), '\0');
-    in.seekg(0);
-    if (bytes > 0) {
-        in.read(text.data(), bytes);
-        text.resize(static_cast<size_t>(in.gcount()));
+    bool loaded = false;
+    // Large files are mapped and chunked straight from the view: no 100 MB
+    // intermediate string, and no EOL rewrite when the file is already LF.
+    // Files with a BOM or CR bytes fall back to the normalising stream path.
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER fileSize{};
+        if (GetFileSizeEx(file, &fileSize) && fileSize.QuadPart >= 0) {
+            const size_t bytes = static_cast<size_t>(fileSize.QuadPart);
+            if (bytes == 0) {
+                SetTextRaw("", 0);
+                loaded = true;
+            } else {
+                HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+                if (mapping) {
+                    const void* view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+                    if (view) {
+                        const char* data = static_cast<const char*>(view);
+                        const bool hasBom = bytes >= 3 &&
+                            static_cast<unsigned char>(data[0]) == 0xEF &&
+                            static_cast<unsigned char>(data[1]) == 0xBB &&
+                            static_cast<unsigned char>(data[2]) == 0xBF;
+                        const bool hasCr = std::memchr(data, '\r', bytes) != nullptr;
+                        if (!hasBom && !hasCr) {
+                            SetTextRaw(data, bytes);
+                            loaded = true;
+                        }
+                        UnmapViewOfFile(view);
+                    }
+                    CloseHandle(mapping);
+                }
+            }
+        }
+        CloseHandle(file);
     }
-    in.close();
-    SetText(std::move(text));
+    if (!loaded) {
+        std::ifstream in(path, std::ios::binary | std::ios::ate);
+        if (!in) return false;
+        const std::streamsize bytes = in.tellg();
+        if (bytes < 0) return false;
+        std::string text(static_cast<size_t>(bytes), '\0');
+        in.seekg(0);
+        if (bytes > 0) {
+            in.read(text.data(), bytes);
+            text.resize(static_cast<size_t>(in.gcount()));
+        }
+        in.close();
+        SetText(std::move(text));
+    }
     ResetBaseline();
     filePath = path;
     fileName = FileNameOf(path);
@@ -443,6 +562,53 @@ void AppState::ApplyBlockRowHeight(const Block& b) {
         rows.Update(b.lineBegin, 0.0f);
         return;
     }
+    if (b.kind == BlockKind::DetailsTag) {
+        // <details> / </details> markup is structure only, never painted. A
+        // closing tag also zeroes blank lines the parser skipped just above it
+        // while the group sits collapsed.
+        if (b.details >= 0 && static_cast<size_t>(b.details) < doc.details.size()) {
+            const Doc::DetailsGroup& g = doc.details[static_cast<size_t>(b.details)];
+            if (!g.open) {
+                const size_t hi = std::min(g.endLine, rows.Count());
+                for (size_t l = g.startLine; l < hi; ++l) {
+                    if (l != g.summaryLine) rows.Update(l, 0.0f);
+                }
+                return;
+            }
+        }
+        for (size_t l = b.lineBegin; l < b.lineEnd && l < rows.Count(); ++l) {
+            rows.Update(l, 0.0f);
+        }
+        return;
+    }
+    if (b.kind == BlockKind::DetailsSummary) {
+        // The summary header is always visible; a collapsed group hides every
+        // line below it up to the closing tag, including unparsed blank lines.
+        rows.Update(b.lineBegin, PreviewRowHeight());
+        for (size_t l = b.lineBegin + 1; l < b.lineEnd && l < rows.Count(); ++l) {
+            rows.Update(l, 0.0f);
+        }
+        if (b.details >= 0 && static_cast<size_t>(b.details) < doc.details.size()) {
+            const Doc::DetailsGroup& g = doc.details[static_cast<size_t>(b.details)];
+            if (!g.open) {
+                const size_t hi = std::min(g.endLine, rows.Count());
+                for (size_t l = g.startLine; l < hi; ++l) {
+                    if (l != b.lineBegin) rows.Update(l, 0.0f);
+                }
+            }
+        }
+        return;
+    }
+    if (b.details >= 0 && static_cast<size_t>(b.details) < doc.details.size()) {
+        const Doc::DetailsGroup& g = doc.details[static_cast<size_t>(b.details)];
+        if (!g.open) {
+            const size_t hi = std::min(g.endLine, rows.Count());
+            for (size_t l = g.startLine; l < hi; ++l) {
+                if (l != g.summaryLine) rows.Update(l, 0.0f);
+            }
+            return;
+        }
+    }
     const size_t lines = std::max<size_t>(1, b.lineEnd - b.lineBegin);
     float first;
     if (b.kind == BlockKind::Quote) {
@@ -452,10 +618,18 @@ void AppState::ApplyBlockRowHeight(const Block& b) {
         first = Scale(26.0f);
     } else if (b.kind == BlockKind::Paragraph || b.kind == BlockKind::Bullet ||
         b.kind == BlockKind::Ordered || b.kind == BlockKind::Task) {
-        // PaintBlock lays these out with a 22 DIP pitch and 6 DIP gap.
+        // PaintBlock lays these out with a 22 DIP pitch and 6 DIP gap after the
+        // paragraph's last line; adjacent soft-break lines omit the gap.
         // Guessing the same height keeps a newly typed paragraph from growing
         // its row (and shifting the rest of the document) on the first frame.
-        first = PreviewRowHeight() + PreviewLinePitch() * static_cast<float>(lines - 1);
+        const size_t idx = static_cast<size_t>(&b - doc.blocks.data());
+        const Block* next = idx + 1 < doc.blocks.size()
+                                ? &doc.blocks[idx + 1] : nullptr;
+        const bool sameParagraph = b.kind == BlockKind::Paragraph && next &&
+                                   next->kind == BlockKind::Paragraph &&
+                                   next->lineBegin == b.lineEnd;
+        first = PreviewRowHeight() + PreviewLinePitch() * static_cast<float>(lines - 1) -
+                (sameParagraph ? PreviewRowGap() : 0.0f);
     } else {
         first = LineHeight() * static_cast<float>(lines);
         if (b.kind == BlockKind::Heading) first += Scale(6.0f) * b.level;

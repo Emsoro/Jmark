@@ -6,18 +6,20 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cstring>
+#include <string_view>
 
 namespace jrim {
 namespace {
 
-std::string Trim(const std::string& s) {
+std::string_view TrimView(std::string_view s) {
     size_t a = 0, b = s.size();
     while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
     while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
     return s.substr(a, b - a);
 }
 
-size_t LeadingSpaces(const std::string& s) {
+size_t LeadingSpaces(std::string_view s) {
     size_t n = 0;
     while (n < s.size() && s[n] == ' ') ++n;
     return n;
@@ -28,7 +30,7 @@ struct Indent {
     size_t columns = 0;  // visual columns after expanding tabs to 4-column stops
 };
 
-Indent LeadingIndent(const std::string& s) {
+Indent LeadingIndent(std::string_view s) {
     Indent out;
     while (out.bytes < s.size() &&
            (s[out.bytes] == ' ' || s[out.bytes] == '\t')) {
@@ -42,7 +44,7 @@ Indent LeadingIndent(const std::string& s) {
     return out;
 }
 
-size_t LinkLabelClose(const std::string& s, size_t open) {
+size_t LinkLabelClose(std::string_view s, size_t open) {
     for (size_t i = open; i < s.size(); ++i) {
         if (s[i] == '\\' && i + 1 < s.size() &&
             std::ispunct(static_cast<unsigned char>(s[i + 1]))) {
@@ -54,7 +56,7 @@ size_t LinkLabelClose(const std::string& s, size_t open) {
     return std::string::npos;
 }
 
-std::string UnescapeLabel(const std::string& s) {
+std::string UnescapeLabel(std::string_view s) {
     std::string out;
     for (size_t i = 0; i < s.size(); ++i) {
         if (s[i] == '\\' && i + 1 < s.size() &&
@@ -83,13 +85,13 @@ bool ParseLinkDefinition(const std::string& def, std::string& label, std::string
     skipSpace();
     if (p < def.size() && def[p] == '<') {
         const size_t end = def.find('>', p + 1);
-        if (end == std::string::npos) return false;
-        dest = def.substr(p + 1, end - p - 1);
+        if (end == std::string_view::npos) return false;
+        dest = std::string(def.substr(p + 1, end - p - 1));
         p = end + 1;
     } else {
         const size_t start = p;
         while (p < def.size() && !std::isspace(static_cast<unsigned char>(def[p]))) ++p;
-        dest = def.substr(start, p - start);
+        dest = std::string(def.substr(start, p - start));
     }
     if (dest.empty()) return false;
 
@@ -97,14 +99,14 @@ bool ParseLinkDefinition(const std::string& def, std::string& label, std::string
     if (p < def.size() && (def[p] == '"' || def[p] == '\'' || def[p] == '(')) {
         const char closer = def[p] == '(' ? ')' : def[p];
         const size_t end = def.find(closer, p + 1);
-        if (end == std::string::npos) return false;
+        if (end == std::string_view::npos) return false;
         p = end + 1;
     }
     skipSpace();
     return p == def.size();
 }
 
-bool LooksLikeListItem(const std::string& s, size_t p) {
+bool LooksLikeListItem(std::string_view s, size_t p) {
     if (p >= s.size()) return false;
     const char c = s[p];
     if (c == '-' || c == '+' || c == '*') {
@@ -117,19 +119,19 @@ bool LooksLikeListItem(const std::string& s, size_t p) {
            q + 1 < s.size() && (s[q + 1] == ' ' || s[q + 1] == '\t');
 }
 
-bool IsHr(const std::string& s) {
-    const std::string t = Trim(s);
+bool IsHr(std::string_view s) {
+    const std::string_view t = TrimView(s);
     if (t.size() < 3) return false;
     const char c = t[0];
     if (c != '-' && c != '*' && c != '_') return false;
     for (char ch : t) {
         if (ch != c && ch != ' ' && ch != '\t') return false;
     }
-    return t.find_first_not_of(" \t") != std::string::npos;
+    return t.find_first_not_of(" \t") != std::string_view::npos;
 }
 
-bool IsSetext(const std::string& s, int& level) {
-    const std::string t = Trim(s);
+bool IsSetext(std::string_view s, int& level) {
+    const std::string_view t = TrimView(s);
     if (t.empty()) return false;
     const char c = t[0];
     if ((c != '=' && c != '-') || t.size() < 1) return false;
@@ -138,9 +140,9 @@ bool IsSetext(const std::string& s, int& level) {
     return true;
 }
 
-std::vector<std::string> SplitTableRow(const std::string& s) {
-    const std::string t = Trim(s);
-    if (t.find('|') == std::string::npos) return {};
+std::vector<std::string> SplitTableRow(std::string_view s) {
+    const std::string_view t = TrimView(s);
+    if (t.find('|') == std::string_view::npos) return {};
     const bool leading = t.front() == '|';
     const bool trailing = t.back() == '|';
     const size_t begin = leading ? 1 : 0;
@@ -155,17 +157,17 @@ std::vector<std::string> SplitTableRow(const std::string& s) {
                 cell.push_back(t[i]);
                 continue;
             }
-            cells.push_back(Trim(cell));
+            cells.emplace_back(TrimView(cell).data(), TrimView(cell).size());
             cell.clear();
         } else {
             cell.push_back(t[i]);
         }
     }
-    cells.push_back(Trim(cell));
+    cells.emplace_back(TrimView(cell).data(), TrimView(cell).size());
     return cells;
 }
 
-bool IsTableDelimiter(const std::string& s, size_t& columns) {
+bool IsTableDelimiter(std::string_view s, size_t& columns) {
     const auto cells = SplitTableRow(s);
     if (cells.empty()) return false;
     columns = cells.size();
@@ -181,7 +183,7 @@ bool IsTableDelimiter(const std::string& s, size_t& columns) {
     return true;
 }
 
-bool StartsWithFence(const std::string& s, char& ch, int& len) {
+bool StartsWithFence(std::string_view s, char& ch, int& len) {
     const size_t indent = LeadingSpaces(s);
     if (indent > 3 || indent >= s.size()) return false;
     ch = s[indent];
@@ -193,12 +195,100 @@ bool StartsWithFence(const std::string& s, char& ch, int& len) {
     return true;
 }
 
+char AsciiLower(char c) {
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool EqualsFoldAt(std::string_view s, size_t at, const char* word) {
+    size_t i = 0;
+    while (word[i]) {
+        if (at + i >= s.size() || AsciiLower(s[at + i]) != word[i]) return false;
+        ++i;
+    }
+    return true;
+}
+
+// Matches an opening tag `<name ...>` at `at`, ignoring ASCII case. The tag
+// name must end at '>', '/' or whitespace so `<details>` never matches `<d>`.
+bool OpenTagAt(std::string_view s, size_t at, const char* name, size_t& end) {
+    if (at >= s.size() || s[at] != '<') return false;
+    if (at + 1 >= s.size() || s[at + 1] == '/' || s[at + 1] == '!' || s[at + 1] == '?')
+        return false;
+    if (!EqualsFoldAt(s, at + 1, name)) return false;
+    const size_t after = at + 1 + std::strlen(name);
+    if (after < s.size() && s[after] != '>' && s[after] != '/' &&
+        !std::isspace(static_cast<unsigned char>(s[after]))) return false;
+    const size_t close = s.find('>', after);
+    if (close == std::string_view::npos) return false;
+    end = close + 1;
+    return true;
+}
+
+bool CloseTagAt(std::string_view s, size_t at, const char* name, size_t& end) {
+    if (at + 1 >= s.size() || s[at] != '<' || s[at + 1] != '/') return false;
+    if (!EqualsFoldAt(s, at + 2, name)) return false;
+    const size_t after = at + 2 + std::strlen(name);
+    if (after < s.size() && s[after] != '>' &&
+        !std::isspace(static_cast<unsigned char>(s[after]))) return false;
+    const size_t close = s.find('>', after);
+    if (close == std::string_view::npos) return false;
+    end = close + 1;
+    return true;
+}
+
+// Locates `<summary>text</summary>` starting at `from`, returning the text span
+// as offsets into `line`. A missing closing tag runs to the end of the line.
+bool FindSummary(std::string_view line, size_t from, size_t& textBegin, size_t& textEnd) {
+    for (size_t at = from; at + 8 <= line.size(); ++at) {
+        if (line[at] != '<') continue;
+        size_t openEnd = 0;
+        if (!OpenTagAt(line, at, "summary", openEnd)) continue;
+        for (size_t closeAt = openEnd; closeAt + 10 <= line.size(); ++closeAt) {
+            if (line[closeAt] != '<') continue;
+            size_t closeEnd = 0;
+            if (CloseTagAt(line, closeAt, "summary", closeEnd)) {
+                textBegin = openEnd;
+                textEnd = closeAt;
+                return true;
+            }
+        }
+        textBegin = openEnd;
+        textEnd = line.size();
+        return true;
+    }
+    return false;
+}
+
+// True when the opening tag at `tagStart` carries the boolean `open` attribute.
+bool HasOpenAttribute(std::string_view line, size_t tagStart) {
+    size_t p = tagStart + 1;
+    while (p < line.size() && (std::isalnum(static_cast<unsigned char>(line[p])) ||
+                               line[p] == '-' || line[p] == ':')) ++p;
+    while (p < line.size() && line[p] != '>') {
+        while (p < line.size() &&
+               (std::isspace(static_cast<unsigned char>(line[p])) || line[p] == '/')) ++p;
+        const size_t begin = p;
+        while (p < line.size() && (std::isalnum(static_cast<unsigned char>(line[p])) ||
+                                   line[p] == '-' || line[p] == '_')) ++p;
+        if (p - begin == 4 && EqualsFoldAt(line, begin, "open")) {
+            size_t q = p;
+            while (q < line.size() && std::isspace(static_cast<unsigned char>(line[q]))) ++q;
+            if (q >= line.size() || line[q] != '=') return true;
+        }
+        while (p < line.size() && line[p] != '>' &&
+               !std::isspace(static_cast<unsigned char>(line[p]))) ++p;
+    }
+    return false;
+}
+
 } // namespace
 
-void Parser::Mark(const Block& b) {
+void Parser::Mark(Block& b) {
+    if (b.details < 0 && activeDetails_ >= 0) b.details = activeDetails_;
     const int index = static_cast<int>(doc_.blocks.size());
-    doc_.blocks.push_back(b);
-    for (size_t l = b.lineBegin; l < b.lineEnd && l < doc_.lineToBlock.size(); ++l) {
+    doc_.blocks.push_back(std::move(b));
+    const Block& stored = doc_.blocks.back();
+    for (size_t l = stored.lineBegin; l < stored.lineEnd && l < doc_.lineToBlock.size(); ++l) {
         doc_.lineToBlock[l] = index;
     }
 }
@@ -220,10 +310,20 @@ size_t Parser::ParseMore(size_t maxLines, double maxMs) {
 
 bool Parser::ParseOne() {
     const size_t line = doc_.scanLine;
-    const std::string raw = buffer_.Line(line);
     const size_t lineStart = buffer_.LineStart(line);
     const size_t after = buffer_.LineStart(line + 1);
-    const std::string trimmed = Trim(raw);
+    const size_t lineCount = buffer_.LineCount();
+    const size_t lineEnd = line + 1 >= lineCount ? buffer_.Size()
+                                                 : (after > 0 ? after - 1 : 0);
+    std::string scratch;
+    const std::string_view raw = buffer_.RangeView(lineStart, lineEnd, scratch);
+    const std::string_view trimmed = TrimView(raw);
+
+    // An open <details> group spans every line until its closing tag, including
+    // blank lines and fenced code that return before the tag checks below.
+    if (activeDetails_ >= 0 && static_cast<size_t>(activeDetails_) < doc_.details.size()) {
+        doc_.details[static_cast<size_t>(activeDetails_)].endLine = line + 1;
+    }
 
     // --- fenced code continuation -------------------------------------------
     if (activeCode_ >= 0) {
@@ -231,7 +331,7 @@ bool Parser::ParseOne() {
         bool closes = false;
         char c = 0; int n = 0;
         if (StartsWithFence(raw, c, n) && c == fenceChar_ && n >= fenceLen_ &&
-            Trim(raw.substr(LeadingSpaces(raw) + n)).empty()) closes = true;
+            TrimView(raw.substr(LeadingSpaces(raw) + n)).empty()) closes = true;
         if (closes || line + 1 >= buffer_.LineCount()) {
             b.lineEnd = line + 1;
             b.end = after;
@@ -260,6 +360,78 @@ bool Parser::ParseOne() {
     }
 
     if (trimmed.empty()) { ++doc_.scanLine; return true; }
+
+    // --- <details> / <summary> markup ---------------------------------------
+    {
+        size_t tagAt = 0;
+        while (tagAt < raw.size() && std::isspace(static_cast<unsigned char>(raw[tagAt]))) {
+            ++tagAt;
+        }
+        size_t tagEnd = 0;
+        if (activeDetails_ >= 0) {
+            if (CloseTagAt(raw, tagAt, "details", tagEnd)) {
+                Block b;
+                b.kind = BlockKind::DetailsTag;
+                b.lineBegin = line; b.lineEnd = line + 1;
+                b.start = lineStart; b.end = after;
+                b.contentStart = lineStart + tagAt;
+                Mark(b);
+                activeDetails_ = -1;
+                ++doc_.scanLine;
+                return true;
+            }
+            Doc::DetailsGroup& group = doc_.details[static_cast<size_t>(activeDetails_)];
+            if (!group.hasSummary && OpenTagAt(raw, tagAt, "summary", tagEnd)) {
+                size_t textBegin = 0, textEnd = 0;
+                if (FindSummary(raw, tagAt, textBegin, textEnd)) {
+                    Block b;
+                    b.kind = BlockKind::DetailsSummary;
+                    b.lineBegin = line; b.lineEnd = line + 1;
+                    b.start = lineStart; b.end = after;
+                    b.summaryBegin = lineStart + textBegin;
+                    b.summaryEnd = lineStart + textEnd;
+                    b.contentStart = b.summaryBegin;
+                    Mark(b);
+                    group.summaryLine = line;
+                    group.hasSummary = true;
+                    ++doc_.scanLine;
+                    return true;
+                }
+            }
+        } else if (OpenTagAt(raw, tagAt, "details", tagEnd)) {
+            Doc::DetailsGroup group;
+            group.startLine = line;
+            group.endLine = line + 1;
+            const auto stored = doc_.detailsState.find(line);
+            group.open = stored != doc_.detailsState.end() ? stored->second
+                                                           : HasOpenAttribute(raw, tagAt);
+            doc_.details.push_back(group);
+            activeDetails_ = static_cast<int>(doc_.details.size() - 1);
+            size_t summaryBegin = 0, summaryEnd = 0;
+            if (FindSummary(raw, tagEnd, summaryBegin, summaryEnd)) {
+                Block b;
+                b.kind = BlockKind::DetailsSummary;
+                b.lineBegin = line; b.lineEnd = line + 1;
+                b.start = lineStart; b.end = after;
+                b.summaryBegin = lineStart + summaryBegin;
+                b.summaryEnd = lineStart + summaryEnd;
+                b.contentStart = b.summaryBegin;
+                Mark(b);
+                Doc::DetailsGroup& opened = doc_.details.back();
+                opened.summaryLine = line;
+                opened.hasSummary = true;
+            } else {
+                Block b;
+                b.kind = BlockKind::DetailsTag;
+                b.lineBegin = line; b.lineEnd = line + 1;
+                b.start = lineStart; b.end = after;
+                b.contentStart = lineStart + tagAt;
+                Mark(b);
+            }
+            ++doc_.scanLine;
+            return true;
+        }
+    }
 
     // --- table continuation --------------------------------------------------
     if (activeTable_ >= 0) {
@@ -356,7 +528,7 @@ bool Parser::ParseOne() {
             b.start = lineStart; b.end = after;
             const size_t infoStart = LeadingSpaces(raw) + n;
             b.contentStart = buffer_.LineStart(line + 1);
-            b.language = Trim(raw.substr(infoStart));
+            b.language = std::string(TrimView(raw.substr(infoStart)));
             Mark(b);
             activeCode_ = static_cast<int>(doc_.blocks.size() - 1);
             fenceChar_ = c; fenceLen_ = n;
@@ -382,7 +554,7 @@ bool Parser::ParseOne() {
 
     // --- table start ---------------------------------------------------------
     size_t delimiterColumns = 0;
-    if (trimmed.find('|') != std::string::npos && line + 1 < buffer_.LineCount() &&
+    if (trimmed.find('|') != std::string_view::npos && line + 1 < buffer_.LineCount() &&
         IsTableDelimiter(buffer_.Line(line + 1), delimiterColumns) &&
         SplitTableRow(raw).size() == delimiterColumns) {
         Block b;
@@ -475,27 +647,33 @@ bool Parser::ParseOne() {
     // "[label]: destination \"title\"" is invisible in the preview but makes
     // [text][label] and [text] resolve. The definition may span a few lines;
     // all of them become one invisible block so the line map follows edits.
+    // Cheap '[' guard first: the overwhelming majority of lines are ordinary
+    // paragraphs and must not pay for building a candidate definition.
     {
-        std::string def = raw;
-        for (size_t extra = 0; extra < 3 && line + extra < buffer_.LineCount(); ++extra) {
-            if (extra > 0) {
-                if (Trim(buffer_.Line(line + extra)).empty()) break;
-                def.push_back('\n');
-                def += buffer_.Line(line + extra);
-            }
-            std::string label, dest;
-            if (ParseLinkDefinition(def, label, dest)) {
-                const size_t used = extra + 1;
-                const size_t blockEnd = buffer_.LineStart(line + used);
-                if (!doc_.linkDefs.count(label)) doc_.linkDefs[label] = dest;
-                Block b;
-                b.kind = BlockKind::LinkDef;
-                b.lineBegin = line; b.lineEnd = line + used;
-                b.start = lineStart; b.end = blockEnd;
-                b.contentStart = blockEnd;
-                Mark(b);
-                doc_.scanLine += used;
-                return true;
+        const size_t bracket = LeadingSpaces(raw);
+        if (bracket <= 3 && bracket + 1 < raw.size() && raw[bracket] == '[' &&
+            raw[bracket + 1] != '^') {
+            std::string def(raw);
+            for (size_t extra = 0; extra < 3 && line + extra < buffer_.LineCount(); ++extra) {
+                if (extra > 0) {
+                    if (TrimView(buffer_.Line(line + extra)).empty()) break;
+                    def.push_back('\n');
+                    def += buffer_.Line(line + extra);
+                }
+                std::string label, dest;
+                if (ParseLinkDefinition(def, label, dest)) {
+                    const size_t used = extra + 1;
+                    const size_t blockEnd = buffer_.LineStart(line + used);
+                    if (!doc_.linkDefs.count(label)) doc_.linkDefs[label] = dest;
+                    Block b;
+                    b.kind = BlockKind::LinkDef;
+                    b.lineBegin = line; b.lineEnd = line + used;
+                    b.start = lineStart; b.end = blockEnd;
+                    b.contentStart = blockEnd;
+                    Mark(b);
+                    doc_.scanLine += used;
+                    return true;
+                }
             }
         }
     }
@@ -512,7 +690,7 @@ bool Parser::ParseOne() {
                 close + 1 < raw.size() && raw[close + 1] == ':') {
                 Block b;
                 b.kind = BlockKind::Footnote;
-                b.label = raw.substr(indent + 2, close - indent - 2);
+                b.label = std::string(raw.substr(indent + 2, close - indent - 2));
                 b.lineBegin = line; b.lineEnd = line + 1;
                 b.start = lineStart; b.end = after;
                 size_t p = close + 2;

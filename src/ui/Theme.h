@@ -18,4 +18,13 @@ Theme CycleTheme(Theme theme);
 bool ThemeIsDark(Theme theme);
 wui::ThemePalette MakeThemePalette(Theme theme);
 
+// Search / mark band colours derived from the active theme's accent so the
+// highlights belong to the palette instead of clashing with it.
+struct SearchPalette {
+    wui::Color match;    // ordinary search hit
+    wui::Color current;  // focused hit
+    wui::Color mark;     // bookmarked hit
+};
+SearchPalette MakeSearchPalette(Theme theme);
+
 } // namespace jrim

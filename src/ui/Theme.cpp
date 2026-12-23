@@ -1,8 +1,52 @@
 // SPDX-License-Identifier: MIT
 #include "Theme.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace jrim {
 namespace {
+
+struct Hsl {
+    float h = 0.0f;
+    float s = 0.0f;
+    float l = 0.0f;
+};
+
+Hsl ToHsl(const wui::Color& c) {
+    const float maxC = std::max({c.r, c.g, c.b});
+    const float minC = std::min({c.r, c.g, c.b});
+    const float l = (maxC + minC) * 0.5f;
+    const float d = maxC - minC;
+    if (d < 1e-5f) return {0.0f, 0.0f, l};
+    const float s = d / (1.0f - std::fabs(2.0f * l - 1.0f));
+    float h = 0.0f;
+    if (maxC == c.r) h = std::fmod((c.g - c.b) / d + 6.0f, 6.0f);
+    else if (maxC == c.g) h = (c.b - c.r) / d + 2.0f;
+    else h = (c.r - c.g) / d + 4.0f;
+    return {h * 60.0f, std::clamp(s, 0.0f, 1.0f), l};
+}
+
+wui::Color FromHsl(const Hsl& hsl) {
+    const float h = std::fmod(std::fmod(hsl.h, 360.0f) + 360.0f, 360.0f) / 60.0f;
+    const float c = (1.0f - std::fabs(2.0f * hsl.l - 1.0f)) * hsl.s;
+    const float x = c * (1.0f - std::fabs(std::fmod(h, 2.0f) - 1.0f));
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    if (h < 1.0f) { r = c; g = x; }
+    else if (h < 2.0f) { r = x; g = c; }
+    else if (h < 3.0f) { g = c; b = x; }
+    else if (h < 4.0f) { g = x; b = c; }
+    else if (h < 5.0f) { r = x; b = c; }
+    else { r = c; b = x; }
+    const float m = hsl.l - c * 0.5f;
+    return {std::clamp(r + m, 0.0f, 1.0f), std::clamp(g + m, 0.0f, 1.0f),
+            std::clamp(b + m, 0.0f, 1.0f), 1.0f, wui::Token::None};
+}
+
+wui::Color MixColor(const wui::Color& a, const wui::Color& b, float t) {
+    return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t,
+            1.0f, wui::Token::None};
+}
 
 struct HexPalette {
     unsigned appBg;
@@ -145,6 +189,27 @@ wui::ThemePalette MakeThemePalette(Theme theme) {
     set(wui::Token::ControlFillPressed, h.controlPressed);
     set(wui::Token::Selection, h.selection);
     return p;
+}
+
+SearchPalette MakeSearchPalette(Theme theme) {
+    const wui::ThemePalette p = MakeThemePalette(theme);
+    const wui::Color accent = p.colors[static_cast<int>(wui::Token::Accent)];
+    const wui::Color bg = p.colors[static_cast<int>(wui::Token::AppBackground)];
+    const Hsl ah = ToHsl(accent);
+    const Hsl complement{ah.h + 180.0f, ah.s, ah.l};
+    if (ThemeIsDark(theme)) {
+        // Dark themes keep the bands dark enough for the ivory text to stay
+        // crisp: blend the accent (and its complement) into the page colour.
+        const wui::Color markHue = FromHsl({complement.h, std::clamp(ah.s * 1.2f, 0.40f, 0.80f), 0.45f});
+        return {MixColor(bg, accent, 0.34f), MixColor(bg, accent, 0.62f),
+                MixColor(bg, markHue, 0.55f)};
+    }
+    // Light themes use pastel tints of the accent for hits and a pastel
+    // complement for marks; dark text keeps its contrast on all three.
+    const wui::Color white{1.0f, 1.0f, 1.0f, 1.0f, wui::Token::None};
+    const wui::Color markTint = FromHsl(
+        {complement.h, std::clamp(ah.s * 0.85f, 0.25f, 0.85f), 0.76f});
+    return {MixColor(white, accent, 0.38f), MixColor(white, accent, 0.60f), markTint};
 }
 
 } // namespace jrim

@@ -148,6 +148,7 @@ struct Piece {
     unsigned flags = 0;
     std::vector<size_t> src;
     std::vector<size_t> srcEnd;
+    std::string dest;   // link destination for kLink pieces
     // Delimiter metadata. `mark` is '*', '_', '~' or '='; count is the number
     // of unmatched characters left in this run.
     bool delim = false;
@@ -639,13 +640,16 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
             const size_t close = CloseBracket(s, i + 1);
             if (close != std::string::npos) {
                 size_t targetEnd = 0;
-                if (ParseLinkTarget(s, close + 1, targetEnd, nullptr)) {
+                std::string dest;
+                if (ParseLinkTarget(s, close + 1, targetEnd, &dest)) {
                     flush();
                     std::wstring alt;
                     for (const auto& part : ParseInline(s.substr(i + 2, close - i - 2), refs)) {
                         alt += part.text;
                     }
-                    pieces.push_back(Synthesised(L"[图] " + alt, kLink, i, targetEnd));
+                    Piece badge = Synthesised(L"[图] " + alt, kLink, i, targetEnd);
+                    badge.dest = dest;
+                    pieces.push_back(std::move(badge));
                     i = targetEnd;
                     continue;
                 }
@@ -669,8 +673,15 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                     targetEnd = close + 1;
                 }
                 if (label.empty()) label = s.substr(i + 1, close - i - 1);
-                bool resolved = inlineLink || (refs != nullptr &&
-                    refs->links.count(NormaliseLabel(label)) != 0);
+                const std::string normalised = NormaliseLabel(label);
+                bool resolved = inlineLink;
+                if (!resolved && refs != nullptr) {
+                    const auto found = refs->links.find(normalised);
+                    if (found != refs->links.end()) {
+                        resolved = true;
+                        dest = found->second;
+                    }
+                }
                 if (resolved) {
                     flush();
                     auto inner = ParseInline(s.substr(i + 1, close - i - 1), refs);
@@ -682,11 +693,13 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                         // Links cannot nest; keep the inner text but drop a
                         // nested link flag so the painter emits one underline.
                         part.flags |= kLink;
+                        if (part.dest.empty()) part.dest = dest;
                         Piece linked;
                         linked.text = std::move(part.text);
                         linked.flags = part.flags;
                         linked.src = std::move(part.src);
                         linked.srcEnd = std::move(part.srcEnd);
+                        linked.dest = std::move(part.dest);
                         pieces.push_back(std::move(linked));
                     }
                     i = targetEnd;
@@ -700,10 +713,14 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
             if (AutolinkAt(s, i, end)) {
                 flush();
                 Piece link = FromRange(s, i + 1, end - 1, kLink);
+                link.dest = s.substr(i + 1, end - i - 2);
                 if (link.text.find(L"mailto:") == 0) {
                     link.text.erase(0, 7);
                     link.src.erase(link.src.begin(), link.src.begin() + 7);
                     link.srcEnd.erase(link.srcEnd.begin(), link.srcEnd.begin() + 7);
+                } else if (link.dest.find(':') == std::string::npos) {
+                    // An email autolink (<name@host>) has no scheme of its own.
+                    link.dest = "mailto:" + link.dest;
                 }
                 if (!link.text.empty()) pieces.push_back(std::move(link));
                 i = end;
@@ -784,7 +801,14 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
             const size_t end = LinkedLiteralEnd(s, i);
             if (end != std::string::npos) {
                 flush();
-                pieces.push_back(FromRange(s, i, end, kLink));
+                Piece literal = FromRange(s, i, end, kLink);
+                literal.dest = s.substr(i, end - i);
+                if (literal.dest.rfind("www.", 0) == 0) {
+                    literal.dest = "http://" + literal.dest;
+                } else if (literal.dest.find(':') == std::string::npos) {
+                    literal.dest = "mailto:" + literal.dest;
+                }
+                pieces.push_back(std::move(literal));
                 i = end;
                 continue;
             }
@@ -805,13 +829,20 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
         if (p.text.empty()) continue;
         // Formulas are never merged with a neighbour: two adjacent `$a$$b$`
         // runs would otherwise concatenate their LaTeX into one wrong formula.
-        if (!out.empty() && out.back().flags == p.flags && (p.flags & kMath) == 0) {
+        if (!out.empty() && out.back().flags == p.flags && out.back().dest == p.dest &&
+            (p.flags & kMath) == 0) {
             InlineSpan& back = out.back();
             back.text += p.text;
             back.src.insert(back.src.end(), p.src.begin(), p.src.end());
             back.srcEnd.insert(back.srcEnd.end(), p.srcEnd.begin(), p.srcEnd.end());
         } else {
-            out.push_back(InlineSpan{p.text, p.flags, p.src, p.srcEnd});
+            InlineSpan span;
+            span.text = p.text;
+            span.flags = p.flags;
+            span.src = p.src;
+            span.srcEnd = p.srcEnd;
+            span.dest = p.dest;
+            out.push_back(std::move(span));
         }
     }
     return out;

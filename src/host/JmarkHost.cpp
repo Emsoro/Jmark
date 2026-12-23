@@ -20,6 +20,7 @@
 
 #include "D2DRender.h"
 #include "Image.h"
+#include "SoftwareRender.h"
 #include "Mvvm.h"
 #include "TextInput.h"
 #include "UpdateCheck.h"
@@ -39,6 +40,55 @@ struct JmarkHost::AboutProbe {
     update::UpdateResult result;
 };
 
+// DirectWrite-backed text measurement with family-aware caching. Werfs'
+// DWriteTextService omits the family from its layout-cache key, so measuring
+// the same word in the prose font and in Consolas (inline code) returned one
+// font's advance for both and broke wrapping against the painter.
+class JmarkTextService final : public wui::ITextService {
+public:
+    explicit JmarkTextService(IDWriteFactory* dwrite) : dwrite_(dwrite) {}
+    bool Valid() const { return dwrite_ != nullptr; }
+
+    wui::Size Measure(const std::wstring& text, float fontSize, int weight,
+                      const std::wstring& family, bool italic = false) override {
+        if (!dwrite_) return wui::FakeTextService{}.Measure(text, fontSize, weight, family, italic);
+        if (text.empty()) return wui::Size{0, fontSize * 1.33f};
+        const std::wstring key = text + L"|" + std::to_wstring(fontSize) + L"|" +
+                                 std::to_wstring(weight) + L"|" + family +
+                                 (italic ? L"|i" : L"|n");
+        auto it = layouts_.find(key);
+        if (it == layouts_.end()) {
+            if (layouts_.size() > 2048) layouts_.clear();
+            ComPtr<IDWriteTextFormat> format;
+            HRESULT hr = dwrite_->CreateTextFormat(
+                family.empty() ? L"Segoe UI" : family.c_str(), nullptr,
+                static_cast<DWRITE_FONT_WEIGHT>(wui::FontWeightToDWrite(weight)),
+                italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, fontSize, L"", format.GetAddressOf());
+            if (FAILED(hr)) return wui::FakeTextService{}.Measure(text, fontSize, weight, family, italic);
+            ComPtr<IDWriteTextLayout> layout;
+            hr = dwrite_->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                                           format.Get(), 10000.0f, 1000.0f,
+                                           layout.GetAddressOf());
+            if (FAILED(hr)) return wui::FakeTextService{}.Measure(text, fontSize, weight, family, italic);
+            it = layouts_.emplace(key, std::move(layout)).first;
+        }
+        DWRITE_TEXT_METRICS metrics{};
+        if (FAILED(it->second->GetMetrics(&metrics))) {
+            return wui::FakeTextService{}.Measure(text, fontSize, weight, family, italic);
+        }
+        return wui::Size{metrics.width, metrics.height};
+    }
+
+    float LineHeight(float fontSize, const std::wstring&) override {
+        return fontSize * 1.33f;
+    }
+
+private:
+    IDWriteFactory* dwrite_ = nullptr;
+    std::unordered_map<std::wstring, ComPtr<IDWriteTextLayout>> layouts_;
+};
+
 struct JmarkHost::AppState {
     ComPtr<ID2D1Factory> d2d;
     ComPtr<IDWriteFactory> dwrite;
@@ -46,7 +96,7 @@ struct JmarkHost::AppState {
     std::unordered_map<uint32_t, ComPtr<ID2D1SolidColorBrush>> brushes;
     std::unordered_map<std::wstring, ComPtr<IDWriteTextFormat>> formats;
     ShortcutTable shortcuts;
-    std::unique_ptr<wui::DWriteTextService> textService;
+    std::unique_ptr<class JmarkTextService> textService;
 };
 
 JmarkHost::JmarkHost() = default;
@@ -230,14 +280,12 @@ public:
     void DrawText(const std::wstring& text, const wui::Rect& r, const wui::Color& c,
                   float fontSize, int weight, wui::TextAlign align,
                   const std::wstring& family, bool italic = false) override {
-        auto* b = Brush(Tint(wui::ResolveColor(c, palette_)));
-        auto* f = Format(fontSize, weight, family);
-        if (!b || !f || text.empty()) return;
-        f->SetTextAlignment(align == wui::TextAlign::Center ? DWRITE_TEXT_ALIGNMENT_CENTER
-                            : align == wui::TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING
-                                                             : DWRITE_TEXT_ALIGNMENT_LEADING);
-        app_.target->DrawText(text.c_str(), static_cast<UINT32>(text.size()), f, R(r), b,
-                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        DrawTextImpl(text, r, c, fontSize, weight, align, family, italic, false);
+    }
+    void DrawTextSingleLine(const std::wstring& text, const wui::Rect& r, const wui::Color& c,
+                            float fontSize, int weight, wui::TextAlign align,
+                            const std::wstring& family, bool italic = false) override {
+        DrawTextImpl(text, r, c, fontSize, weight, align, family, italic, true);
     }
     void PushClip(const wui::Rect& r) override {
         app_.target->PushAxisAlignedClip(R(r), D2D1_ANTIALIAS_MODE_ALIASED);
@@ -286,18 +334,34 @@ private:
                 D2D1::ColorF(c.r, c.g, c.b, c.a), brush.GetAddressOf()))) return nullptr;
         return app_.brushes.emplace(key, brush).first->second.Get();
     }
-    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family) {
+    void DrawTextImpl(const std::wstring& text, const wui::Rect& r, const wui::Color& c,
+                      float fontSize, int weight, wui::TextAlign align,
+                      const std::wstring& family, bool italic, bool noWrap) {
+        auto* b = Brush(Tint(wui::ResolveColor(c, palette_)));
+        auto* f = Format(fontSize, weight, family, italic, noWrap);
+        if (!b || !f || text.empty()) return;
+        f->SetTextAlignment(align == wui::TextAlign::Center ? DWRITE_TEXT_ALIGNMENT_CENTER
+                            : align == wui::TextAlign::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING
+                                                             : DWRITE_TEXT_ALIGNMENT_LEADING);
+        app_.target->DrawText(text.c_str(), static_cast<UINT32>(text.size()), f, R(r), b,
+                              D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
+    IDWriteTextFormat* Format(float fontSize, int weight, const std::wstring& family,
+                              bool italic, bool noWrap) {
         const std::wstring key = std::to_wstring(static_cast<int>(fontSize * 4)) + L"/" +
-                                 std::to_wstring(weight) + L"/" + family;
+                                 std::to_wstring(weight) + L"/" + family +
+                                 (italic ? L"/i" : L"/n") + (noWrap ? L"/1" : L"/0");
         auto it = app_.formats.find(key);
         if (it != app_.formats.end()) return it->second.Get();
         ComPtr<IDWriteTextFormat> format;
         if (FAILED(app_.dwrite->CreateTextFormat(
                 family.empty() ? L"Segoe UI" : family.c_str(), nullptr,
                 static_cast<DWRITE_FONT_WEIGHT>(wui::FontWeightToDWrite(weight)),
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
+                italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, fontSize, L"",
                 format.GetAddressOf()))) return nullptr;
         format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (noWrap) format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         return app_.formats.emplace(key, format).first->second.Get();
     }
 
@@ -376,7 +440,7 @@ int JmarkHost::Run(HINSTANCE instance, wui::WidgetPtr root, const Options& optio
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, app_->d2d.GetAddressOf());
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                         reinterpret_cast<IUnknown**>(app_->dwrite.GetAddressOf()));
-    app_->textService = std::make_unique<wui::DWriteTextService>();
+    app_->textService = std::make_unique<JmarkTextService>(app_->dwrite.Get());
     if (app_->textService->Valid()) wui::TextSystem::Set(app_->textService.get());
     wui::ClipboardSystem::Set(wui::CreateWin32ClipboardService());
 

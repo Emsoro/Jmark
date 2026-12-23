@@ -26,11 +26,12 @@ public:
         activeCode_ = -1;
         activeTable_ = -1;
         activeMath_ = -1;
+        activeDetails_ = -1;
     }
 
 private:
     bool ParseOne();
-    void Mark(const Block& b);
+    void Mark(Block& b);
 
     const TextBuffer& buffer_;
     Doc& doc_;
@@ -39,6 +40,7 @@ private:
     int fenceLen_ = 0;
     int activeTable_ = -1;  // block index of a table with more rows
     int activeMath_ = -1;   // block index of an unterminated $$ fence
+    int activeDetails_ = -1; // index into doc_.details of the open group
 };
 
 } // namespace jrim

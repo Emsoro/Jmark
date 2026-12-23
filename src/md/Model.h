@@ -22,6 +22,8 @@ enum class BlockKind : uint8_t {
     HorizontalRule,
     Footnote,
     LinkDef,   // [label]: destination -- invisible, collected into Doc::linkDefs
+    DetailsSummary, // <summary> header (or the <details> line carrying it)
+    DetailsTag,     // bare <details> / </details> markup -- invisible
 };
 
 struct Block {
@@ -36,11 +38,29 @@ struct Block {
     bool taskDone = false;
     std::string language;   // code fence info string
     std::string label;      // footnote label, without the [^ ] wrapper
+    int details = -1;       // index into Doc::details, -1 when outside a group
+    size_t summaryBegin = 0;// DetailsSummary: summary text byte range
+    size_t summaryEnd = 0;
 };
 
 struct Doc {
+    // A `<details> ... </details>` container. Inner markdown blocks stay
+    // ordinary blocks (flagged with Block::details) so they keep their own
+    // rendering and editing behaviour; the group only decides whether its body
+    // rows are shown.
+    struct DetailsGroup {
+        size_t startLine = 0;   // line carrying the opening <details> tag
+        size_t endLine = 0;     // one past the closing </details> line
+        size_t summaryLine = 0; // line carrying the <summary> header
+        bool hasSummary = false;
+        bool open = false;      // expanded state (closed by default, like HTML)
+    };
     std::vector<Block> blocks;
     std::vector<int> lineToBlock;   // line -> block index, -1 when not parsed
+    std::vector<DetailsGroup> details;
+    // Explicit open/closed overrides from clicks in the preview, keyed by the
+    // group's opening line. Kept across incremental re-parses of the document.
+    std::unordered_map<size_t, bool> detailsState;
     size_t scanLine = 0;            // next line to parse
     // Reference link definitions, keyed by the normalised label.
     std::unordered_map<std::string, std::string> linkDefs;
@@ -49,6 +69,8 @@ struct Doc {
     void Reset(size_t lineCount) {
         blocks.clear();
         linkDefs.clear();
+        details.clear();
+        detailsState.clear();
         lineToBlock.assign(lineCount, -1);
         scanLine = 0;
         ++revision;

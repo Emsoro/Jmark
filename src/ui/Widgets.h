@@ -188,6 +188,21 @@ public:
     // Clicking the language tag on a code block (Mermaid included) asks the
     // host to pick a new fence language; the anchor is the click point.
     std::function<void(size_t, wui::Point)> OnCodeLanguageRequest;
+    // Ctrl+click on a rendered link asks the host to open the URL in the
+    // system browser. Plain clicks stay on the caret / edit path.
+    std::function<void(const std::string&)> OnOpenLink;
+
+    // A painted link run: the rectangle its text occupies on one visual row and
+    // the destination it resolves to. Rebuilt on every paint, like tables_ and
+    // taskBoxes_.
+    struct LinkHit {
+        wui::Rect rect{};
+        std::string url;
+        std::wstring label;
+    };
+    // Returns true when `p` hit a link and `ctrlDown` opened it instead of
+    // moving the caret. Plain clicks return false so the normal caret path runs.
+    bool HandleLinkClick(const wui::Point& p, bool ctrlDown);
 
 private:
     struct LayoutCache {
@@ -219,9 +234,16 @@ private:
         size_t block = static_cast<size_t>(-1);
         wui::Rect rect{};
     };
-    // Painted clickable task checkbox; stores the block index and its box.
+    // Painted clickable task checkbox; stores the source line so the current
+    // block can be resolved at click time (a paint may predate a re-parse).
     struct TaskBox {
-        size_t block = static_cast<size_t>(-1);
+        size_t line = 0;
+        wui::Rect rect{};
+    };
+    // Painted <details> summary header; stores the group's opening line so the
+    // click can resolve the group even after a re-parse.
+    struct DetailsHeader {
+        size_t groupLine = 0;
         wui::Rect rect{};
     };
     struct EditRow {
@@ -281,6 +303,7 @@ private:
     size_t LangTagAt(float x, float y) const;
     size_t CopyButtonAt(float x, float y) const;
     size_t TaskBoxAt(float x, float y) const;
+    size_t DetailsHeaderAt(float x, float y) const;
     float ContentHeight() const;
     void ApplyScroll(float value);
     // Footnotes are scanned incrementally as the parser appends blocks. A
@@ -360,6 +383,8 @@ private:
     size_t copiedBlock_ = static_cast<size_t>(-1); // "已复制" feedback, cleared on next pointer down
     std::vector<TaskBox> taskBoxes_;
     size_t hoverTask_ = static_cast<size_t>(-1);
+    std::vector<LinkHit> links_;
+    std::vector<DetailsHeader> detailsHeaders_;
     bool scrolling_ = false;
     bool selecting_ = false;
     // A drag that crossed a cell border is a cell-range drag from then on,
@@ -440,6 +465,8 @@ public:
 
     void OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) override;
     void OnPointerDown(const wui::Point& p) override;
+    void OnPointerMove(const wui::Point& p) override;
+    void OnPointerUp(const wui::Point& p) override;
     bool OnKeyDown(int vk, int modifiers) override;
     bool OnChar(wchar_t ch) override;
     bool Focusable() const override { return true; }
@@ -449,21 +476,42 @@ public:
     void CancelComposition() override;
     bool Composing() const override { return !composition_.empty(); }
 
+    // Called with the source line of the newly focused hit after 查找 / 上一个 /
+    // 下一个 moves the caret, so the editor and preview can scroll it into view.
+    std::function<void(size_t)> OnRevealLine;
+
 private:
     enum class Field { None, Find, Replace };
     enum class Button { None, TabFind, TabReplace, TabMark, Regex, Prev, Next,
-                        ReplaceOne, ReplaceAll, AddMark, RemoveMark, Close };
+                        ReplaceOne, ReplaceAll, AddMark, RemoveMark, ClearMarks, Close };
 
     void SearchNext(bool forward);
     void CommitSearch();
     Button Hit(const wui::Point& p) const;
     wui::Rect ButtonRect(Button button) const;
     wui::Rect FieldRect(Field field) const;
+    // The replace field only exists on the 替换 / 标记 tabs; on the find tab
+    // typing always targets the find box even if replace was active before.
+    Field ActiveField() const {
+        return activeField_ == Field::Replace && state_->findTab >= 1 ? Field::Replace
+                                                                      : Field::Find;
+    }
     std::wstring& ActiveText();
+    void SyncFieldState() const;
+    std::wstring FieldLabel(Field field) const;
+    size_t IndexAtX(const wui::Rect& field, const std::wstring& label,
+                    const std::wstring& text, float x) const;
+    void EraseSelection();
+    void InsertAtCaret(const std::wstring& text);
 
     std::shared_ptr<AppState> state_;
     std::wstring composition_;
     Field activeField_ = Field::Find;
+    mutable size_t caretPos_ = 0;   // index into the active field text
+    mutable size_t selAnchor_ = 0;  // == caretPos_ when nothing is selected
+    mutable Field lastField_ = Field::None;
+    mutable int lastTab_ = -1;
+    bool dragging_ = false;
 };
 
 // ---------------------------------------------------------------------------
