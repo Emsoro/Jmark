@@ -141,9 +141,12 @@ void AppState::Restore(const DocSnapshot& s) {
     findText = s.findText;
     replaceText = s.replaceText;
     findRegex = s.findRegex;
-    findTab = s.findTab;
+    // Legacy snapshots used findTab == 2 for the standalone mark page.
+    findTab = s.findTab == 1 ? 1 : 0;
     findMatches = s.findMatches;
-    findMarks = s.findMarks;
+    // Mark buttons are temporarily removed from the find bar; do not restore
+    // stale persisted marks that would stay highlighted with no UI to clear.
+    findMarks.clear();
     RefreshFindMatches();
     findHit = s.findHit;
     findPos = s.findPos;
@@ -633,6 +636,19 @@ void AppState::ApplyBlockRowHeight(const Block& b) {
     } else {
         first = LineHeight() * static_cast<float>(lines);
         if (b.kind == BlockKind::Heading) first += Scale(6.0f) * b.level;
+    }
+    // Table, code and math blocks get their real height from PaintBlock (cell
+    // wrapping, revealed raw markup, soft-wrapped code, expanded formula source),
+    // which can be much taller than LineHeight()*lines. A keystroke inside such
+    // a block runs InvalidateFrom -> ParseBudget -> ApplyBlockRowHeight; replacing
+    // the measured height with this small estimate here and re-measuring on the
+    // next paint made the whole document jump up and back on every character
+    // (previewScroll is an absolute pixel offset). Keep the taller measured
+    // height until the line count changes (InvalidateFrom resets the suffix then)
+    // and PaintBlock re-measures it.
+    if (b.kind == BlockKind::Table || b.kind == BlockKind::Code ||
+        b.kind == BlockKind::Math) {
+        if (b.lineBegin < rows.Count()) first = std::max(first, rows.Get(b.lineBegin));
     }
     rows.Update(b.lineBegin, first);
     for (size_t l = b.lineBegin + 1; l < b.lineEnd && l < rows.Count(); ++l) {

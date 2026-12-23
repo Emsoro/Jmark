@@ -141,7 +141,10 @@ bool ActiveMatchRange(const AppState& state, size_t& begin, size_t& end) {
 }
 
 // Closing punctuation should never start a visual row.
-constexpr wchar_t kNoStart[] = L"、。，．！？；：）」』】》〉…—”’";
+constexpr wchar_t kNoStart[] = L"、。，．！？；：）」』】》〉…—”’,.;:!?)]}";
+// Opening brackets / quotes must not be left dangling at the end of a line
+// (CSS line-break / kinsoku shori, as Obsidian does).
+constexpr wchar_t kNoEnd[] = L"（「『【《“‘([{";
 
 // 21 = 分栏按钮; it sits left of the window buttons.
 float ModeButtonX(float windowWidth) {
@@ -349,6 +352,15 @@ wui::Color InlineCodeColor(Theme theme) {
         case Theme::Dark:    return Rgb(0xE0C9A6);
     }
     return Rgb(0xA24B32);
+}
+
+// Soft tinted capsule behind an inline code span (and behind raw markup while
+// the caret reveals it). Tint from the theme's code colour so it stays coherent
+// across all seven palettes; alpha keeps the glyphs legible on top.
+wui::Color InlineCodePillColor(Theme theme, bool revealed) {
+    const wui::Color ink = InlineCodeColor(theme);
+    const float alpha = revealed ? 0.14f : 0.10f;
+    return Fixed(ink.r, ink.g, ink.b, alpha);
 }
 
 // DWrite reports a layout width with trailing whitespace trimmed, but the inline
@@ -571,50 +583,6 @@ std::vector<std::wstring> WrapHeading(const std::wstring& text, float size, floa
 
 std::wstring Widen(const std::string& s) { return wui::Utf8ToWide(s); }
 
-// Wraps plain cell text: CJK breaks per character, latin per word. An
-// unbreakable token wider than maxW stays on its own line and gets clipped by
-// the caller instead of being sliced mid-glyph.
-std::vector<std::wstring> WrapPlain(const std::wstring& text, float size, int weight,
-                                    float maxW) {
-    std::vector<std::wstring> lines;
-    if (maxW <= 1.0f) {
-        lines.push_back(text);
-        return lines;
-    }
-    std::wstring current;
-    size_t i = 0;
-    while (i < text.size()) {
-        const bool cjk = text[i] > 0x2E80;
-        size_t j = i;
-        if (cjk) {
-            ++j;
-        } else if (text[i] == L' ') {
-            ++j;
-        } else {
-            while (j < text.size() && text[j] != L' ' && text[j] <= 0x2E80) ++j;
-        }
-        const std::wstring chunk = text.substr(i, j - i);
-        i = j;
-        if (current.empty() && chunk == L" ") continue;
-        // A closing punctuation mark must not start a line: keep it attached to
-        // the token before it.
-        const bool noStart = chunk.size() == 1 &&
-                             std::wcschr(kNoStart, chunk[0]) != nullptr;
-        if (noStart && !current.empty()) {
-            current += chunk;
-            continue;
-        }
-        if (!current.empty() && MeasureText(current + chunk, size, weight, kUi) > maxW) {
-            lines.push_back(current);
-            current.clear();
-            if (chunk == L" ") continue;
-        }
-        current += chunk;
-    }
-    if (!current.empty() || lines.empty()) lines.push_back(current);
-    return lines;
-}
-
 std::string HtmlAttr(const std::string& s, const std::string& name) {
     size_t pos = 0;
     while ((pos = s.find(name, pos)) != std::string::npos) {
@@ -749,67 +717,6 @@ size_t TableSpanForOffset(const std::vector<TableCellSpan>& spans, size_t offset
     return best;
 }
 
-// A wrapped line of a table cell, with the byte range in the source Markdown
-// line it came from. The caret has to use the same wraps as the painter, or a
-// long cell draws its text on several rows while the caret sits on the first.
-struct CellWrapLine {
-    std::wstring text;
-    size_t begin = 0; // byte offset inside the source line
-    size_t end = 0;   // one past the last byte inside the source line
-};
-
-// Mirrors WrapPlain chunk-for-chunk but remembers source offsets, so both
-// "click -> caret" and "caret -> pixel" can agree on the wrapped line.
-std::vector<CellWrapLine> WrapCellSpan(const std::string& line,
-                                       const TableCellSpan& span,
-                                       float size, int weight, float maxW) {
-    std::vector<CellWrapLine> lines;
-    if (maxW <= 1.0f || span.contentEnd <= span.contentBegin) {
-        lines.push_back({Widen(line.substr(span.contentBegin,
-                                          span.contentEnd - span.contentBegin)),
-                         span.contentBegin, span.contentEnd});
-        return lines;
-    }
-    struct Glyph { wchar_t ch; size_t from; size_t to; };
-    std::vector<Glyph> glyphs;
-    for (size_t i = span.contentBegin; i < span.contentEnd;) {
-        wchar_t ch = 0;
-        const size_t from = i;
-        if (!NextUtf8(line, i, ch)) break;
-        glyphs.push_back({ch, from, i});
-    }
-    std::wstring current;
-    size_t currentBegin = span.contentBegin;
-    size_t currentEnd = span.contentBegin;
-    for (size_t g = 0; g < glyphs.size();) {
-        const bool cjk = glyphs[g].ch > 0x2E80;
-        size_t h = g + 1;
-        if (!cjk && glyphs[g].ch != L' ') {
-            while (h < glyphs.size() && glyphs[h].ch != L' ' && glyphs[h].ch <= 0x2E80) ++h;
-        }
-        if (current.empty() && glyphs[g].ch == L' ') { g = h; continue; }
-        const bool noStart = h == g + 1 &&
-            std::wcschr(L"、。，．！？；：）」』】》〉…—", glyphs[g].ch) != nullptr;
-        std::wstring chunk;
-        for (size_t k = g; k < h; ++k) chunk.push_back(glyphs[k].ch);
-        if (!noStart || current.empty()) {
-            if (!current.empty() && MeasureText(current + chunk, size, weight, kUi) > maxW) {
-                lines.push_back({current, currentBegin, currentEnd});
-                current.clear();
-                if (glyphs[g].ch == L' ') { g = h; continue; }
-            }
-        }
-        if (current.empty()) currentBegin = glyphs[g].from;
-        current += chunk;
-        currentEnd = glyphs[h - 1].to;
-        g = h;
-    }
-    if (!current.empty() || lines.empty()) {
-        lines.push_back({current, currentBegin, currentEnd});
-    }
-    return lines;
-}
-
 // One glyph of a code source line, with its byte range in the UTF-8 line.
 struct CodeGlyph {
     wchar_t ch = 0;
@@ -924,6 +831,100 @@ struct RunLine {
     std::vector<std::pair<wui::Rect, std::wstring>> links;
 };
 
+// Break rule shared by the painter (DrawSegments) and the layout replay
+// (LayoutWords) so hit-testing / selection always agree with the painted glyphs.
+// Mirrors CSS `line-break: auto` / Obsidian: CJK breaks per character; Latin and
+// numeric runs stay whole across spaces but may break after a soft delimiter, so
+// `SourceEditor/Preview/FindBar` and `Widgets.h:82-145` wrap at `/ - . : , ;`
+// instead of being split mid-word (`SourceEd` / `itor`, `W` / `idgets.h`).
+constexpr wchar_t kSoftBreakAfter[] = L"/-.,:;";
+
+struct InlineChunk {
+    size_t end = 0;
+    bool cjk = false;
+};
+
+// One soft-break unit: a single CJK glyph, a whitespace run, or a Latin run up
+// to (and including) the next soft-break delimiter. Any chunk boundary is a
+// legal wrap point, so greedy line filling just tries whole chunks first.
+InlineChunk NextInlineChunk(const std::wstring& text, size_t i) {
+    const wchar_t first = text[i];
+    if (first > 0x2E80) return {i + 1, true};
+    size_t j = i;
+    if (first == L' ' || first == L'\t' || first == L'\r' || first == L'\n') {
+        while (j < text.size() && (text[j] == L' ' || text[j] == L'\t' ||
+                                   text[j] == L'\r' || text[j] == L'\n')) {
+            ++j;
+        }
+        return {j, false};
+    }
+    while (j < text.size()) {
+        const wchar_t c = text[j];
+        if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c > 0x2E80) break;
+        ++j;
+        if (std::wcschr(kSoftBreakAfter, c) != nullptr) break;
+    }
+    return {j == i ? i + 1 : j, false};
+}
+
+// A single soft-break chunk wider than the whole row is broken by glyph (CSS
+// `overflow-wrap: break-word`), so long URLs and revealed link markup still wrap
+// completely inside a narrow column. Returns the longest prefix that fits,
+// always at least one glyph so callers always advance.
+size_t FitLongChunk(const std::wstring& text, size_t i, size_t end,
+                    float fontSize, int weight, const std::wstring& family,
+                    float maxWidth) {
+    float w = 0.0f;
+    size_t k = i;
+    while (k < end) {
+        const float cw = MeasureText(text.substr(k, 1), fontSize, weight, family);
+        if (k > i && w + cw > maxWidth) break;
+        w += cw;
+        ++k;
+    }
+    return std::max(k, i + 1);
+}
+
+struct WrapPiece {
+    bool wrap = false;  // caller advances to a new visual row and retries i
+    size_t end = 0;     // end offset of the piece to consume when !wrap
+    float width = 0.0f; // measured width of [i, end)
+};
+
+// Shared greedy wrap decision so the painter and layout replay agree on every
+// break point. `x` is the current offset from the row's left edge; `maxWidth` is
+// the full row width. A chunk that does not fit moves whole to the next row;
+// only a chunk wider than an empty row is split by glyph.
+WrapPiece NextWrapPiece(const std::wstring& text, size_t i, float x,
+                        float fontSize, int weight,
+                        const std::wstring& family, float maxWidth) {
+    const InlineChunk chunk = NextInlineChunk(text, i);
+    const size_t j = chunk.end;
+    const std::wstring word = text.substr(i, j - i);
+    float width = MeasureText(word, fontSize, weight, family);
+    const bool noStart = word.size() == 1 &&
+                         std::wcschr(kNoStart, word[0]) != nullptr;
+    const bool noEnd = word.size() == 1 &&
+                       std::wcschr(kNoEnd, word[0]) != nullptr;
+
+    if (noEnd && x > 0.0f && x + width <= maxWidth && j < text.size()) {
+        // Kinsoku: keep an opening bracket with the word that follows it.
+        const InlineChunk next = NextInlineChunk(text, j);
+        const float nextW = MeasureText(text.substr(j, next.end - j),
+                                        fontSize, weight, family);
+        if (x + width + nextW > maxWidth) return {true, j, width};
+    }
+    if (!noStart && x + width > maxWidth && x > 0.0f) {
+        return {true, j, width};
+    }
+    if (x + width > maxWidth && j - i > 1) {
+        const size_t cut = FitLongChunk(text, i, j, fontSize, weight, family, maxWidth);
+        width = MeasureText(text.substr(i, cut - i), fontSize, weight, family);
+        return {false, cut, width};
+    }
+    return {false, j, width};
+}
+
 // Draws styled segments with word/character wrapping. Returns the number of
 // visual lines used and the bottom y.
 float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
@@ -934,10 +935,15 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
     if (text.empty()) return 0.0f;
     flags |= extraFlags;
     const bool dark = ThemeIsDark(theme);
-    const int weight = (flags & 1) ? wui::WeightSemiBold : wui::WeightNormal;
-    const std::wstring family = (flags & 8) ? kMono : kUi;
-    const wui::Color base = (flags & 8) ? InlineCodeColor(theme)
-                                        : Token(wui::Token::TextPrimary);
+    const bool revealed = (flags & jrim::kInlineRevealed) != 0;
+    const bool isLink = (flags & 16) != 0;
+    // A revealed link keeps its link identity (accent + underline, no code pill);
+    // other raw markup and code spans get the mono pill so they read as syntax.
+    const bool codeLike = ((flags & 8) != 0 || revealed) && !(revealed && isLink);
+    const int weight = (!revealed && (flags & 1)) ? wui::WeightSemiBold : wui::WeightNormal;
+    const std::wstring family = ((flags & 8) || revealed) ? kMono : kUi;
+    const wui::Color base = codeLike ? InlineCodeColor(theme)
+                                     : Token(wui::Token::TextPrimary);
     wui::Color color = base;
     if (flags & 16) color = Token(wui::Token::Accent);
     if (flags & 32) color = dark ? Fixed(1.0f, 0.86f, 0.35f) : Rgb(0x8A5A2B);
@@ -979,6 +985,18 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
         }
         const wui::Rect r{batchX, batchY, batchW, lineH};
         if (!painted.empty()) {
+            // Inline code (and revealed raw markup) gets a soft capsule behind
+            // the glyphs. Draw it per visual row so a wrapped code span paints
+            // one pill on each row instead of one oversized box.
+            if (codeLike) {
+                const float pillW = MeasureText(painted, fontSize, weight, family);
+                const float padX = fontSize * 0.22f;
+                const float padY = fontSize * 0.12f;
+                ctx.FillRoundRect(
+                    wui::Rect{batchX - padX, batchY + padY,
+                              pillW + padX * 2.0f, lineH - padY * 2.0f},
+                    fontSize * 0.20f, InlineCodePillColor(theme, revealed));
+            }
             // DWrite wraps inside the draw rect, and a rect exactly as wide as
             // MeasureText reported can round down just enough to push the last
             // glyph onto a second row ("驱动方式" became "驱动方" / "式"). Give
@@ -1004,39 +1022,20 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
     };
 
     for (size_t i = 0; i < text.size();) {
-        // Each CJK glyph is its own break opportunity; Latin/numeric runs stay
-        // whole so code and identifiers never split mid-word. Grouping a whole
-        // Chinese clause into one unbreakable token made a line wrap far too
-        // early and left the next line overflowing the column.
-        size_t j = i;
-        const bool cjk = text[i] > 0x2E80;
-        if (cjk) {
-            ++j;
-        } else {
-            while (j < text.size()) {
-                const wchar_t c = text[j];
-                // Any whitespace ends a word; keeping "word\n" together would hand the
-                // renderer a two-line run, which it centres half a line higher.
-                if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c > 0x2E80) break;
-                ++j;
-            }
-            if (j == i) ++j;
-        }
-        const std::wstring word = text.substr(i, j - i);
-        const float width = MeasureText(word, fontSize, weight, family);
-        const bool noStart = cjk && word.size() == 1 &&
-                            std::wcschr(kNoStart, word[0]) != nullptr;
-        if (!noStart && x + width > right && x > area.x) {
+        const WrapPiece p = NextWrapPiece(text, i, x - area.x, fontSize, weight,
+                                          family, right - area.x);
+        if (p.wrap) {
             flushBatch();
             x = area.x;
             y += lineH;
             batchX = x;
             batchY = y;
+            continue;
         }
-        batchText += word;
-        batchW += width;
-        x += width;
-        i = j;
+        batchText += text.substr(i, p.end - i);
+        batchW += p.width;
+        x += p.width;
+        i = p.end;
     }
     flushBatch();
     return 0.0f;
@@ -1045,7 +1044,8 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
 float LayoutSegments(wui::PaintCtx& ctx, const std::string& text, const wui::Rect& area,
                      float& y, float lineH, float fontSize, Theme theme,
                      std::vector<PreviewWidget::LinkHit>* links = nullptr,
-                     const InlineRefs* refs = nullptr, unsigned extraFlags = 0) {
+                     const InlineRefs* refs = nullptr, unsigned extraFlags = 0,
+                     size_t revealAt = static_cast<size_t>(-1)) {
     // A block span ends with the line break that terminates it. The renderer
     // centres each run vertically inside its rect, so a trailing newline turns
     // the last word into a two-line layout and lifts it half a line above the
@@ -1055,7 +1055,7 @@ float LayoutSegments(wui::PaintCtx& ctx, const std::string& text, const wui::Rec
     const std::string body = end == text.size() ? text : text.substr(0, end);
     float x = area.x;
     const float startY = y;
-    for (const auto& seg : ParseInline(body, refs)) {
+    for (const auto& seg : ParseInline(body, refs, revealAt)) {
         DrawSegments(ctx, seg.text, seg.flags, area, x, y, lineH, fontSize, theme,
                      links, seg.dest, extraFlags);
     }
@@ -2182,13 +2182,22 @@ float PreviewWidget::TextWidth() const {
     return std::max(120.0f, column - 36.0f);
 }
 
+size_t PreviewWidget::RevealAt(size_t base) const {
+    if (state_->mode == Mode::Source) return static_cast<size_t>(-1);
+    // Only reveal while the preview is the focused editor (or in instant mode,
+    // where the preview is always the editor). In split mode with the source
+    // pane focused, the preview stays a clean rendered view.
+    if (state_->mode == Mode::Split && !Focused()) return static_cast<size_t>(-1);
+    return state_->caret >= base ? state_->caret - base : static_cast<size_t>(-1);
+}
+
 // Replays the painter's inline layout: same markup scan (ParseInline), same
 // per-run fonts and the same word/character break rule as DrawSegments. Each
 // returned Word carries the source byte range, the column it was painted at and
 // the visual row it landed on, so hit-testing never has to guess the wrap again.
 std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
     const std::string& source, size_t base, float width, float fontSize, int weight,
-    const InlineRefs* refs, Theme theme) {
+    const InlineRefs* refs, Theme theme, size_t revealAt) {
     std::vector<EditRow::Word> words;
     if (source.empty() || width <= 0.0f) return words;
     // LayoutSegments drops the line break that terminates a block before parsing.
@@ -2203,7 +2212,7 @@ std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
     const std::string body = source.substr(0, bodyEnd);
     int visual = 0;
     float x = 0.0f;
-    for (const Segment& seg : ParseInline(body, refs)) {
+    for (const Segment& seg : ParseInline(body, refs, revealAt)) {
         if (seg.flags & 128) {
             // Mirrors DrawSegments: a formula is one atomic advance, measured
             // through the very cache the painter draws from.
@@ -2224,47 +2233,111 @@ std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
             word.x0 = x;
             word.x1 = x + mw;
             word.visual = visual;
+            word.flags = seg.flags;
+            word.dest = seg.dest;
             words.push_back(word);
             x += mw;
             continue;
         }
-        const int runWeight = (seg.flags & 1) ? wui::WeightSemiBold : weight;
-        const std::wstring& family = (seg.flags & 8) ? kMono : kUi;
+        const bool revealed = (seg.flags & jrim::kInlineRevealed) != 0;
+        const int runWeight = (!revealed && (seg.flags & 1)) ? wui::WeightSemiBold : weight;
+        const std::wstring& family =
+            ((seg.flags & 8) || revealed) ? kMono : kUi;
         size_t i = 0;
         while (i < seg.text.size()) {
-            size_t j = i;
-            const bool cjk = seg.text[i] > 0x2E80;
-            if (cjk) {
-                ++j;
-            } else {
-                while (j < seg.text.size()) {
-                    const wchar_t c = seg.text[j];
-                    // Whitespace ends (and joins) the word, so wrapping never splits one.
-                    if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c > 0x2E80) break;
-                    ++j;
-                }
-                if (j == i) ++j;
-            }
-            const std::wstring chunk = seg.text.substr(i, j - i);
-            const float advance = MeasureText(chunk, fontSize, runWeight, family);
-            const bool noStart = cjk && chunk.size() == 1 &&
-                                std::wcschr(kNoStart, chunk[0]) != nullptr;
-            if (!noStart && x + advance > width && x > 0.0f) {
+            const WrapPiece p = NextWrapPiece(seg.text, i, x, fontSize, runWeight,
+                                              family, width);
+            if (p.wrap) {
                 x = 0.0f;
                 ++visual;
+                continue;
             }
             EditRow::Word word;
             word.begin = base + seg.src[i];
-            word.end = base + seg.srcEnd[j - 1];
+            word.end = base + seg.srcEnd[p.end - 1];
             word.x0 = x;
-            word.x1 = x + advance;
+            word.x1 = x + p.width;
             word.visual = visual;
+            word.flags = seg.flags;
+            word.dest = seg.dest;
             words.push_back(word);
-            x += advance;
-            i = j;
+            x += p.width;
+            i = p.end;
         }
     }
     return words;
+}
+
+std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutCellWords(
+    const std::string& cellText, size_t base, float maxW, float fontSize, int weight,
+    int align, float cellW, const InlineRefs* refs, Theme theme,
+    size_t revealAt) const {
+    std::vector<EditRow::Word> words = LayoutWords(
+        cellText, base, maxW, fontSize, weight, refs, theme, revealAt);
+    if (words.empty() || align < 0) return words;
+    // Each visual row is aligned independently by its own painted width. Words'
+    // x0/x1 are relative to the cell's content left edge, so the alignment offset
+    // can be folded straight into them and every consumer (paint, caret, selection)
+    // reads the same absolute column.
+    int rows = 0;
+    for (const auto& w : words) rows = std::max(rows, w.visual + 1);
+    std::vector<float> rowW(static_cast<size_t>(rows), 0.0f);
+    for (const auto& w : words) {
+        rowW[static_cast<size_t>(w.visual)] =
+            std::max(rowW[static_cast<size_t>(w.visual)], w.x1);
+    }
+    for (auto& w : words) {
+        const float offset = CellAlignOffset(
+            align, cellW, rowW[static_cast<size_t>(w.visual)]);
+        w.x0 += offset;
+        w.x1 += offset;
+    }
+    return words;
+}
+
+float PreviewWidget::CellWordColumn(const EditRow::Word& word, size_t offset,
+                                    float fontSize, int weight) const {
+    if (offset <= word.begin) return word.x0;
+    if (offset >= word.end) return word.x1;
+    const std::string text = state_->buffer.Slice(word.begin, word.end - word.begin);
+    const bool revealed = (word.flags & jrim::kInlineRevealed) != 0;
+    const bool mono = (word.flags & 8) || revealed;
+    const int runWeight = (!revealed && (word.flags & 1)) ? wui::WeightSemiBold : weight;
+    const std::wstring& family = mono ? kMono : kUi;
+    const float scale = std::max(word.x1 - word.x0, 1.0f) /
+                        std::max(MeasureText(Widen(text), fontSize, runWeight, family), 1.0f);
+    float x = word.x0;
+    size_t i = 0;
+    while (i < text.size()) {
+        const size_t before = i;
+        wchar_t ch = 0;
+        if (!NextUtf8(text, i, ch)) break;
+        x += MeasureText(std::wstring(1, ch), fontSize, runWeight, family) * scale;
+        if (i >= offset - word.begin) break;
+        (void)before;
+    }
+    return x;
+}
+
+size_t PreviewWidget::CellCaretInWord(const EditRow::Word& word, float x,
+                                      float fontSize, int weight) const {
+    const std::string text = state_->buffer.Slice(word.begin, word.end - word.begin);
+    const bool revealed = (word.flags & jrim::kInlineRevealed) != 0;
+    const bool mono = (word.flags & 8) || revealed;
+    const int runWeight = (!revealed && (word.flags & 1)) ? wui::WeightSemiBold : weight;
+    const std::wstring& family = mono ? kMono : kUi;
+    const float scale = std::max(word.x1 - word.x0, 1.0f) /
+                        std::max(MeasureText(Widen(text), fontSize, runWeight, family), 1.0f);
+    float cur = word.x0;
+    size_t i = 0;
+    while (i < text.size()) {
+        const size_t before = i;
+        wchar_t ch = 0;
+        if (!NextUtf8(text, i, ch)) break;
+        cur += MeasureText(std::wstring(1, ch), fontSize, runWeight, family) * scale;
+        if (x < cur) return word.begin + before;
+    }
+    return word.end;
 }
 
 std::vector<std::pair<size_t, float>> PreviewWidget::WordBoundaries(
@@ -2431,40 +2504,36 @@ size_t PreviewWidget::TableCellCaret(const Hot& cell, const wui::Point& p) const
     const auto spans = TableCellSpans(source);
     if (spans.empty()) return lineStart;
     const TableGeom* geom = TableForBlock(cell.block);
-    if (!geom || geom->colX.size() < 2) return lineStart + spans[cell.col].contentBegin;
-    const size_t col = std::min(cell.col, spans.size() - 1);
-    const size_t c = std::min(col, geom->colX.size() - 2);
-    const float cellW = std::max(0.0f,
-        geom->colX[c + 1] - geom->colX[c] - S(kTableCellPadX) * 2.0f);
-    const int weight = cell.row == 0 ? wui::WeightSemiBold : wui::WeightNormal;
-    const auto lines = WrapCellSpan(source, spans[col], S(kTableCellSize), weight,
-                                    cellW * 0.97f);
-    // A tall cell paints one run per wrapped line; use the click's row inside
-    // the cell instead of collapsing every row onto the first one.
-    size_t wrapped = 0;
-    if (cell.row < geom->rowY.size()) {
-        const float y = p.y - (geom->rowY[cell.row] + S(kTableCellPadY));
-        if (y > 0.0f) {
-            wrapped = std::min(lines.size() - 1,
-                               static_cast<size_t>(y / S(kTableCellLineH)));
+    if (!geom || geom->colX.size() < 2 || cell.row < 0 ||
+        cell.row >= geom->cells.size() || cell.col >= geom->cells[cell.row].size() ||
+        geom->cells[cell.row][cell.col].words.empty()) {
+        const size_t col = std::min(cell.col, spans.size() - 1);
+        return lineStart + spans[col].contentBegin;
+    }
+    const CellWords& cw = geom->cells[cell.row][cell.col];
+    int wrapped = 0;
+    for (const auto& w : cw.words) wrapped = std::max(wrapped, w.visual);
+    const float y = p.y - (cw.rowTop + cw.cellPadY);
+    if (y > 0.0f) {
+        wrapped = std::min(wrapped, static_cast<int>(y / cw.lineH));
+    }
+    const EditRow::Word* firstOnRow = nullptr;
+    const EditRow::Word* lastOnRow = nullptr;
+    for (const auto& w : cw.words) {
+        if (w.visual != wrapped) continue;
+        if (!firstOnRow) firstOnRow = &w;
+        lastOnRow = &w;
+    }
+    if (!firstOnRow) return lineStart + spans[std::min(cell.col, spans.size() - 1)].contentBegin;
+    if (p.x <= cw.cellLeft + firstOnRow->x0) return firstOnRow->begin;
+    if (p.x > cw.cellLeft + lastOnRow->x1) return lastOnRow->end;
+    for (const auto& w : cw.words) {
+        if (w.visual != wrapped) continue;
+        if (p.x < cw.cellLeft + w.x1) {
+            return CellCaretInWord(w, p.x - cw.cellLeft, S(kTableCellSize), cw.weight);
         }
     }
-    const auto& picked = lines[wrapped];
-    const float lineW = MeasureText(picked.text, S(kTableCellSize), weight, kUi);
-    const int align = c < geom->align.size() ? geom->align[c] : -1;
-    const float left = geom->colX[c] + S(kTableCellPadX) +
-                       CellAlignOffset(align, cellW, lineW);
-    if (p.x <= left) return lineStart + picked.begin;
-    std::wstring prefix;
-    wchar_t ch = 0;
-    for (size_t i = picked.begin; i < picked.end && NextUtf8(source, i, ch);) {
-        const size_t before = i;
-        prefix.push_back(ch);
-        if (MeasureText(prefix, S(kTableCellSize), weight, kUi) > p.x - left) {
-            return lineStart + before;
-        }
-    }
-    return lineStart + picked.end;
+    return lastOnRow->end;
 }
 
 void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float fallbackHeight) {
@@ -2707,39 +2776,40 @@ void PreviewWidget::SyncCaretView() {
                 if (delimiter && !spans.empty()) col = spans.size() - 1;
                 if (!spans.empty()) {
                     const size_t cellCol = std::min(col, geom->colX.size() - 2);
-                    const float cellW = std::max(0.0f,
-                        geom->colX[cellCol + 1] - geom->colX[cellCol] - S(kTableCellPadX) * 2.0f);
-                    const int weight = visual == 0 ? wui::WeightSemiBold : wui::WeightNormal;
-                    const auto lines = WrapCellSpan(source, spans[col], S(kTableCellSize), weight,
-                                                    cellW * 0.97f);
+                    const float caretH = S(kTableCellSize);
                     const size_t lo = lineStart + spans[col].contentBegin;
                     const size_t hi = lineStart + spans[col].contentEnd;
                     const size_t at = delimiter ? hi
                         : std::min(std::max(state_->caret, lo), hi);
-                    size_t wrapped = 0;
-                    for (size_t i = 0; i < lines.size(); ++i) {
-                        if (at - lineStart <= lines[i].end) { wrapped = i; break; }
-                        wrapped = i;
+                    if (visual < geom->cells.size() &&
+                        cellCol < geom->cells[visual].size() &&
+                        !geom->cells[visual][cellCol].words.empty()) {
+                        const CellWords& cw = geom->cells[visual][cellCol];
+                        // First word whose end is past the caret (half-open): a
+                        // caret exactly on a wrapped-row boundary belongs to the
+                        // next row's first word, not the previous row's trailing
+                        // space, so the caret moves down with the visual row.
+                        const EditRow::Word* hit = nullptr;
+                        for (const auto& w : cw.words) {
+                            if (at < w.end) { hit = &w; break; }
+                        }
+                        if (!hit) hit = &cw.words.back();
+                        caretX_ = cw.cellLeft + (hit
+                            ? CellWordColumn(*hit, at, S(kTableCellSize), cw.weight)
+                            : 0.0f);
+                        const int wrapped = hit && hit->visual > 0 ? hit->visual : 0;
+                        caretY_ = cw.rowTop + cw.cellPadY +
+                                  cw.lineH * static_cast<float>(wrapped) +
+                                  (cw.lineH - caretH) * 0.5f;
+                    } else {
+                        caretX_ = geom->colX[cellCol] + S(kTableCellPadX);
+                        caretY_ = geom->rowY[visual] + S(kTableCellPadY) +
+                                  (S(kTableCellLineH) - caretH) * 0.5f;
                     }
-                    const auto& picked = lines[wrapped];
-                    const std::wstring before = Widen(source.substr(
-                        picked.begin, std::min(at - lineStart, picked.end) - picked.begin));
-                    const float lineW = MeasureText(picked.text, S(kTableCellSize), weight, kUi);
-                    const int align = cellCol < geom->align.size()
-                        ? geom->align[cellCol] : -1;
-                    caretX_ = geom->colX[cellCol] + S(kTableCellPadX) +
-                              CellAlignOffset(align, cellW, lineW) +
-                              MeasureText(before, S(kTableCellSize), weight, kUi);
                     // A long unbreakable token can still outgrow its column; clamp the
                     // caret to the painted cell so it never drifts into the next one.
                     const float cellRight = geom->colX[cellCol + 1] - S(kTableCellPadX);
                     caretX_ = std::min(caretX_, std::max(cellRight, geom->colX[cellCol]));
-                    // Table text is 14 DIP; the old 20 DIP caret towered over it.
-                    // Keep the same vertical centre but size the caret to the glyphs.
-                    const float caretH = S(kTableCellSize);
-                    caretY_ = geom->rowY[visual] + S(kTableCellPadY) +
-                              S(kTableCellLineH) * static_cast<float>(wrapped) +
-                              (S(kTableCellLineH) - caretH) * 0.5f;
                     caretH_ = caretH;
                     return;
                 }
@@ -3563,7 +3633,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             float yy = y;
             LayoutSegments(ctx, summary,
                            wui::Rect{left + triW, y, std::max(40.0f, avail - triW), 4000},
-                           yy, LinePitch(), S(kBodySize), theme, &links_, refs, 1u);
+                           yy, LinePitch(), S(kBodySize), theme, &links_, refs, 1u,
+                           RevealAt(block.summaryBegin));
             const float used = std::max<float>(yy - y, LinePitch());
             if (group) {
                 detailsHeaders_.push_back(DetailsHeader{
@@ -3799,60 +3870,149 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 block.end - block.start));
             if (table.header.empty()) return 24.0f;
             const size_t cols = table.header.size();
-            std::vector<float> widths(cols, 0.0f);
-            const float even = avail / static_cast<float>(cols);
-            for (size_t c = 0; c < cols; ++c) {
-                widths[c] = MeasureText(table.header[c], S(kTableCellSize),
-                                        wui::WeightSemiBold, kUi) + S(kTableCellPadX) * 2.0f;
-                for (const auto& row : table.rows) {
-                    if (c < row.size()) {
-                        widths[c] = std::max(widths[c],
-                            MeasureText(row[c], S(kTableCellSize), wui::WeightNormal, kUi)
-                                + S(kTableCellPadX) * 2.0f);
+            // Content-aware column widths (VSCode / GitHub `table-layout: auto`
+            // style) instead of even columns. For each column measure:
+            //   prefW - single-line natural width of its widest rendered cell
+            //   minW  - width of its longest unbreakable token (wrapping floor)
+            // This is one O(rows*cols) measurement pass plus one O(cols) water-
+            // filling pass: no iteration / reflow, so it stays fast on big tables
+            // while narrow columns stay narrow and long text wraps in its own column.
+            const float padX = S(kTableCellPadX) * 2.0f;
+            const float cellSize = S(kTableCellSize);
+            // Cell wrapping lays out at cellW * 0.97f (a guard against DWrite
+            // folding a run twice). Add a small slack above the natural width so
+            // a column pinned to its content really fits that content on one
+            // line, even for four-character CJK labels.
+            const float wrapSlack = S(8.0f);
+            const float minColW = std::max(S(48.0f), padX + cellSize);
+            std::vector<float> prefW(cols, 0.0f), minW(cols, 0.0f);
+            const size_t measureRows = table.rows.size() + 1;
+            for (size_t r = 0; r < measureRows; ++r) {
+                const size_t srcLine = r == 0 ? block.lineBegin
+                                              : block.lineBegin + 1 + r;
+                if (srcLine >= state_->buffer.LineCount()) continue;
+                const std::string lineText = state_->buffer.Line(srcLine);
+                const auto spans = TableCellSpans(lineText);
+                const int weight = r == 0 ? wui::WeightSemiBold : wui::WeightNormal;
+                for (size_t c = 0; c < cols && c < spans.size(); ++c) {
+                    const std::string cellText = lineText.substr(
+                        spans[c].contentBegin, spans[c].contentEnd - spans[c].contentBegin);
+                    // Measure the rendered text (markup stripped), not the raw
+                    // source, so `**bold**` and `[text](url)` do not inflate width.
+                    std::wstring visible;
+                    for (const auto& seg : ParseInline(cellText, refs)) visible += seg.text;
+                    prefW[c] = std::max(prefW[c],
+                        MeasureText(visible, cellSize, weight, kUi) + padX + wrapSlack);
+                    // Longest unbreakable token: CJK per glyph, Latin per word.
+                    for (size_t i = 0; i < visible.size();) {
+                        size_t j = i + 1;
+                        if (visible[i] <= 0x2E80) {
+                            while (j < visible.size() && visible[j] != L' ' &&
+                                   visible[j] <= 0x2E80) ++j;
+                        }
+                        minW[c] = std::max(minW[c],
+                            MeasureText(visible.substr(i, j - i), cellSize, weight, kUi)
+                                + padX + wrapSlack);
+                        i = j;
                     }
                 }
-                widths[c] = std::max(widths[c], even);
             }
-            float total = 0;
-            for (float w : widths) total += w;
-            if (total > avail) {
-                // Shrink only the slack above each column's fair share, so a wide
-                // column cannot squeeze the narrow ones below `even`.
-                float slack = 0;
-                for (float w : widths) slack += std::max(0.0f, w - even);
-                if (slack > 0) {
-                    const float excess = std::min(total - avail, slack);
-                    for (size_t c = 0; c < cols; ++c) {
-                        const float share = std::max(0.0f, widths[c] - even);
-                        widths[c] -= excess * (share / slack);
+            float sumPref = 0.0f, sumMin = 0.0f;
+            for (size_t c = 0; c < cols; ++c) {
+                minW[c] = std::max(minW[c], minColW);
+                prefW[c] = std::max(prefW[c], minW[c]);
+                sumPref += prefW[c];
+                sumMin += minW[c];
+            }
+            std::vector<float> widths(cols);
+            if (sumPref <= avail) {
+                // Everything fits on one line per cell: hand out leftover space
+                // in proportion to content width so the table fills the column.
+                const float extra = avail - sumPref;
+                for (size_t c = 0; c < cols; ++c) {
+                    widths[c] = prefW[c] + extra * (prefW[c] / sumPref);
+                }
+            } else {
+                // Content does not all fit. Pin narrow columns at their natural
+                // (single-line) width so short cells like "层" or a three-character
+                // label never wrap, and take the overflow only from columns whose
+                // natural width exceeds the fair share. This keeps short columns
+                // crisp while wide, wordy columns absorb the wrapping.
+                const float fair = avail / static_cast<float>(cols);
+                std::vector<int> flex;
+                float pinnedSum = 0.0f;
+                for (size_t c = 0; c < cols; ++c) {
+                    if (prefW[c] <= fair) {
+                        widths[c] = prefW[c];
+                        pinnedSum += widths[c];
+                    } else {
+                        flex.push_back(static_cast<int>(c));
                     }
+                }
+                float flexMin = 0.0f, flexPref = 0.0f;
+                for (int c : flex) { flexMin += minW[c]; flexPref += prefW[c]; }
+                const float budget = std::max(0.0f, avail - pinnedSum);
+                if (flex.empty()) {
+                    for (size_t c = 0; c < cols; ++c) widths[c] *= avail / sumPref;
+                } else if (flexMin <= budget) {
+                    // Distribute by each flexible column's natural width so wide
+                    // columns get proportionally more room, all >= minW.
+                    for (int c : flex) widths[c] = prefW[c] * (budget / flexPref);
+                    for (int c : flex) widths[c] = std::max(widths[c], minW[c]);
+                    float got = 0.0f;
+                    for (int c : flex) got += widths[c];
+                    if (got > budget) {
+                        for (int c : flex) widths[c] *= budget / got;
+                    }
+                } else {
+                    for (int c : flex) widths[c] = minW[c] * (budget / flexMin);
                 }
             }
             std::vector<float> colX(cols + 1);
             colX[0] = left;
             for (size_t c = 0; c < cols; ++c) colX[c + 1] = colX[c] + widths[c];
 
-            // Wrap every cell to its final column width and let each row grow to
-            // its tallest cell; a fixed row height made long cells overlap the
-            // rows below them.
+            // Lay out every cell's inline markup (code pill, bold, links, and
+            // revealed raw markup when the caret sits inside a construct) into
+            // styled, aligned words. The very same word list drives painting,
+            // caret placement, hit-testing and selection, so they never drift.
             const float lineH = S(kTableCellLineH);
             const float cellPadY = S(kTableCellPadY);
             const size_t visualRows = table.rows.size() + 1;
-            std::vector<std::vector<std::vector<std::wstring>>> cellLines(visualRows);
+            std::vector<std::vector<CellWords>> cellWords(visualRows,
+                                                          std::vector<CellWords>(cols));
             std::vector<float> rowH(visualRows, S(kTableRowH));
             for (size_t r = 0; r < visualRows; ++r) {
-                cellLines[r].resize(cols);
-                const auto& cellRow = r == 0 ? table.header : table.rows[r - 1];
+                const size_t srcLine = r == 0 ? block.lineBegin
+                                              : block.lineBegin + 1 + r;
+                const std::string lineText = srcLine < state_->buffer.LineCount()
+                    ? state_->buffer.Line(srcLine) : std::string{};
+                const size_t lineBase = state_->buffer.LineStart(srcLine);
+                const auto spans = TableCellSpans(lineText);
+                const int weight = r == 0 ? wui::WeightSemiBold : wui::WeightNormal;
                 for (size_t c = 0; c < cols; ++c) {
-                    const float inner = std::max(8.0f, colX[c + 1] - colX[c] -
-                                                        S(kTableCellPadX) * 2.0f);
-                    if (c < cellRow.size()) {
-                        // Wrap slightly inside the cell so DWrite's own layout
-                        // never breaks a line a second time inside the run rect.
-                        cellLines[r][c] = WrapPlain(cellRow[c], S(kTableCellSize),
-                            r == 0 ? wui::WeightSemiBold : wui::WeightNormal, inner * 0.97f);
+                    const float cellW = std::max(
+                        0.0f, colX[c + 1] - colX[c] - S(kTableCellPadX) * 2.0f);
+                    CellWords& cw = cellWords[r][c];
+                    cw.cellLeft = colX[c] + S(kTableCellPadX);
+                    cw.cellPadY = cellPadY;
+                    cw.lineH = lineH;
+                    cw.weight = weight;
+                    if (c < spans.size() && spans[c].contentEnd > spans[c].contentBegin &&
+                        cellW > 0.0f) {
+                        const size_t cellBegin = spans[c].contentBegin;
+                        const std::string cellText = lineText.substr(
+                            cellBegin, spans[c].contentEnd - cellBegin);
+                        int alignInt = -1;
+                        if (c < table.align.size()) alignInt = table.align[c];
+                        // Wrap slightly inside the cell so DWrite never folds a
+                        // word a second time inside its draw rect.
+                        cw.words = LayoutCellWords(cellText, lineBase + cellBegin,
+                            cellW * 0.97f, S(kTableCellSize), weight, alignInt,
+                            cellW, refs, theme, RevealAt(lineBase + cellBegin));
                     }
-                    const size_t lines = std::max<size_t>(1, cellLines[r][c].size());
+                    int lines = 1;
+                    for (const auto& w : cw.words) lines = std::max(lines, w.visual + 1);
                     rowH[r] = std::max(rowH[r],
                                        static_cast<float>(lines) * lineH + cellPadY * 2.0f);
                 }
@@ -3871,6 +4031,12 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 table_.rowY.push_back(tableBottom);
                 tableBottom += rowH[r];
             }
+            for (size_t r = 0; r < visualRows; ++r) {
+                for (size_t c = 0; c < cols; ++c) {
+                    cellWords[r][c].rowTop = table_.rowY[r];
+                }
+            }
+            table_.cells = std::move(cellWords);
             table_.rect = wui::Rect{left, y, colX[cols] - left, tableBottom - y};
             // Keep this table's geometry for hit tests; only the last painted
             // table used to be reachable, so earlier ones never got the table
@@ -3960,58 +4126,116 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                         0.0f, colX[c + 1] - colX[c] - S(kTableCellPadX) * 2.0f);
                     if (cellW <= 0.0f) continue;
                     // Clip each cell so an over-long token cannot paint over the
-                    // neighbouring column or row.
-                    ctx.PushClip(wui::Rect{colX[c] + S(kTableCellPadX), rr.y, cellW, rr.h});
-                    if (textSelHere && !cellLines[r][c].empty()) {
-                        const size_t srcLine = r == 0 ? block.lineBegin
-                                                      : block.lineBegin + 1 + r;
-                        if (srcLine < state_->buffer.LineCount()) {
-                            const std::string lineText = state_->buffer.Line(srcLine);
-                            const auto spans = TableCellSpans(lineText);
-                            if (c < spans.size()) {
-                                const size_t lineBase = state_->buffer.LineStart(srcLine);
-                                const size_t cellBegin = lineBase + spans[c].contentBegin;
-                                const size_t cellEnd = lineBase + spans[c].contentEnd;
-                                const size_t from = std::max(textSelLo, cellBegin);
-                                const size_t to = std::min(textSelHi, cellEnd);
-                                if (to > from) {
-                                    const int weight = header ? wui::WeightSemiBold
-                                                              : wui::WeightNormal;
-                                    const std::wstring full = Widen(state_->buffer.Slice(
-                                        cellBegin, cellEnd - cellBegin));
-                                    const float fullW = MeasureText(
-                                        full, S(kTableCellSize), weight, kUi);
-                                    float xStart = colX[c] + S(kTableCellPadX);
-                                    if (align == wui::TextAlign::Center)
-                                        xStart += std::max(0.0f, (cellW - fullW) * 0.5f);
-                                    else if (align == wui::TextAlign::Right)
-                                        xStart += std::max(0.0f, cellW - fullW);
-                                    const std::wstring before = Widen(state_->buffer.Slice(
-                                        cellBegin, from - cellBegin));
-                                    const std::wstring picked = Widen(state_->buffer.Slice(
-                                        from, to - from));
-                                    const float x0 = xStart + MeasureText(
-                                        before, S(kTableCellSize), weight, kUi);
-                                    const float bw = MeasureText(
-                                        picked, S(kTableCellSize), weight, kUi);
-                                    ctx.FillRect(wui::Rect{x0, rr.y + cellPadY - S(3.0f),
-                                                           bw, lineH + S(6.0f)}, textSelFill);
-                                }
-                            }
+                    // neighbouring column or row. Widen by the inline-code pill
+                    // padding on both sides so its rounded ends and side padding
+                    // are not sliced off by the content box (still well inside
+                    // the column's own kTableCellPadX gutter).
+                    const float pillClipPad = S(kTableCellSize) * 0.22f;
+                    ctx.PushClip(wui::Rect{colX[c] + S(kTableCellPadX) - pillClipPad, rr.y,
+                                           cellW + pillClipPad * 2.0f, rr.h});
+                    const CellWords& cw = table_.cells[r][c];
+                    const float cellLeft = cw.cellLeft;
+                    // Selection band from the same styled word layout: handles
+                    // revealed raw markup, bold/code fonts and wrapped rows.
+                    if (textSelHere) {
+                        for (const auto& w : cw.words) {
+                            const size_t from = std::max(textSelLo, w.begin);
+                            const size_t to = std::min(textSelHi, w.end);
+                            if (to <= from) continue;
+                            const float x0 = CellWordColumn(w, from, S(kTableCellSize), cw.weight);
+                            const float x1 = CellWordColumn(w, to, S(kTableCellSize), cw.weight);
+                            if (x1 <= x0) continue;
+                            const float slotY = rr.y + cellPadY +
+                                                lineH * static_cast<float>(w.visual);
+                            ctx.FillRect(wui::Rect{cellLeft + x0, slotY - S(3.0f),
+                                                   x1 - x0, lineH + S(6.0f)}, textSelFill);
                         }
                     }
-                    for (size_t line = 0; line < cellLines[r][c].size(); ++line) {
-                        // Each wrapped line gets its own run; the rect is slightly
-                        // taller than the slot because DrawText clips to the rect
-                        // it is handed.
-                        const float slotY = rr.y + cellPadY + lineH * static_cast<float>(line);
-                        ctx.DrawText(cellLines[r][c][line],
-                                     wui::Rect{colX[c] + S(kTableCellPadX), slotY - S(3.0f),
-                                               cellW, lineH + S(6.0f)},
-                                     Token(wui::Token::TextPrimary), S(kTableCellSize),
-                                     header ? wui::WeightSemiBold : wui::WeightNormal,
-                                     align, kUi);
+                    // Coalesce adjacent words of one style on the same visual row
+                    // into one draw batch (mirrors DrawSegments). Soft-break layout
+                    // splits e.g. `win-default` into `win-` + `default` chunks for
+                    // wrapping; painting each chunk with its own padded code pill
+                    // overlapped their backgrounds on top of the previous glyphs.
+                    bool inBatch = false;
+                    std::wstring batchText;
+                    std::string batchDest;
+                    unsigned batchFlags = 0;
+                    int batchVisual = 0;
+                    float batchEndX = 0.0f, batchStartX0 = 0.0f;
+                    size_t batchSrcEnd = 0;
+                    const auto flushCellBatch = [&]() {
+                        if (!inBatch || batchText.empty()) {
+                            inBatch = false;
+                            batchText.clear();
+                            return;
+                        }
+                        const bool revealed = (batchFlags & jrim::kInlineRevealed) != 0;
+                        const bool isLink = (batchFlags & 16) != 0;
+                        const bool codeLike = ((batchFlags & 8) != 0 || revealed) &&
+                                              !(revealed && isLink);
+                        const int runWeight = (!revealed && (batchFlags & 1))
+                            ? wui::WeightSemiBold : cw.weight;
+                        const std::wstring& family =
+                            ((batchFlags & 8) || revealed) ? kMono : kUi;
+                        wui::Color color = codeLike ? InlineCodeColor(theme)
+                                                    : Token(wui::Token::TextPrimary);
+                        if (isLink) color = Token(wui::Token::Accent);
+                        if (batchFlags & 32) color = ThemeIsDark(theme)
+                            ? Fixed(1.0f, 0.86f, 0.35f) : Rgb(0x8A5A2B);
+                        const float slotY = rr.y + cellPadY +
+                                            lineH * static_cast<float>(batchVisual);
+                        const float wx = cellLeft + batchStartX0;
+                        const float ww = batchEndX - batchStartX0;
+                        if (codeLike) {
+                            const float pillPadX = S(kTableCellSize) * 0.22f;
+                            const float padY = S(kTableCellSize) * 0.12f;
+                            ctx.FillRoundRect(
+                                wui::Rect{wx - pillPadX, slotY + padY,
+                                          ww + pillPadX * 2.0f, lineH - padY * 2.0f},
+                                S(kTableCellSize) * 0.20f,
+                                InlineCodePillColor(theme, revealed));
+                        }
+                        ctx.DrawTextSingleLine(batchText,
+                            wui::Rect{wx, slotY - S(3.0f), ww + 8.0f, lineH + S(6.0f)},
+                            color, S(kTableCellSize), runWeight,
+                            wui::TextAlign::Left, family);
+                        if (batchFlags & 4) {
+                            ctx.DrawLine(wui::Point{wx, slotY + lineH * 0.5f},
+                                         wui::Point{wx + ww, slotY + lineH * 0.5f},
+                                         color, 1.0f);
+                        }
+                        if (isLink) {
+                            const float uy = slotY + lineH * 0.84f;
+                            ctx.DrawLine(wui::Point{wx, uy},
+                                         wui::Point{wx + ww, uy}, color, 1.0f);
+                            if (!batchDest.empty()) {
+                                links_.push_back({wui::Rect{wx, slotY, ww, lineH},
+                                                  batchDest, batchText});
+                            }
+                        }
+                        inBatch = false;
+                        batchText.clear();
+                    };
+                    for (const auto& w : cw.words) {
+                        const std::wstring piece = Widen(state_->buffer.Slice(
+                            w.begin, w.end - w.begin));
+                        if (piece.empty()) continue;
+                        const bool canMerge = inBatch && w.flags == batchFlags &&
+                            w.dest == batchDest && w.visual == batchVisual &&
+                            std::abs(w.x0 - batchEndX) <= 1.0f && w.begin == batchSrcEnd;
+                        if (!canMerge) {
+                            flushCellBatch();
+                            inBatch = true;
+                            batchFlags = w.flags;
+                            batchDest = w.dest;
+                            batchVisual = w.visual;
+                            batchStartX0 = w.x0;
+                        }
+                        batchText += piece;
+                        batchEndX = w.x1;
+                        batchSrcEnd = w.end;
                     }
+                    flushCellBatch();
                     ctx.PopClip();
                 }
             }
@@ -4031,7 +4255,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             float yy = y;
             const float used = LayoutSegments(ctx, source,
                 wui::Rect{barX + S(kQuoteTextGap), y, avail - indent - S(kQuoteTextGap), 4000},
-                yy, LinePitch(), S(kBodySize), theme, &links_, refs);
+                yy, LinePitch(), S(kBodySize), theme, &links_, refs, 0u,
+                RevealAt(block.contentStart));
             // A single source line can wrap, so the rule must span every painted
             // row rather than staying at a fixed 26 DIP.
             const float barH = std::max<float>(used, S(kQuoteMinBarH));
@@ -4119,7 +4344,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             }
             float yy = y;
             LayoutSegments(ctx, source, wui::Rect{xx, y, left + avail - xx, 4000}, yy,
-                           LinePitch(), S(kBodySize), theme, &links_, refs);
+                           LinePitch(), S(kBodySize), theme, &links_, refs, 0u,
+                           RevealAt(block.contentStart));
             // Consecutive source lines with no blank line between them are one
             // paragraph (CommonMark soft break), parsed as separate Paragraph
             // blocks. Only add the paragraph gap after its last line: adding it
@@ -4232,7 +4458,8 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                     std::max(120.0f, (b.w - kScrollbarW) - pad * 2.0f);
                 const std::string line = state_->buffer.Slice(start, end - start);
                 e.words = LayoutWords(line, start, TextLeft() + avail - e.textLeft,
-                                      e.fontSize, e.weight, &refs, state_->theme);
+                                      e.fontSize, e.weight, &refs, state_->theme,
+                                      RevealAt(start));
                 e.pitch = LinePitch();
             }
             editRows_.push_back(std::move(e));
@@ -4306,7 +4533,8 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                     std::max(120.0f, (b.w - kScrollbarW) - pad * 2.0f);
                 const std::string line = state_->buffer.Slice(start, end - start);
                 e.words = LayoutWords(line, start, TextLeft() + avail - e.textLeft,
-                                      e.fontSize, e.weight, &refs, state_->theme);
+                                      e.fontSize, e.weight, &refs, state_->theme,
+                                      RevealAt(start));
                 e.pitch = LinePitch(); // the text layout's fixed row pitch
             }
             editRows_.push_back(std::move(e));
@@ -4714,14 +4942,9 @@ void FindBarWidget::SyncFieldState() const {
     selAnchor_ = std::min(selAnchor_, n);
 }
 
-std::wstring FindBarWidget::FieldLabel(Field field) const {
-    if (field != Field::Replace) return L"";
-    return state_->findTab == 1 ? L"替换为： " : L"标记备注： ";
-}
-
-size_t FindBarWidget::IndexAtX(const wui::Rect& field, const std::wstring& label,
-                               const std::wstring& text, float x) const {
-    float cx = field.x + 8.0f + FindFieldTextWidth(label, label.size());
+size_t FindBarWidget::IndexAtX(Field which, const std::wstring& text, float x) const {
+    const wui::Rect field = FieldRect(which);
+    float cx = field.x + TextInset(which);
     if (x <= cx) return 0;
     for (size_t i = 0; i < text.size(); ++i) {
         const float w = FindFieldCharWidth(text[i]);
@@ -4751,206 +4974,193 @@ void FindBarWidget::InsertAtCaret(const std::wstring& insert) {
     caretPos_ = selAnchor_ = lo + insert.size();
 }
 
+float FindBarWidget::CounterReserve() const {
+    return state_->findText.empty() ? 10.0f : 70.0f;
+}
+
 wui::Rect FindBarWidget::ButtonRect(Button button) const {
     const wui::Rect b = Bounds();
+    const float r0 = b.y + 6.0f;
+    const float r1 = b.y + 40.0f;
+    const wui::Rect close{b.Right() - 36.0f, r0 + 1.0f, 26.0f, 26.0f};
+    const wui::Rect next{close.x - 30.0f, r0 + 1.0f, 26.0f, 26.0f};
+    const wui::Rect prev{next.x - 30.0f, r0 + 1.0f, 26.0f, 26.0f};
+    const wui::Rect regex{prev.x - 30.0f, r0 + 1.0f, 26.0f, 26.0f};
     switch (button) {
-        case Button::TabFind:    return {b.x + 8,          b.y + 5,  56, 24};
-        case Button::TabReplace: return {b.x + 70,         b.y + 5,  56, 24};
-        case Button::TabMark:    return {b.x + 132,        b.y + 5,  56, 24};
-        case Button::Regex:      return {b.Right() - 152,  b.y + 5,  112, 24};
-        case Button::Close:      return {b.Right() - 30,   b.y + 5,  24, 24};
-        case Button::Prev:       return {b.Right() - 100,  b.y + 42, 40, 28};
-        case Button::Next:       return {b.Right() - 54,   b.y + 42, 40, 28};
-        // The 标记 tab carries a third button (取消所有标记), so its three
-        // buttons are narrower and start further left than the replace pair.
-        case Button::ReplaceOne:
-        case Button::AddMark:
-            return {b.Right() - (state_->findTab == 2 ? 274.0f : 180.0f), b.y + 80,
-                    state_->findTab == 2 ? 82.0f : 80.0f, 28};
-        case Button::ReplaceAll:
-        case Button::RemoveMark:
-            return {b.Right() - (state_->findTab == 2 ? 184.0f : 92.0f), b.y + 80,
-                    state_->findTab == 2 ? 82.0f : 80.0f, 28};
-        case Button::ClearMarks:
-            return state_->findTab == 2 ? wui::Rect{b.Right() - 94, b.y + 80, 82, 28}
-                                        : wui::Rect{};
-        default:                 return {};
+        case Button::Close:         return close;
+        case Button::Next:          return next;
+        case Button::Prev:          return prev;
+        case Button::Regex:         return regex;
+        case Button::ToggleReplace: return {b.x + 6.0f, r0 + 2.0f, 24.0f, 24.0f};
+        case Button::ReplaceAll:    return {b.Right() - 86.0f, r1, 76.0f, 28.0f};
+        case Button::ReplaceOne:    return {b.Right() - 148.0f, r1, 56.0f, 28.0f};
+        default:                    return {};
     }
 }
 
 wui::Rect FindBarWidget::FieldRect(Field field) const {
     const wui::Rect b = Bounds();
-    // Leave the right edge clear for the row's buttons (上一个/下一个 on the
-    // find row, 替换/全部替换 on the replace row, 标记/取消标记/取消所有标记 on
-    // the mark row) so input text and buttons never share the same pixels.
     if (field == Field::Replace) {
-        const float rightPad = state_->findTab == 2 ? 298.0f : 204.0f;
-        return {b.x + 12, b.y + 80, std::max(60.0f, b.w - rightPad), 28};
+        const float left = b.x + 34.0f;
+        const float right = ButtonRect(Button::ReplaceOne).x - 6.0f;
+        return {left, b.y + 40.0f, std::max(40.0f, right - left), 28.0f};
     }
-    return {b.x + 12, b.y + 42, std::max(60.0f, b.w - 120), 28};
+    const float left = b.x + 34.0f;
+    const float right = ButtonRect(Button::Regex).x - 8.0f;
+    return {left, b.y + 6.0f, std::max(40.0f, right - left), 28.0f};
 }
 
 FindBarWidget::Button FindBarWidget::Hit(const wui::Point& p) const {
-    for (int i = 0; i < 3; ++i) {
-        const Button tab = static_cast<Button>(static_cast<int>(Button::TabFind) + i);
-        if (ButtonRect(tab).Contains(p)) return tab;
+    static const Button kRowButtons[] = {
+        Button::ToggleReplace, Button::Regex, Button::Prev, Button::Next,
+        Button::Close};
+    for (Button b : kRowButtons) {
+        if (ButtonRect(b).Contains(p)) return b;
     }
-    if (ButtonRect(Button::Close).Contains(p)) return Button::Close;
-    if (ButtonRect(Button::Regex).Contains(p)) return Button::Regex;
-    if (ButtonRect(Button::Prev).Contains(p)) return Button::Prev;
-    if (ButtonRect(Button::Next).Contains(p)) return Button::Next;
-    if (state_->findTab >= 1) {
-        if (ButtonRect(Button::ReplaceOne).Contains(p))
-            return state_->findTab == 1 ? Button::ReplaceOne : Button::AddMark;
-        if (ButtonRect(Button::ReplaceAll).Contains(p))
-            return state_->findTab == 1 ? Button::ReplaceAll : Button::RemoveMark;
-        if (state_->findTab == 2 && ButtonRect(Button::ClearMarks).Contains(p))
-            return Button::ClearMarks;
+    if (state_->findTab == 1) {
+        if (ButtonRect(Button::ReplaceOne).Contains(p)) return Button::ReplaceOne;
+        if (ButtonRect(Button::ReplaceAll).Contains(p)) return Button::ReplaceAll;
     }
     return Button::None;
 }
 
 void FindBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
     SyncFieldState();
-    const wui::Rect b = Bounds();
-    ctx.FillRect(b, Token(wui::Token::CardBackground));
-    ctx.DrawLine(wui::Point{b.x, b.y}, wui::Point{b.Right(), b.y},
-                 Token(wui::Token::CardBorder), 1.0f);
+    // The card background is the exact size of the floating card even if an
+    // outer container hands us a taller rect.
+    const wui::Rect b{Bounds().x, Bounds().y, Bounds().w, CardHeight()};
+    // Soft layered shadow so the card lifts cleanly off light or dark content.
+    ctx.FillRoundRect(wui::Rect{b.x + 1.0f, b.y + 3.0f, b.w, b.h}, 9.0f,
+                      wui::Color{0.0f, 0.0f, 0.0f, 0.06f, wui::Token::None});
+    ctx.FillRoundRect(wui::Rect{b.x, b.y + 1.5f, b.w, b.h}, 8.0f,
+                      wui::Color{0.0f, 0.0f, 0.0f, 0.07f, wui::Token::None});
+    ctx.FillRoundRect(b, 8.0f, Token(wui::Token::CardBackground));
+    ctx.StrokeRect(b, Token(wui::Token::CardBorder), 1.0f, 8.0f);
 
-    const wchar_t* tabs[] = {L"查找", L"替换", L"标记"};
-    for (int i = 0; i < 3; ++i) {
-        const wui::Rect r = ButtonRect(
-            static_cast<Button>(static_cast<int>(Button::TabFind) + i));
-        if (state_->findTab == i) {
-            ctx.FillRoundRect(r, 5.0f, Token(wui::Token::Accent));
-            ctx.DrawText(tabs[i], r, Token(wui::Token::TextOnAccent), 11.5f,
-                         wui::WeightSemiBold, wui::TextAlign::Center, kUi);
+    const auto hoverFill = [&](Button btn, const wui::Rect& r) {
+        if (hoverButton_ == btn) ctx.FillRoundRect(r, 5.0f, Token(wui::Token::ControlFillHover));
+    };
+    const auto glyphButton = [&](Button btn, const std::wstring& glyph, wui::Color color) {
+        const wui::Rect r = ButtonRect(btn);
+        hoverFill(btn, r);
+        ctx.DrawText(glyph, r, color, 12.5f, wui::WeightNormal, wui::TextAlign::Center, kUi);
+    };
+    glyphButton(Button::Prev, L"↑", Token(wui::Token::TextSecondary));
+    glyphButton(Button::Next, L"↓", Token(wui::Token::TextSecondary));
+    glyphButton(Button::Close, L"✕", Token(wui::Token::TextSecondary));
+
+    // Regex toggle: .* lights up in accent when enabled.
+    const wui::Rect regexRect = ButtonRect(Button::Regex);
+    if (state_->findRegex) {
+        ctx.FillRoundRect(regexRect, 5.0f, Token(wui::Token::Accent));
+    } else {
+        hoverFill(Button::Regex, regexRect);
+    }
+    ctx.DrawText(L".*", regexRect,
+                 Token(state_->findRegex ? wui::Token::TextOnAccent : wui::Token::TextSecondary),
+                 11.5f, wui::WeightNormal, wui::TextAlign::Center, kUi);
+
+    // Chevron unfolds / folds the replace row.
+    const wui::Rect chev = ButtonRect(Button::ToggleReplace);
+    if (state_->findTab == 1) {
+        ctx.FillRoundRect(chev, 5.0f, Token(wui::Token::ControlFill));
+    } else {
+        hoverFill(Button::ToggleReplace, chev);
+    }
+    {
+        const float cx = chev.x + chev.w * 0.5f, cy = chev.y + chev.h * 0.5f;
+        const wui::Color c = Token(wui::Token::TextSecondary);
+        if (state_->findTab == 1) {
+            ctx.DrawLine(wui::Point{cx - 4.0f, cy - 2.0f}, wui::Point{cx, cy + 2.0f}, c, 1.5f);
+            ctx.DrawLine(wui::Point{cx, cy + 2.0f}, wui::Point{cx + 4.0f, cy - 2.0f}, c, 1.5f);
         } else {
-            ctx.DrawText(tabs[i], r, Token(wui::Token::TextSecondary), 11.5f,
-                         wui::WeightNormal, wui::TextAlign::Center, kUi);
+            ctx.DrawLine(wui::Point{cx - 2.0f, cy - 4.0f}, wui::Point{cx + 2.0f, cy}, c, 1.5f);
+            ctx.DrawLine(wui::Point{cx + 2.0f, cy}, wui::Point{cx - 2.0f, cy + 4.0f}, c, 1.5f);
         }
     }
-
-    // Match counter sits on the tab row between the tabs and the regex toggle,
-    // clear of both the find field and the replace row.
-    const std::wstring counter = state_->findMatchCount == 0
-        ? (state_->findText.empty() ? L"输入关键字开始搜索" : L"无匹配")
-        : std::to_wstring(state_->findHit) + L" / " + std::to_wstring(state_->findMatchCount) +
-          (state_->findMarks.empty() ? L"" : L"  标记 " + std::to_wstring(state_->findMarks.size()));
-    const float counterX = b.x + 196.0f;
-    const float counterW = std::max(0.0f, (b.Right() - 160.0f) - counterX);
-    if (counterW > 8.0f) {
-        ctx.DrawText(counter, wui::Rect{counterX, b.y + 5, counterW, 24},
-                     Token(wui::Token::TextSecondary), 11.5f, wui::WeightNormal,
-                     wui::TextAlign::Left, kUi);
-    }
-
-    const wui::Rect regexRect = ButtonRect(Button::Regex);
-    ctx.FillRoundRect(regexRect, 5.0f, Token(state_->findRegex
-        ? wui::Token::Accent : wui::Token::ControlFill));
-    ctx.DrawText(state_->findRegex ? L".* 正则" : L"普通文本", regexRect,
-                 Token(state_->findRegex ? wui::Token::TextOnAccent : wui::Token::TextSecondary),
-                 11.0f, wui::WeightNormal, wui::TextAlign::Center, kUi);
-    ctx.DrawText(L"✕", ButtonRect(Button::Close),
-                 Token(wui::Token::TextSecondary), 12.0f, wui::WeightNormal,
-                 wui::TextAlign::Center, kUi);
 
     const Field active = ActiveField();
     const wui::Color accent = palette.colors[static_cast<int>(wui::Token::Accent)];
     const wui::Color fieldSelection{accent.r, accent.g, accent.b, 0.32f, wui::Token::None};
-    const auto paintCaret = [&](const wui::Rect& field, float caretX) {
-        // Filled 1.6 DIP bar at the caret index, matching the editor's caret.
-        if (!composition_.empty()) return;
-        const float cx = std::min(caretX, field.Right() - 4.0f);
-        ctx.DrawLine(wui::Point{cx, field.y + 5.0f}, wui::Point{cx, field.Bottom() - 5.0f},
-                     Token(wui::Token::TextPrimary), 1.6f);
-    };
-    const auto paintFieldSelection = [&](const wui::Rect& field, const std::wstring& label,
-                                         const std::wstring& text, bool focused) {
-        if (!focused || !composition_.empty() || caretPos_ == selAnchor_) return;
-        const size_t lo = std::min(caretPos_, selAnchor_);
-        const size_t hi = std::max(caretPos_, selAnchor_);
-        const float base = field.x + 8.0f + FindFieldTextWidth(label, label.size());
-        const float x0 = base + FindFieldTextWidth(text, lo);
-        const float x1 = base + FindFieldTextWidth(text, hi);
-        if (x1 > x0) {
-            const float right = field.Right() - 4.0f;
-            const float left = std::min(x0, right);
-            const float w = std::min(x1, right) - left;
-            if (w > 0.0f) {
-                ctx.FillRect(wui::Rect{left, field.y + 5.0f, w, field.h - 10.0f},
-                             fieldSelection);
-            }
+    const auto paintField = [&](Field which, const std::wstring& text,
+                                const std::wstring& placeholder, float reserve) {
+        const wui::Rect field = FieldRect(which);
+        const bool focused = active == which;
+        const wui::Color bg = Token(wui::Token::ControlFill);
+        ctx.FillRoundRect(field, 5.0f, bg);
+        if (focused) ctx.StrokeRect(field, Token(wui::Token::Accent), 1.2f, 5.0f);
+        const float inset = TextInset(which);
+        const float textW = std::max(10.0f, field.w - inset - reserve);
+        ctx.PushClip(wui::Rect{field.x + 2.0f, field.y, inset + textW, field.h});
+        if (focused && composition_.empty() && caretPos_ != selAnchor_) {
+            const size_t lo = std::min(caretPos_, selAnchor_);
+            const size_t hi = std::max(caretPos_, selAnchor_);
+            const float x0 = field.x + inset + FindFieldTextWidth(text, lo);
+            const float x1 = field.x + inset + FindFieldTextWidth(text, hi);
+            ctx.FillRect(wui::Rect{x0, field.y + 5.0f, x1 - x0, field.h - 10.0f}, fieldSelection);
         }
-    };
-    const auto displayWithComposition = [&](const std::wstring& text, bool composedHere) {
         std::wstring shown = text;
-        if (composedHere && !composition_.empty()) {
-            const size_t at = std::min(caretPos_, shown.size());
-            shown.insert(at, composition_);
+        if (focused && !composition_.empty()) {
+            shown.insert(std::min(caretPos_, shown.size()), composition_);
         }
-        return shown;
+        const wui::Rect textRect{field.x + inset, field.y, textW, field.h};
+        ctx.DrawText(shown.empty() ? placeholder : shown, textRect,
+                     Token(shown.empty() ? wui::Token::TextSecondary : wui::Token::TextPrimary),
+                     12.5f, wui::WeightNormal, wui::TextAlign::Left, kUi);
+        if (focused && composition_.empty()) {
+            const float cx = std::min(field.x + inset +
+                                      FindFieldTextWidth(shown, std::min(caretPos_, shown.size())),
+                                      textRect.x + textW);
+            ctx.DrawLine(wui::Point{cx, field.y + 6.0f}, wui::Point{cx, field.Bottom() - 6.0f},
+                         Token(wui::Token::TextPrimary), 1.4f);
+        }
+        ctx.PopClip();
+
+        if (which == Field::Replace) {
+            // Swap icon: two opposing arrows, aligning text inset with Find's magnifier.
+            const float ax = field.x + 8.0f, ay = field.y + field.h * 0.5f;
+            const wui::Color c = Token(wui::Token::TextSecondary);
+            ctx.DrawLine(wui::Point{ax, ay - 3.5f}, wui::Point{ax + 10.0f, ay - 3.5f}, c, 1.4f);
+            ctx.DrawLine(wui::Point{ax + 7.5f, ay - 6.0f}, wui::Point{ax + 10.0f, ay - 3.5f}, c, 1.4f);
+            ctx.DrawLine(wui::Point{ax + 7.5f, ay - 1.0f}, wui::Point{ax + 10.0f, ay - 3.5f}, c, 1.4f);
+            ctx.DrawLine(wui::Point{ax, ay + 3.5f}, wui::Point{ax + 10.0f, ay + 3.5f}, c, 1.4f);
+            ctx.DrawLine(wui::Point{ax + 2.5f, ay + 1.0f}, wui::Point{ax, ay + 3.5f}, c, 1.4f);
+            ctx.DrawLine(wui::Point{ax + 2.5f, ay + 6.0f}, wui::Point{ax, ay + 3.5f}, c, 1.4f);
+        }
+        if (which == Field::Find) {
+            // Magnifier glyph drawn from primitives (ring + handle), no icon font needed.
+            const float mx = field.x + 13.0f, my = field.y + field.h * 0.5f;
+            ctx.FillEllipse(wui::Rect{mx - 5.2f, my - 5.2f, 10.4f, 10.4f},
+                            Token(wui::Token::TextSecondary));
+            ctx.FillEllipse(wui::Rect{mx - 3.6f, my - 3.6f, 7.2f, 7.2f}, bg);
+            ctx.DrawLine(wui::Point{mx + 3.5f, my + 3.5f}, wui::Point{mx + 6.5f, my + 6.5f},
+                         Token(wui::Token::TextSecondary), 1.6f);
+        }
     };
-    const auto caretColumn = [&](const wui::Rect& field, const std::wstring& label,
-                                 const std::wstring& text) {
-        const float base = field.x + 8.0f + FindFieldTextWidth(label, label.size());
-        return base + FindFieldTextWidth(text, std::min(caretPos_, text.size()));
-    };
 
-    const wui::Rect findRect = FieldRect(Field::Find);
-    ctx.FillRoundRect(findRect, 5.0f, Token(wui::Token::ControlFill));
-    if (active == Field::Find) {
-        ctx.StrokeRect(findRect, Token(wui::Token::Accent), 1.4f, 5.0f);
-    }
-    paintFieldSelection(findRect, L"", state_->findText, active == Field::Find);
-    const std::wstring findDisplay =
-        displayWithComposition(state_->findText, active == Field::Find);
-    ctx.DrawText(findDisplay, wui::Rect{findRect.x + 8, findRect.y, findRect.w - 16, findRect.h},
-                 Token(wui::Token::TextPrimary), 12.5f, wui::WeightNormal,
-                 wui::TextAlign::Left, kUi);
-    if (active == Field::Find) {
-        paintCaret(findRect, caretColumn(findRect, L"", state_->findText));
+    paintField(Field::Find, state_->findText, L"查找...", CounterReserve());
+    if (!state_->findText.empty()) {
+        const std::wstring counter = state_->findMatchCount == 0
+            ? L"0 / 0"
+            : std::to_wstring(state_->findHit) + L" / " + std::to_wstring(state_->findMatchCount);
+        const wui::Rect findField = FieldRect(Field::Find);
+        ctx.DrawText(counter, wui::Rect{findField.Right() - 62.0f, findField.y, 54.0f, findField.h},
+                     Token(wui::Token::TextSecondary), 11.5f, wui::WeightNormal,
+                     wui::TextAlign::Right, kUi);
     }
 
-    const wchar_t* nav[] = {L"上一个", L"下一个"};
-    for (int i = 0; i < 2; ++i) {
-        const wui::Rect r = ButtonRect(i == 0 ? Button::Prev : Button::Next);
-        ctx.FillRoundRect(r, 5.0f, Token(wui::Token::CardBackground));
-        ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 5.0f);
-        ctx.DrawText(nav[i], r, Token(wui::Token::TextPrimary), 11.0f,
-                     wui::WeightNormal, wui::TextAlign::Center, kUi);
-    }
-
-    if (state_->findTab >= 1) {
-        const wui::Rect field = FieldRect(Field::Replace);
-        ctx.FillRoundRect(field, 5.0f, Token(wui::Token::ControlFill));
-        if (active == Field::Replace) {
-            ctx.StrokeRect(field, Token(wui::Token::Accent), 1.4f, 5.0f);
-        }
-        const std::wstring label = FieldLabel(Field::Replace);
-        paintFieldSelection(field, label, state_->replaceText, active == Field::Replace);
-        const std::wstring replaceDisplay =
-            label + displayWithComposition(state_->replaceText, active == Field::Replace);
-        ctx.DrawText(replaceDisplay,
-                     wui::Rect{field.x + 8, field.y, field.w - 16, field.h},
-                     Token(wui::Token::TextPrimary), 12.5f, wui::WeightNormal,
-                     wui::TextAlign::Left, kUi);
-        if (active == Field::Replace) {
-            paintCaret(field, caretColumn(field, label, state_->replaceText));
-        }
-
-        static const wchar_t* kReplaceLabels[] = {L"替换", L"全部替换"};
-        static const wchar_t* kMarkLabels[] = {L"标记", L"取消标记", L"取消所有标记"};
-        const wchar_t** labels = state_->findTab == 1 ? kReplaceLabels : kMarkLabels;
-        const Button btns[] = {Button::ReplaceOne, Button::ReplaceAll, Button::ClearMarks};
-        const int buttonCount = state_->findTab == 2 ? 3 : 2;
-        for (int i = 0; i < buttonCount; ++i) {
-            const wui::Rect r = ButtonRect(btns[i]);
-            ctx.FillRoundRect(r, 5.0f, Token(wui::Token::CardBackground));
+    if (state_->findTab == 1) {
+        paintField(Field::Replace, state_->replaceText, L"替换为...", 8.0f);
+        const wui::Rect one = ButtonRect(Button::ReplaceOne);
+        const wui::Rect all = ButtonRect(Button::ReplaceAll);
+        for (const wui::Rect& r : {one, all}) {
+            ctx.FillRoundRect(r, 5.0f, Token(wui::Token::ControlFill));
             ctx.StrokeRect(r, Token(wui::Token::CardBorder), 1.0f, 5.0f);
-            ctx.DrawText(labels[i], r, Token(wui::Token::TextPrimary), 11.0f,
-                         wui::WeightNormal, wui::TextAlign::Center, kUi);
         }
+        ctx.DrawText(L"替换", one, Token(wui::Token::TextPrimary), 11.5f,
+                     wui::WeightNormal, wui::TextAlign::Center, kUi);
+        ctx.DrawText(L"全部替换", all, Token(wui::Token::TextPrimary), 11.5f,
+                     wui::WeightNormal, wui::TextAlign::Center, kUi);
     }
 }
 
@@ -4959,9 +5169,11 @@ void FindBarWidget::OnPointerDown(const wui::Point& p) {
     dragging_ = false;
     const Button button = Hit(p);
     switch (button) {
-        case Button::TabFind: state_->findTab = 0; activeField_ = Field::Find; break;
-        case Button::TabReplace: state_->findTab = 1; activeField_ = Field::Find; break;
-        case Button::TabMark: state_->findTab = 2; activeField_ = Field::Find; break;
+        case Button::ToggleReplace:
+            // Reveal or fold the replace row; the find field keeps focus.
+            state_->findTab = state_->findTab == 1 ? 0 : 1;
+            activeField_ = Field::Find;
+            break;
         case Button::Regex:
             state_->findRegex = !state_->findRegex;
             CommitSearch();
@@ -4970,25 +5182,6 @@ void FindBarWidget::OnPointerDown(const wui::Point& p) {
         case Button::Next: SearchNext(true); break;
         case Button::ReplaceOne: state_->ReplaceCurrent(state_->replaceText); break;
         case Button::ReplaceAll: state_->ReplaceAll(state_->replaceText); break;
-        case Button::AddMark:
-            if (state_->findHit >= 1 && state_->findHit <= state_->findMatches.size()) {
-                const auto& match = state_->findMatches[state_->findHit - 1];
-                const auto& marks = state_->findMarks;
-                const bool marked = std::any_of(marks.begin(), marks.end(),
-                    [&](const auto& m) { return m.first == match.first; });
-                if (!marked) state_->findMarks.push_back(match);
-            }
-            break;
-        case Button::RemoveMark:
-            if (state_->findHit >= 1 && state_->findHit <= state_->findMatches.size()) {
-                const auto& match = state_->findMatches[state_->findHit - 1];
-                auto& marks = state_->findMarks;
-                const auto it = std::find_if(marks.begin(), marks.end(),
-                    [&](const auto& m) { return m.first == match.first; });
-                if (it != marks.end()) marks.erase(it);
-            }
-            break;
-        case Button::ClearMarks: state_->findMarks.clear(); break;
         case Button::Close:
             state_->findOpen = false;
             break;
@@ -4996,17 +5189,12 @@ void FindBarWidget::OnPointerDown(const wui::Point& p) {
             if (FieldRect(Field::Find).Contains(p)) {
                 activeField_ = Field::Find;
                 SyncFieldState();
-                const wui::Rect field = FieldRect(Field::Find);
-                const size_t at = IndexAtX(field, L"", state_->findText, p.x);
-                caretPos_ = selAnchor_ = at;
+                caretPos_ = selAnchor_ = IndexAtX(Field::Find, state_->findText, p.x);
                 dragging_ = true;
-            } else if (state_->findTab >= 1 && FieldRect(Field::Replace).Contains(p)) {
+            } else if (state_->findTab == 1 && FieldRect(Field::Replace).Contains(p)) {
                 activeField_ = Field::Replace;
                 SyncFieldState();
-                const wui::Rect field = FieldRect(Field::Replace);
-                const size_t at = IndexAtX(field, FieldLabel(Field::Replace),
-                                           state_->replaceText, p.x);
-                caretPos_ = selAnchor_ = at;
+                caretPos_ = selAnchor_ = IndexAtX(Field::Replace, state_->replaceText, p.x);
                 dragging_ = true;
             }
             break;
@@ -5015,14 +5203,16 @@ void FindBarWidget::OnPointerDown(const wui::Point& p) {
 }
 
 void FindBarWidget::OnPointerMove(const wui::Point& p) {
-    if (!dragging_) return;
-    SyncFieldState();
-    const Field active = ActiveField();
-    if (active == Field::Find) {
-        caretPos_ = IndexAtX(FieldRect(Field::Find), L"", state_->findText, p.x);
-    } else if (active == Field::Replace && state_->findTab >= 1) {
-        caretPos_ = IndexAtX(FieldRect(Field::Replace), FieldLabel(Field::Replace),
-                             state_->replaceText, p.x);
+    const Button hovered = Hit(p);
+    if (hovered != hoverButton_) hoverButton_ = hovered;
+    if (dragging_) {
+        SyncFieldState();
+        const Field active = ActiveField();
+        if (active == Field::Find) {
+            caretPos_ = IndexAtX(Field::Find, state_->findText, p.x);
+        } else if (active == Field::Replace && state_->findTab == 1) {
+            caretPos_ = IndexAtX(Field::Replace, state_->replaceText, p.x);
+        }
     }
     Invalidate(wui::AffectsRender);
 }
@@ -5030,6 +5220,13 @@ void FindBarWidget::OnPointerMove(const wui::Point& p) {
 void FindBarWidget::OnPointerUp(const wui::Point& p) {
     (void)p;
     dragging_ = false;
+}
+
+void FindBarWidget::OnPointerLeave() {
+    if (hoverButton_ != Button::None) {
+        hoverButton_ = Button::None;
+        Invalidate(wui::AffectsRender);
+    }
 }
 
 bool FindBarWidget::OnKeyDown(int vk, int modifiers) {
@@ -5077,13 +5274,18 @@ bool FindBarWidget::OnKeyDown(int vk, int modifiers) {
         return true;
     }
     if (vk == wui::KeyReturn) {
-        if (ActiveField() == Field::Find) SearchNext(true);
+        if (ActiveField() == Field::Find) {
+            SearchNext(!shift);
+        } else if (ActiveField() == Field::Replace) {
+            state_->ReplaceCurrent(state_->replaceText);
+        }
         return true;
     }
     if (vk == VK_TAB) {
-        if (state_->findTab >= 1) {
+        if (state_->findTab == 1) {
             activeField_ = ActiveField() == Field::Find ? Field::Replace : Field::Find;
         } else {
+            // Only one row visible: Tab never hides typing into a folded field.
             activeField_ = Field::Find;
         }
         return true;
@@ -5139,10 +5341,8 @@ wui::CompositionCaret FindBarWidget::ImeCaret() const {
     const wui::Rect r = FieldRect(active);
     const std::wstring& text = active == Field::Replace
         ? state_->replaceText : state_->findText;
-    const std::wstring label = FieldLabel(active);
     const size_t at = std::min(caretPos_, text.size());
-    const float cx = r.x + 8.0f + FindFieldTextWidth(label, label.size()) +
-                     FindFieldTextWidth(text, at) +
+    const float cx = r.x + TextInset(active) + FindFieldTextWidth(text, at) +
                      FindFieldTextWidth(composition_, composition_.size());
     return {cx, r.y + 4.0f, r.h - 8.0f};
 }
@@ -6416,8 +6616,9 @@ void RootWidget::Arrange(const wui::Rect& rect) {
     Widget::Arrange(rect);
     const float y0 = rect.y;
     const wui::Rect emptyRect{0, 0, 0, 0};
-    const float findH = state_->findOpen ? 148.0f : 0.0f;
-    const float workBottom = rect.Bottom() - kStatusH - findH;
+    // The find bar is a floating card (like Obsidian's search bar, placed at the
+    // bottom): it never shrinks the editor/preview area, it floats above them.
+    const float workBottom = rect.Bottom() - kStatusH;
     const float sideW = state_->sidebarOpen ? kSidebarW : 0.0f;
     const float cx = rect.x + sideW;
     const float cw = std::max(1.0f, rect.w - sideW);
@@ -6432,9 +6633,6 @@ void RootWidget::Arrange(const wui::Rect& rect) {
 
     const float contentY = y0 + kTitleH;
     const float contentH = std::max(0.0f, workBottom - contentY);
-    find_->Arrange(state_->findOpen
-        ? wui::Rect{rect.x, workBottom, rect.w, findH}
-        : emptyRect);
     status_->Arrange(wui::Rect{rect.x, rect.Bottom() - kStatusH, rect.w, kStatusH});
 
     const float splitW = 8.0f;
@@ -6445,9 +6643,19 @@ void RootWidget::Arrange(const wui::Rect& rect) {
         source_->Arrange(empty);
         splitter_->Arrange(empty);
         preview_->Arrange(empty);
+        find_->Arrange(emptyRect);
         return;
     }
     welcome_->Arrange(empty);
+    if (state_->findOpen) {
+        const float cardW = std::min(find_->CardWidth(), std::max(240.0f, cw - 32.0f));
+        const float cardH = find_->CardHeight();
+        // Bottom-centred floating card, 12 DIP above the status bar.
+        find_->Arrange(wui::Rect{cx + (cw - cardW) * 0.5f,
+                                 workBottom - cardH - 12.0f, cardW, cardH});
+    } else {
+        find_->Arrange(empty);
+    }
     if (state_->mode == Mode::Source) {
         source_->Arrange(wui::Rect{cx, contentY, cw, contentH});
         splitter_->Arrange(empty);

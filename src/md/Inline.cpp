@@ -149,6 +149,8 @@ struct Piece {
     std::vector<size_t> src;
     std::vector<size_t> srcEnd;
     std::string dest;   // link destination for kLink pieces
+    size_t rawBegin = static_cast<size_t>(-1);
+    size_t rawEnd = 0;
     // Delimiter metadata. `mark` is '*', '_', '~' or '='; count is the number
     // of unmatched characters left in this run.
     bool delim = false;
@@ -406,7 +408,19 @@ void ResolveEmphasis(std::vector<Piece>& pieces) {
                 use = 2;
             }
             const unsigned flag = FlagFor(c.mark, use);
-            for (size_t i = o + 1; i < closer; ++i) pieces[i].flags |= flag;
+            // Record the full construct source range (opening delimiter through
+            // closing delimiter) on the wrapped pieces so the preview can reveal
+            // the raw markup when the caret sits inside it. An inner construct's
+            // range is kept when one is already present.
+            const size_t openStart = opener.src.front();
+            const size_t closeEnd = c.srcEnd.back();
+            for (size_t i = o + 1; i < closer; ++i) {
+                pieces[i].flags |= flag;
+                if (pieces[i].rawBegin == static_cast<size_t>(-1)) {
+                    pieces[i].rawBegin = openStart;
+                    pieces[i].rawEnd = closeEnd;
+                }
+            }
             opener.count -= use;
             c.count -= use;
             ConsumeDelimiter(opener, use, false); // opener loses its rightmost marks
@@ -547,7 +561,8 @@ std::string NormaliseLabel(const std::string& label) {
     return out;
 }
 
-std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* refs) {
+std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* refs,
+                                    size_t revealAt) {
     // A backslash at the end of a line is a hard line break, not literal text.
     // The line has already been split from the buffer, so consume it here.
     std::string adjusted = input;
@@ -600,6 +615,8 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                     }
                     Piece code;
                     code.flags = kCode;
+                    code.rawBegin = i;
+                    code.rawEnd = after;
                     size_t k = from;
                     wchar_t ch = 0;
                     while (k < to) {
@@ -648,6 +665,8 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                         alt += part.text;
                     }
                     Piece badge = Synthesised(L"[图] " + alt, kLink, i, targetEnd);
+                    badge.rawBegin = i;
+                    badge.rawEnd = targetEnd;
                     badge.dest = dest;
                     pieces.push_back(std::move(badge));
                     i = targetEnd;
@@ -690,6 +709,10 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                         // ranges back onto the original document.
                         for (size_t& v : part.src) v += i + 1;
                         for (size_t& v : part.srcEnd) v += i + 1;
+                        if (part.rawBegin != static_cast<size_t>(-1)) {
+                            part.rawBegin += i + 1;
+                            part.rawEnd += i + 1;
+                        }
                         // Links cannot nest; keep the inner text but drop a
                         // nested link flag so the painter emits one underline.
                         part.flags |= kLink;
@@ -700,6 +723,17 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                         linked.src = std::move(part.src);
                         linked.srcEnd = std::move(part.srcEnd);
                         linked.dest = std::move(part.dest);
+                        // The whole link `[text](url)` is one construct: while
+                        // the caret is anywhere in it, reveal its raw markup.
+                        // An inner construct's tighter range (e.g. a code span
+                        // inside the link text) wins over the link's range.
+                        if (part.rawBegin == static_cast<size_t>(-1)) {
+                            linked.rawBegin = i;
+                            linked.rawEnd = targetEnd;
+                        } else {
+                            linked.rawBegin = part.rawBegin;
+                            linked.rawEnd = part.rawEnd;
+                        }
                         pieces.push_back(std::move(linked));
                     }
                     i = targetEnd;
@@ -713,6 +747,8 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
             if (AutolinkAt(s, i, end)) {
                 flush();
                 Piece link = FromRange(s, i + 1, end - 1, kLink);
+                link.rawBegin = i;
+                link.rawEnd = end;
                 link.dest = s.substr(i + 1, end - i - 2);
                 if (link.text.find(L"mailto:") == 0) {
                     link.text.erase(0, 7);
@@ -738,7 +774,10 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                 if (isBr) {
                     pieces.push_back(Synthesised(L"\n", 0, i, tagEnd));
                 } else if (!alt.empty()) {
-                    pieces.push_back(Synthesised(L"[图] " + alt, kLink, i, tagEnd));
+                    Piece badge = Synthesised(L"[图] " + alt, kLink, i, tagEnd);
+                    badge.rawBegin = i;
+                    badge.rawEnd = tagEnd;
+                    pieces.push_back(std::move(badge));
                 }
                 i = tagEnd;
                 continue;
@@ -766,9 +805,12 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
             }
             if (end < s.size() && end > i + 1) {
                 flush();
-                pieces.push_back(Synthesised(
+                Piece math = Synthesised(
                     wui::Utf8ToWide(s.substr(i + 1, end - i - 1)),
-                    kMath, i, end + 1));
+                    kMath, i, end + 1);
+                math.rawBegin = i;
+                math.rawEnd = end + 1;
+                pieces.push_back(std::move(math));
                 i = end + 1;
                 continue;
             }
@@ -827,10 +869,15 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
     std::vector<InlineSpan> out;
     for (Piece& p : pieces) {
         if (p.text.empty()) continue;
-        // Formulas are never merged with a neighbour: two adjacent `$a$$b$`
-        // runs would otherwise concatenate their LaTeX into one wrong formula.
+        // Formulas and code spans are never merged with a neighbour: two
+        // adjacent `$a$$b$` runs would concatenate their LaTeX into one wrong
+        // formula, and code spans carry their own raw markup range. Spans with
+        // distinct raw ranges also stay separate so a reveal can target exactly
+        // one construct.
         if (!out.empty() && out.back().flags == p.flags && out.back().dest == p.dest &&
-            (p.flags & kMath) == 0) {
+            out.back().rawBegin == p.rawBegin && out.back().rawEnd == p.rawEnd &&
+            (p.flags & kMath) == 0 && (p.flags & kCode) == 0 &&
+            p.rawBegin == static_cast<size_t>(-1)) {
             InlineSpan& back = out.back();
             back.text += p.text;
             back.src.insert(back.src.end(), p.src.begin(), p.src.end());
@@ -842,7 +889,68 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
             span.src = p.src;
             span.srcEnd = p.srcEnd;
             span.dest = p.dest;
+            span.rawBegin = p.rawBegin;
+            span.rawEnd = p.rawEnd;
             out.push_back(std::move(span));
+        }
+    }
+
+    // Reveal: when the caret lands inside a markup construct, replace the whole
+    // construct's rendered spans with a single span showing its raw Markdown
+    // source (delimiters included) so the user can see and edit the syntax.
+    // Pick the innermost construct containing `revealAt` (smallest raw range).
+    if (revealAt != static_cast<size_t>(-1)) {
+        size_t rb = static_cast<size_t>(-1), re = 0;
+        size_t best = static_cast<size_t>(-1);
+        for (const auto& sp : out) {
+            if (sp.rawBegin == static_cast<size_t>(-1)) continue;
+            if (sp.rawBegin <= revealAt && revealAt < sp.rawEnd) {
+                const size_t len = sp.rawEnd - sp.rawBegin;
+                if (len < best) { best = len; rb = sp.rawBegin; re = sp.rawEnd; }
+            }
+        }
+        if (rb != static_cast<size_t>(-1)) {
+            // Carry the covered spans' style bits and link destination onto the
+            // revealed span: a revealed link stays a link (accent + underline +
+            // Ctrl+click), while code / emphasis keep their own styling.
+            unsigned style = 0;
+            std::string dest;
+            for (const auto& sp : out) {
+                if (sp.src.empty() || sp.src.front() < rb || sp.srcEnd.back() > re) continue;
+                style |= sp.flags;
+                if (dest.empty()) dest = sp.dest;
+            }
+            std::vector<InlineSpan> expanded;
+            bool inserted = false;
+            for (const auto& sp : out) {
+                // A span belongs to the revealed construct if its source bytes
+                // lie inside [rb, re) (the delimiters themselves have no span).
+                const bool inside = !sp.src.empty() &&
+                    sp.src.front() >= rb && sp.srcEnd.back() <= re;
+                if (inside) {
+                    if (!inserted) {
+                        InlineSpan raw;
+                        raw.flags = kInlineRevealed | (style & ~kInlineRevealed);
+                        raw.dest = dest;
+                        raw.rawBegin = rb;
+                        raw.rawEnd = re;
+                        size_t k = rb;
+                        wchar_t ch = 0;
+                        while (k < re) {
+                            const size_t before = k;
+                            if (!DecodeUtf8(s, k, ch) || k > re) break;
+                            raw.text.push_back(ch == L'\n' || ch == L'\r' ? L' ' : ch);
+                            raw.src.push_back(before);
+                            raw.srcEnd.push_back(k);
+                        }
+                        expanded.push_back(std::move(raw));
+                        inserted = true;
+                    }
+                    continue;
+                }
+                expanded.push_back(sp);
+            }
+            out = std::move(expanded);
         }
     }
     return out;

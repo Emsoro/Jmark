@@ -57,7 +57,7 @@ struct DocSnapshot {
     std::wstring findText;
     std::wstring replaceText;
     bool findRegex = false;
-    int findTab = 0;
+    int findTab = 0; // 0 = 查找行, 1 = 展开替换行
     size_t findHit = 0;
     size_t findPos = 0;
     size_t findMatchCount = 0;
@@ -109,7 +109,7 @@ struct AppState {
     std::wstring findText;
     std::wstring replaceText;
     bool findRegex = false;
-    int findTab = 0; // 0 = 查找, 1 = 替换, 2 = 标记
+    int findTab = 0; // 0 = 查找行（含标记按钮）, 1 = 展开替换行（旧标记页 2 已并入查找）
     size_t findHit = 0;       // 1-based index of current match
     size_t findPos = 0;       // byte offset of current match
     size_t findMatchCount = 0;

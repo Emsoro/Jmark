@@ -215,16 +215,6 @@ private:
         size_t row = 0;   // visual row: 0 = header, 1..N = body rows
         size_t col = 0;
     };
-    struct TableGeom {
-        size_t block = static_cast<size_t>(-1);
-        wui::Rect rect{};
-        std::vector<float> colX;
-        std::vector<float> rowY;
-        std::vector<float> rowH;   // per-row height after wrapping cell text
-        std::vector<int> align;    // painted column alignment, for the cell caret
-        size_t cols = 0;
-        size_t rows = 0;
-    };
     // Painted clickable language pill on a code block (top-right corner).
     struct LangTag {
         size_t block = static_cast<size_t>(-1);
@@ -268,10 +258,37 @@ private:
             float x0 = 0.0f; // column offsets, relative to textLeft
             float x1 = 0.0f;
             int visual = 0;  // 0-based visual row inside the block
+            unsigned flags = 0;  // inline style bits (bold, code, link, revealed...)
+            std::string dest;    // link destination for kLink words
         };
         std::vector<Word> words;
         float pitch = 22.0f; // painted distance between two visual rows
         bool mono = false;  // monospace code rows measure with kMono, not kUi
+    };
+
+    // Cached inline layout of one table cell, built from EditRow::Word so the
+    // same glyph geometry drives painting, caret, hit-testing and selection.
+    struct CellWords {
+        std::vector<EditRow::Word> words;
+        float rowTop = 0.0f;     // y of the cell's row
+        float cellLeft = 0.0f;   // absolute x of the cell content left edge
+        float cellPadY = 0.0f;
+        float lineH = 0.0f;
+        int weight = 0;
+    };
+    struct TableGeom {
+        size_t block = static_cast<size_t>(-1);
+        wui::Rect rect{};
+        std::vector<float> colX;
+        std::vector<float> rowY;
+        std::vector<float> rowH;   // per-row height after wrapping cell text
+        std::vector<int> align;    // painted column alignment, for the cell caret
+        size_t cols = 0;
+        size_t rows = 0;
+        // Cached per-cell inline layout from the last paint: the single source
+        // of truth for painting, caret placement, hit-testing and selection so
+        // revealed raw markup never drifts from the glyphs on screen.
+        std::vector<std::vector<CellWords>> cells; // [visualRow][col]
     };
 
     // Replays the inline layout (same markup scan, fonts and break rule as the
@@ -279,7 +296,21 @@ private:
     // the source slice starts at, so every Word carries an absolute buffer range.
     static std::vector<EditRow::Word> LayoutWords(
         const std::string& source, size_t base, float width, float fontSize, int weight,
-        const InlineRefs* refs = nullptr, Theme theme = kDefaultTheme);
+        const InlineRefs* refs = nullptr, Theme theme = kDefaultTheme,
+        size_t revealAt = static_cast<size_t>(-1));
+
+    // Inline layout for one table cell: LayoutWords plus per-visual-row alignment
+    // (left / centre / right) folded into each Word's x0/x1. Used by cell paint,
+    // caret hit-testing, selection bands and caret placement so all four agree
+    // even when raw markup is revealed by the caret.
+    std::vector<EditRow::Word> LayoutCellWords(
+        const std::string& cellText, size_t base, float maxW, float fontSize, int weight,
+        int align, float cellW, const InlineRefs* refs, Theme theme,
+        size_t revealAt) const;
+    float CellWordColumn(const EditRow::Word& word, size_t offset, float fontSize,
+                         int weight) const;
+    size_t CellCaretInWord(const EditRow::Word& word, float x, float fontSize,
+                           int weight) const;
 
     // Glyph boundaries of a painted word, as (byte offset relative to the word,
     // absolute column). Both hit-testing and the selection bands read this, so the
@@ -331,6 +362,10 @@ private:
                      float y, float width);
     float TextLeft() const;
     float TextWidth() const;
+    // Byte offset (relative to a source slice starting at `base`) at which the
+    // caret sits, for revealing the raw markup of the inline construct under it.
+    // npos in source mode or when the caret precedes the slice.
+    size_t RevealAt(size_t base) const;
     size_t CaretFromPoint(const wui::Point& p) const;
     size_t TableSourceLine(const Hot& cell) const;
     // Byte range of a cell's visible text in the source line. A character drag
@@ -460,6 +495,11 @@ private:
     mutable std::chrono::steady_clock::time_point statusTextAt_{};
 };
 
+// Bottom floating search card, modelled on Obsidian's find bar but docked at the
+// bottom of the editor area instead of covering its top-right corner. Find and
+// mark share one row (the bookmark button toggles marking the current hit and a
+// small counter badge shows the mark total); replace lives on a second row that
+// unfolds from the leading chevron.
 class FindBarWidget final : public wui::Widget {
 public:
     explicit FindBarWidget(std::shared_ptr<AppState> state);
@@ -468,6 +508,7 @@ public:
     void OnPointerDown(const wui::Point& p) override;
     void OnPointerMove(const wui::Point& p) override;
     void OnPointerUp(const wui::Point& p) override;
+    void OnPointerLeave() override;
     bool OnKeyDown(int vk, int modifiers) override;
     bool OnChar(wchar_t ch) override;
     bool Focusable() const override { return true; }
@@ -477,31 +518,35 @@ public:
     void CancelComposition() override;
     bool Composing() const override { return !composition_.empty(); }
 
+    enum class Field { None, Find, Replace };
+    enum class Button { None, ToggleReplace, Regex, Prev, Next,
+                        ReplaceOne, ReplaceAll, Close };
+
+    // Layout queries shared with hit-testing; public so tests can click the
+    // exact rect a button or input occupies instead of guessing pixel offsets.
+    wui::Rect ButtonRect(Button button) const;
+    wui::Rect FieldRect(Field field) const;
+    float CardHeight() const { return state_->findTab == 1 ? 74.0f : 40.0f; }
+    float CardWidth() const { return 560.0f; }
+
     // Called with the source line of the newly focused hit after 查找 / 上一个 /
     // 下一个 moves the caret, so the editor and preview can scroll it into view.
     std::function<void(size_t)> OnRevealLine;
 
 private:
-    enum class Field { None, Find, Replace };
-    enum class Button { None, TabFind, TabReplace, TabMark, Regex, Prev, Next,
-                        ReplaceOne, ReplaceAll, AddMark, RemoveMark, ClearMarks, Close };
-
     void SearchNext(bool forward);
     void CommitSearch();
     Button Hit(const wui::Point& p) const;
-    wui::Rect ButtonRect(Button button) const;
-    wui::Rect FieldRect(Field field) const;
-    // The replace field only exists on the 替换 / 标记 tabs; on the find tab
-    // typing always targets the find box even if replace was active before.
+    // Replace input only exists while the second row is unfolded (findTab == 1).
     Field ActiveField() const {
-        return activeField_ == Field::Replace && state_->findTab >= 1 ? Field::Replace
-                                                                      : Field::Find;
+        return activeField_ == Field::Replace && state_->findTab == 1 ? Field::Replace
+                                                                     : Field::Find;
     }
+    float TextInset(Field field) const { (void)field; return 28.0f; }
+    float CounterReserve() const;
     std::wstring& ActiveText();
     void SyncFieldState() const;
-    std::wstring FieldLabel(Field field) const;
-    size_t IndexAtX(const wui::Rect& field, const std::wstring& label,
-                    const std::wstring& text, float x) const;
+    size_t IndexAtX(Field field, const std::wstring& text, float x) const;
     void EraseSelection();
     void InsertAtCaret(const std::wstring& text);
 
@@ -513,6 +558,7 @@ private:
     mutable Field lastField_ = Field::None;
     mutable int lastTab_ = -1;
     bool dragging_ = false;
+    Button hoverButton_ = Button::None;
 };
 
 // ---------------------------------------------------------------------------

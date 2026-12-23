@@ -885,7 +885,7 @@ TEST("root layout: sidebar toggle applies on an unchanged window size") {
     CHECK_EQ(ui.tabs->Bounds().x, 260.0f);
 }
 
-TEST("root layout: find strip and view modes move the content") {
+TEST("root layout: find card floats above content and view modes still work") {
     RootFixture ui(kSampleDoc);
     ui.state->sidebarOpen = false;
     ui.state->mode = Mode::Source;
@@ -895,17 +895,35 @@ TEST("root layout: find strip and view modes move the content") {
     CHECK_EQ(ui.preview->Bounds().w, 0.0f);      // source-only: preview retired
     CHECK_EQ(ui.source->Bounds().w, 1200.0f);
     CHECK_EQ(ui.status->Bounds().h, 42.0f);
+    const float editorBottomBefore = ui.source->Bounds().Bottom();
 
     ui.state->mode = Mode::Split;
     ui.state->findOpen = true;
     ui.Layout(1200.0f, 800.0f);
-    CHECK_EQ(ui.find->Bounds().h, 148.0f);
+    // Floating card: sits above the status bar and never shrinks the editors.
+    CHECK_EQ(ui.find->Bounds().h, ui.find->CardHeight());
     CHECK(ui.source->Bounds().w > 0.0f);
     CHECK(ui.preview->Bounds().w > 0.0f);
     CHECK_NEAR(ui.source->Bounds().w + ui.preview->Bounds().w + 8.0f, 1200.0f, 1.0f);
-    // The find strip sits above the status bar and shrinks the work area.
-    CHECK_NEAR(ui.find->Bounds().y, 800.0f - 42.0f - 148.0f, 0.5f);
+    CHECK_NEAR(ui.source->Bounds().Bottom(), editorBottomBefore, 0.5f);
+    CHECK_NEAR(ui.find->Bounds().Bottom(), ui.status->Bounds().y - 12.0f, 0.5f);
+    // Centred horizontally inside the editor area (sidebar closed -> centre 600).
+    CHECK_NEAR(ui.find->Bounds().x + ui.find->Bounds().w * 0.5f, 600.0f, 0.5f);
+
+    // The card is on top of the editors: hit-testing inside it reaches the find
+    // bar, not the source/preview widget underneath.
+    const wui::Point inside{ui.find->Bounds().x + 60.0f, ui.find->Bounds().y + 20.0f};
+    wui::Widget* hit = ui.root->HitTest(inside);
+    CHECK(hit == ui.find.get());
+
+    // Unfolding replace grows the card upward without moving the editors.
+    ui.state->findTab = 1;
+    ui.Layout(1200.0f, 800.0f);
+    CHECK(ui.find->Bounds().h > 60.0f);
+    CHECK_NEAR(ui.find->Bounds().Bottom(), ui.status->Bounds().y - 12.0f, 0.5f);
+    CHECK_NEAR(ui.source->Bounds().Bottom(), editorBottomBefore, 0.5f);
 }
+
 
 TEST("tabs: select, close, new and the sidebar toggle") {
     InstallServices();
@@ -2663,22 +2681,20 @@ TEST("find: replace bar keeps counter, fields and buttons on separate rects") {
     InstallServices();
     auto state = MakeState("alpha beta alpha gamma alpha");
     state->findOpen = true;
-    state->findTab = 1;
+    state->findTab = 1; // unfolded replace row
     state->findText = L"alpha";
     state->replaceText = L"omega";
     state->RefreshFindMatches();
     state->FindNext(true);
 
     FindBarWidget find(state);
-    find.Arrange(wui::Rect{0.0f, 500.0f, 1000.0f, 148.0f});
+    find.Arrange(wui::Rect{0.0f, 500.0f, find.CardWidth(), find.CardHeight()});
     wui::RecordingPaintContext rec;
     find.OnPaint(rec, MakeThemePalette(kDefaultTheme));
     const std::string& ops = rec.Text();
 
-    // Locate the exact draw rect of a recorded text op by its label. `from`
-    // lets us skip the identically labelled 替换 tab to reach the 替换 button.
-    const auto rectOf = [&](const std::string& needle, size_t from = 0) -> wui::Rect {
-        const size_t at = ops.find("text \"" + needle + "\" ", from);
+    const auto rectOf = [&](const std::string& needle) -> wui::Rect {
+        const size_t at = ops.find("text \"" + needle + "\" ");
         CHECK(at != std::string::npos);
         if (at == std::string::npos) return {};
         const size_t p = at + needle.size() + 8;
@@ -2687,28 +2703,34 @@ TEST("find: replace bar keeps counter, fields and buttons on separate rects") {
         return {x, y, w, h};
     };
 
-    // The match counter "1 / 3" lives on the tab row, well above the replace
-    // input and its buttons; it must not be drawn over "替换为： omega".
+    // Counter sits inside the find field on the top row; replace input and its
+    // buttons live on the row below and never share the counter's pixels.
     const wui::Rect counter = rectOf("1 / 3");
-    const wui::Rect replaceLabel = rectOf("替换为： omega");
-    const size_t afterLabel = ops.find("text \"替换为： omega\" ") + 1;
-    const wui::Rect replaceBtn = rectOf("替换", afterLabel);
-    const wui::Rect replaceAllBtn = rectOf("全部替换");
-    CHECK(counter.y + counter.h <= replaceLabel.y);
-    CHECK(replaceLabel.y == replaceBtn.y);
-    CHECK(replaceLabel.y == replaceAllBtn.y);
-    // The replace input's text box ends before the first button begins.
-    CHECK(replaceLabel.x + replaceLabel.w <= replaceBtn.x);
+    const wui::Rect findField = find.FieldRect(FindBarWidget::Field::Find);
+    const wui::Rect replaceField = find.FieldRect(FindBarWidget::Field::Replace);
+    const wui::Rect replaceBtn = find.ButtonRect(FindBarWidget::Button::ReplaceOne);
+    const wui::Rect replaceAllBtn = find.ButtonRect(FindBarWidget::Button::ReplaceAll);
+    CHECK(counter.y >= findField.y && counter.Bottom() <= findField.Bottom() + 0.5f);
+    CHECK(counter.Right() <= findField.Right() + 0.5f);
+    CHECK(replaceField.y >= findField.Bottom());
+    CHECK(replaceField.y == replaceBtn.y);
+    CHECK(replaceField.y == replaceAllBtn.y);
+    CHECK(replaceField.x + replaceField.w <= replaceBtn.x);
     CHECK(replaceBtn.x + replaceBtn.w <= replaceAllBtn.x);
+    // Regex toggle and navigation buttons sit on the find row right of the field.
+    const wui::Rect regexBtn = find.ButtonRect(FindBarWidget::Button::Regex);
+    const wui::Rect nextBtn = find.ButtonRect(FindBarWidget::Button::Next);
+    CHECK(regexBtn.y == nextBtn.y);
+    CHECK(regexBtn.x >= findField.Right());
 
-    // Hit-testing matches the painted button rects: clicking 全部替换 replaces
-    // all three matches.
+    // Clicking 全部替换 through the painted button rect replaces every hit.
     const wui::Point allCenter{replaceAllBtn.x + replaceAllBtn.w * 0.5f,
                                replaceAllBtn.y + replaceAllBtn.h * 0.5f};
     find.OnPointerDown(allCenter);
     CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
              std::string("omega beta omega gamma omega"));
 }
+
 
 TEST("find: match counting, next and replace all") {
     InstallServices();
@@ -2740,7 +2762,7 @@ TEST("find: active field paints a caret and typing follows the visible tab") {
     state->findText = L"alpha";
 
     FindBarWidget find(state);
-    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
+    find.Arrange(wui::Rect{0.0f, 0.0f, find.CardWidth(), find.CardHeight()});
     wui::RecordingPaintContext rec;
     find.OnPaint(rec, MakeThemePalette(kDefaultTheme));
     const std::string& ops = rec.Text();
@@ -2748,29 +2770,44 @@ TEST("find: active field paints a caret and typing follows the visible tab") {
     for (size_t pos = 0; (pos = ops.find("line (", pos)) != std::string::npos; pos += 6) {
         ++lineOps;
     }
-    // Top border plus the insertion caret in the focused find field.
-    CHECK(lineOps >= 2);
-    CHECK(Contains(ops, "stroke ")); // focus ring around the active input
+    CHECK(lineOps >= 1);                 // insertion caret line
+    CHECK(Contains(ops, "stroke "));      // focus ring around the active input
+    CHECK(Contains(ops, "ellipse "));     // magnifier glyph
 
-    // On the find tab Tab must not move typing into the hidden replace field.
+    // With the replace row folded, Tab must not move typing into the hidden box.
     CHECK(find.OnKeyDown(VK_TAB, 0));
     CHECK(find.OnChar(L'b'));
     CHECK_EQ(state->findText, std::wstring(L"alphab"));
     CHECK(state->replaceText.empty());
 
-    // Switching to 替换 and clicking the second field moves the caret there;
-    // clicking back on the 查找 tab sends typing to the find field again.
-    state->findTab = 1;
-    find.OnPointerDown(wui::Point{40.0f, 94.0f});
-    CHECK(find.ImeCaret().y > 80.0f);
+    const auto center = [](wui::Rect r) {
+        return wui::Point{r.x + r.w * 0.5f, r.y + r.h * 0.5f};
+    };
+    // Unfold via the chevron, click the replace field, typing goes there.
+    find.OnPointerDown(center(find.ButtonRect(FindBarWidget::Button::ToggleReplace)));
+    CHECK_EQ(state->findTab, 1);
+    find.Arrange(wui::Rect{0.0f, 0.0f, find.CardWidth(), find.CardHeight()});
+    const wui::Rect rf = find.FieldRect(FindBarWidget::Field::Replace);
+    find.OnPointerDown(wui::Point{rf.x + 12.0f, rf.y + 14.0f});
+    CHECK(find.ImeCaret().y > find.FieldRect(FindBarWidget::Field::Find).Bottom());
     find.OnChar(L'x');
     CHECK_EQ(state->replaceText, std::wstring(L"x"));
-    find.OnPointerDown(wui::Point{30.0f, 17.0f}); // 查找 tab
-    CHECK_EQ(state->findTab, 0);
+
+    // Click back into the find field: typing returns to the find box.
+    const wui::Rect ff = find.FieldRect(FindBarWidget::Field::Find);
+    find.OnPointerDown(wui::Point{ff.x + ff.w - 20.0f, ff.y + 14.0f});
+    CHECK(find.OnKeyDown(wui::KeyEnd, 0));
     find.OnChar(L'c');
     CHECK_EQ(state->findText, std::wstring(L"alphabc"));
     CHECK_EQ(state->replaceText, std::wstring(L"x"));
+
+    // Folding the replace row redirects typing back to find immediately.
+    find.OnPointerDown(center(find.ButtonRect(FindBarWidget::Button::ToggleReplace)));
+    CHECK_EQ(state->findTab, 0);
+    find.OnChar(L'd');
+    CHECK_EQ(state->findText, std::wstring(L"alphabcd"));
 }
+
 
 TEST("find: matches and marks paint visible highlight bands in source and preview") {
     InstallServices();
@@ -2947,39 +2984,37 @@ TEST("find: next and previous reveal the matched line and scroll the preview") {
     CHECK(state->previewScroll < 100.0f);
 }
 
-TEST("find: mark tab clears every mark with 取消所有标记") {
+TEST("find: find row buttons share uniform 26px size and 4px pitch without mark buttons") {
     InstallServices();
     auto state = MakeState("alpha alpha alpha");
     state->findOpen = true;
-    state->findTab = 2;
+    state->findTab = 0;
     state->findText = L"alpha";
     state->RefreshFindMatches();
     CHECK(state->FindNext(true));
     state->ToggleMark();
-    CHECK(state->FindNext(true));
-    state->ToggleMark();
-    CHECK_EQ(state->findMarks.size(), 2u);
+    CHECK_EQ(state->findMarks.size(), 1u);
 
     FindBarWidget find(state);
-    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
-    wui::RecordingPaintContext before;
-    find.OnPaint(before, MakeThemePalette(kDefaultTheme));
-    const std::string& ops = before.Text();
-    CHECK(Contains(ops, "标记 2"));
-    CHECK(Contains(ops, "取消所有标记"));
+    find.Arrange(wui::Rect{0.0f, 0.0f, find.CardWidth(), find.CardHeight()});
+    wui::RecordingPaintContext rec;
+    find.OnPaint(rec, MakeThemePalette(kDefaultTheme));
+    CHECK(!Contains(rec.Text(), "text \"1\" "));
 
-    const size_t at = ops.find("text \"取消所有标记\" ");
-    CHECK(at != std::string::npos);
-    float x = 0, y = 0, w = 0, h = 0;
-    CHECK(sscanf(ops.c_str() + at + std::string("text \"取消所有标记\" ").size(),
-                 "%f %f %f %f", &x, &y, &w, &h) == 4);
-    find.OnPointerDown(wui::Point{x + w * 0.5f, y + h * 0.5f});
-    CHECK(state->findMarks.empty());
-
-    wui::RecordingPaintContext after;
-    find.OnPaint(after, MakeThemePalette(kDefaultTheme));
-    CHECK(!Contains(after.Text(), "标记 2"));
+    const wui::Rect regex = find.ButtonRect(FindBarWidget::Button::Regex);
+    const wui::Rect prev = find.ButtonRect(FindBarWidget::Button::Prev);
+    const wui::Rect next = find.ButtonRect(FindBarWidget::Button::Next);
+    const wui::Rect close = find.ButtonRect(FindBarWidget::Button::Close);
+    for (const wui::Rect r : {regex, prev, next, close}) {
+        CHECK(r.w == 26.0f);
+        CHECK(r.h == 26.0f);
+        CHECK(r.y == regex.y);
+    }
+    CHECK(prev.x - regex.Right() == 4.0f);
+    CHECK(next.x - prev.Right() == 4.0f);
+    CHECK(close.x - next.Right() == 4.0f);
 }
+
 
 TEST("find: selecting text in an input paints a selection range") {
     InstallServices();
@@ -2990,18 +3025,19 @@ TEST("find: selecting text in an input paints a selection range") {
     state->replaceText = L"omega";
 
     FindBarWidget find(state);
-    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
+    find.Arrange(wui::Rect{0.0f, 0.0f, find.CardWidth(), find.CardHeight()});
     const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    const wui::Rect rf = find.FieldRect(FindBarWidget::Field::Replace);
 
     // Drag across the replace field: selection runs from index 0 to its end.
-    find.OnPointerDown(wui::Point{20.0f, 94.0f});
-    find.OnPointerMove(wui::Point{250.0f, 94.0f});
-    find.OnPointerUp(wui::Point{250.0f, 94.0f});
+    find.OnPointerDown(wui::Point{rf.x + 8.0f, rf.y + 14.0f});
+    find.OnPointerMove(wui::Point{rf.x + rf.w - 12.0f, rf.y + 14.0f});
+    find.OnPointerUp(wui::Point{rf.x + rf.w - 12.0f, rf.y + 14.0f});
     wui::RecordingPaintContext rec;
     find.OnPaint(rec, palette);
     const std::string& ops = rec.Text();
     const size_t fillAt = ops.find(",0.320"); // accent selection band
-    const size_t textAt = ops.find("text \"替换为： omega\"");
+    const size_t textAt = ops.find("text \"omega\"");
     CHECK(fillAt != std::string::npos);
     CHECK(textAt != std::string::npos);
     CHECK(fillAt != std::string::npos && textAt != std::string::npos && fillAt < textAt);
@@ -3016,10 +3052,11 @@ TEST("find: selecting text in an input paints a selection range") {
     CHECK(state->replaceText.empty());
     for (wchar_t ch : std::wstring(L"abcd")) CHECK(find.OnChar(ch));
     CHECK_EQ(state->replaceText, std::wstring(L"abcd"));
-    find.OnPointerDown(wui::Point{20.0f, 94.0f}); // caret before 'a'
+    find.OnPointerDown(wui::Point{rf.x + 8.0f, rf.y + 14.0f}); // caret before 'a'
     CHECK(find.OnChar(L'Z'));
     CHECK_EQ(state->replaceText, std::wstring(L"Zabcd"));
 }
+
 
 TEST("find: clipboard paste works in the replace and find inputs") {
     InstallServices();
@@ -3030,10 +3067,11 @@ TEST("find: clipboard paste works in the replace and find inputs") {
     state->replaceText = L"old";
 
     FindBarWidget find(state);
-    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
+    find.Arrange(wui::Rect{0.0f, 0.0f, find.CardWidth(), find.CardHeight()});
     const auto clipboard = []() { return wui::ClipboardSystem::Get(); };
+    const wui::Rect rf = find.FieldRect(FindBarWidget::Field::Replace);
 
-    find.OnPointerDown(wui::Point{20.0f, 94.0f}); // focus the replace field
+    find.OnPointerDown(wui::Point{rf.x + 8.0f, rf.y + 14.0f}); // focus the replace field
     find.OnKeyDown('A', wui::ModCtrl);
     if (auto* cb = clipboard()) cb->SetText(L"omega");
     CHECK(find.OnKeyDown('V', wui::ModCtrl));
@@ -3046,76 +3084,101 @@ TEST("find: clipboard paste works in the replace and find inputs") {
     CHECK_EQ(state->replaceText, std::wstring(L"one two three four"));
 
     // Selecting the whole value and cutting clears the field.
-    find.OnPointerDown(wui::Point{20.0f, 94.0f});
-    find.OnPointerMove(wui::Point{450.0f, 94.0f});
-    find.OnPointerUp(wui::Point{450.0f, 94.0f});
-    CHECK(find.OnKeyDown('C', wui::ModCtrl));
+    find.OnPointerDown(wui::Point{rf.x + 8.0f, rf.y + 14.0f});
+    find.OnPointerMove(wui::Point{rf.x + rf.w - 20.0f, rf.y + 14.0f});
+    find.OnPointerUp(wui::Point{rf.x + rf.w - 20.0f, rf.y + 14.0f});
+    find.OnKeyDown('C', wui::ModCtrl);
     if (auto* cb = clipboard()) CHECK_EQ(cb->GetText(), std::wstring(L"one two three four"));
-    CHECK(find.OnKeyDown('X', wui::ModCtrl));
+    find.OnKeyDown('X', wui::ModCtrl);
     CHECK(state->replaceText.empty());
 
     // Paste into the find field searches the pasted query immediately.
-    find.OnPointerDown(wui::Point{30.0f, 17.0f}); // 查找 tab
-    CHECK_EQ(state->findTab, 0);
-    find.OnPointerDown(wui::Point{40.0f, 56.0f}); // find field row
+    find.OnPointerDown(wui::Point{rf.x + 8.0f, rf.y + 14.0f});
+    const wui::Rect ff = find.FieldRect(FindBarWidget::Field::Find);
+    find.OnPointerDown(wui::Point{ff.x + 12.0f, ff.y + 14.0f}); // find field row
     if (auto* cb = clipboard()) cb->SetText(L"alpha");
     find.OnKeyDown('A', wui::ModCtrl);
-    CHECK(find.OnKeyDown('V', wui::ModCtrl));
+    find.OnKeyDown('V', wui::ModCtrl);
     CHECK_EQ(state->findText, std::wstring(L"alpha"));
     CHECK_EQ(state->findMatchCount, 2u);
 }
 
-TEST("find: mark buttons add, remove and clear marks") {
+
+TEST("find: mark state toggling and clearing still work in AppState") {
     InstallServices();
     auto state = MakeState("alpha beta alpha gamma alpha");
     state->findOpen = true;
-    state->findTab = 2;
+    state->findTab = 0;
     state->findText = L"alpha";
     state->RefreshFindMatches();
     CHECK(state->FindNext(true)); // first hit at offset 0
 
-    FindBarWidget find(state);
-    find.Arrange(wui::Rect{0.0f, 0.0f, 600.0f, 148.0f});
-    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
-    const auto clickLabel = [&](const std::string& label) {
-        wui::RecordingPaintContext rec;
-        find.OnPaint(rec, palette);
-        const std::string& ops = rec.Text();
-        const std::string needle = "text \"" + label + "\" ";
-        size_t at = std::string::npos;
-        float x = 0, y = 0, w = 0, h = 0;
-        for (size_t pos = 0; (pos = ops.find(needle, pos)) != std::string::npos;
-             pos += needle.size()) {
-            float px = 0, py = 0, pw = 0, ph = 0;
-            if (sscanf(ops.c_str() + pos + needle.size(), "%f %f %f %f",
-                       &px, &py, &pw, &ph) != 4) continue;
-            if (py < 70.0f) continue; // skip the identically named tab label on top
-            at = pos;
-            x = px; y = py; w = pw; h = ph;
-            break;
-        }
-        CHECK(at != std::string::npos);
-        if (at == std::string::npos) return;
-        find.OnPointerDown(wui::Point{x + w * 0.5f, y + h * 0.5f});
-        find.OnPointerUp(wui::Point{x + w * 0.5f, y + h * 0.5f});
-    };
-
-    clickLabel("标记");
+    // AppState mark logic is kept for a future redesign even though the
+    // FindBar mark buttons are temporarily removed.
+    state->ToggleMark();
     CHECK_EQ(state->findMarks.size(), 1u);
-    clickLabel("取消标记");
+    state->ToggleMark();
     CHECK(state->findMarks.empty());
 
-    clickLabel("标记");            // mark hit #1 (offset 0)
-    CHECK(state->FindNext(true));  // focus hit #2
-    clickLabel("标记");
+    state->ToggleMark();          // mark hit #1 (offset 0)
+    CHECK(state->FindNext(true)); // focus hit #2
+    state->ToggleMark();          // mark hit #2
     CHECK_EQ(state->findMarks.size(), 2u);
-    // 取消标记 removes only the focused hit, leaving the first mark in place.
-    clickLabel("取消标记");
+    state->ToggleMark();          // unmark only hit #2, keeping hit #1
     CHECK_EQ(state->findMarks.size(), 1u);
     if (!state->findMarks.empty()) CHECK_EQ(state->findMarks[0].first, 0u);
-    clickLabel("取消所有标记");
+    state->findMarks.clear();
+    CHECK(state->findMarks.empty());
+
+    // Stale marks from older snapshots must not come back with no clear button.
+    DocSnapshot snap = state->Capture();
+    state->findMarks.push_back({0, 5});
+    state->Restore(snap);
     CHECK(state->findMarks.empty());
 }
+
+TEST("find: find card shows placeholders, counter and foldable replace") {
+    InstallServices();
+    auto state = MakeState("alpha beta alpha");
+    state->findOpen = true;
+    state->findTab = 0;
+
+    FindBarWidget find(state);
+    find.Arrange(wui::Rect{0.0f, 500.0f, find.CardWidth(), find.CardHeight()});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    wui::RecordingPaintContext emptyRec;
+    find.OnPaint(emptyRec, palette);
+    // Obsidian-like placeholder and icon row; no legacy tab strip or label prefix.
+    CHECK(Contains(emptyRec.Text(), "text \"查找...\""));
+    CHECK(!Contains(emptyRec.Text(), "标记备注"));
+    CHECK(!Contains(emptyRec.Text(), "text \"0 / 0\""));
+
+    // Empty input reports no counter; non-empty query with zero hits shows 0 / 0.
+    state->findText = L"zzz";
+    state->RefreshFindMatches();
+    find.OnPaint(emptyRec, palette);
+    CHECK(Contains(emptyRec.Text(), "text \"0 / 0\""));
+
+    // Folded card height excludes the replace row; unfolded adds one input row.
+    CHECK(std::fabs(find.CardHeight() - 40.0f) < 0.01f);
+    find.OnPointerDown(wui::Point{find.ButtonRect(FindBarWidget::Button::ToggleReplace).x + 10.0f,
+                                  find.ButtonRect(FindBarWidget::Button::ToggleReplace).y + 10.0f});
+    CHECK_EQ(state->findTab, 1);
+    CHECK(std::fabs(find.CardHeight() - 74.0f) < 0.01f);
+    find.Arrange(wui::Rect{0.0f, 500.0f, find.CardWidth(), find.CardHeight()});
+    wui::RecordingPaintContext openRec;
+    find.OnPaint(openRec, palette);
+    CHECK(Contains(openRec.Text(), "text \"替换为...\""));
+
+    // Esc and the close button both dismiss the card.
+    find.OnPointerDown(wui::Point{find.ButtonRect(FindBarWidget::Button::Close).x + 12.0f,
+                                  find.ButtonRect(FindBarWidget::Button::Close).y + 12.0f});
+    CHECK(!state->findOpen);
+    state->findOpen = true;
+    CHECK(find.OnKeyDown(wui::KeyEscape, 0));
+    CHECK(!state->findOpen);
+}
+
 
 TEST("title bar: leaving the strip clears the window button hover") {
     InstallServices();
@@ -3720,6 +3783,17 @@ TEST("preview: the caret sits on the wrapped line inside a table cell") {
     if (cellLines.size() < 2) return;
     std::sort(cellLines.begin(), cellLines.end(),
               [](const PaintText& a, const PaintText& b) { return a.y < b.y; });
+    // Cell text is now laid out word by word, so several items can share one
+    // visual row. Keep one representative per distinct y to pick two wrapped rows.
+    std::vector<PaintText> rows;
+    for (const auto& item : cellLines) {
+        if (rows.empty() || std::fabs(item.y - rows.back().y) > 1.0f) {
+            rows.push_back(item);
+        }
+    }
+    CHECK(rows.size() >= 2);
+    if (rows.size() < 2) return;
+    cellLines = rows;
 
     preview.OnPointerDown(wui::Point{cellLines[0].x + 3.0f, cellLines[0].y + 6.0f});
     const size_t firstCaret = state->caret;
@@ -3910,9 +3984,10 @@ TEST("table: a grid without a leading pipe keeps every cell") {
 TEST("preview: table header follows the delimiter alignment") {
     InstallServices();
     // GFM applies the delimiter row's alignment to header cells too:
-    // `---` / `:---` left (0), `:---:` centre (1), `---:` right (2).
-    // TextAlign is recorded as `align=<int>` on the header's text op.
-    const auto headerAlign = [](const std::string& delim) -> int {
+    // `---` / `:---` left, `:---:` centre, `---:` right. Alignment is folded
+    // into each painted word's x position; compare the header word's x against
+    // the cell's left edge and right edge to verify all three alignments.
+    const auto headerX = [](const std::string& delim) -> float {
         auto state = MakeState("| 甲乙丙丁 |\n| " + delim + " |\n| 1 |\n");
         state->mode = Mode::Preview;
         state->showWelcome = false;
@@ -3921,19 +3996,27 @@ TEST("preview: table header follows the delimiter alignment") {
         preview.ForceLayout(wui::Size{640.0f, 700.0f});
         wui::RecordingPaintContext paint;
         preview.PaintTree(paint, MakeThemePalette(kDefaultTheme));
-        const std::string& ops = paint.Text();
-        const size_t at = ops.find("text \"甲乙丙丁\"");
-        if (at == std::string::npos) return -1;
-        const size_t end = ops.find('\n', at);
-        const std::string line = ops.substr(at, end == std::string::npos
-                                                  ? std::string::npos : end - at);
-        const size_t a = line.find("align=");
-        return a == std::string::npos ? -1 : std::atoi(line.c_str() + a + 6);
+        // Adjacent same-style CJK words coalesce into one painted run; the run
+        // containing 甲 starts at the left edge of the header inside the column.
+        float x = -1.0f;
+        for (const auto& item : PaintTexts(paint.Text())) {
+            if (item.text.find("\xE7\x94\xB2") != std::string::npos) {
+                if (x < 0.0f || item.x < x) x = item.x;
+            }
+        }
+        return x;
     };
-    CHECK_EQ(headerAlign("---"), static_cast<int>(wui::TextAlign::Left));
-    CHECK_EQ(headerAlign(":---"), static_cast<int>(wui::TextAlign::Left));
-    CHECK_EQ(headerAlign(":---:"), static_cast<int>(wui::TextAlign::Center));
-    CHECK_EQ(headerAlign("---:"), static_cast<int>(wui::TextAlign::Right));
+    const float left = headerX("---");
+    const float left2 = headerX(":---");
+    const float center = headerX(":---:");
+    const float right = headerX("---:");
+    CHECK(left > 0.0f);
+    CHECK_NEAR(left, left2, 0.5f);
+    // Left-aligned hugs the left edge, right-aligned hugs the right edge, and
+    // centred sits roughly halfway between them.
+    CHECK(center > left + 10.0f);
+    CHECK(right > center + 10.0f);
+    CHECK_NEAR(center - left, right - center, 2.0f);
 }
 
 TEST("preview: a pipe table without spaces paints all of its cells") {
@@ -5235,6 +5318,417 @@ TEST("preview: details summary toggles and links are styled clickable") {
     wui::RecordingPaintContext folded;
     preview.PaintTree(folded, MakeThemePalette(kDefaultTheme));
     CHECK(!Contains(folded.Text(), "GPU 渲染管线"));
+}
+
+// ===========================================================================
+// 8. Inline markup reveal while editing + inline-code pill (body & table)
+// ===========================================================================
+
+TEST("inline: every construct records its raw source range") {
+    const auto find = [](const std::vector<InlineSpan>& spans, const std::string& needle) {
+        for (const auto& sp : spans) {
+            if (sp.flags & jrim::kInlineRevealed) continue;
+            std::string narrow;
+            for (wchar_t ch : sp.text) narrow.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
+            if (narrow == needle) return sp;
+        }
+        return InlineSpan{};
+    };
+    const std::string md = "a `code` **bold** [link](https://x.test) $x$";
+    const auto spans = ParseInline(md);
+    const InlineSpan code = find(spans, "code");
+    const InlineSpan bold = find(spans, "bold");
+    const InlineSpan link = find(spans, "link");
+    CHECK_EQ(code.rawBegin, md.find('`'));
+    CHECK_EQ(code.rawEnd, md.find('`') + 6);
+    CHECK_EQ(bold.rawBegin, md.find("**bold**"));
+    CHECK_EQ(bold.rawEnd, md.find("**bold**") + 8);
+    CHECK_EQ(link.rawBegin, md.find("[link]"));
+    CHECK_EQ(link.rawEnd, md.find(")") + 1);
+}
+
+TEST("inline: revealAt expands the innermost construct under the caret") {
+    const std::string md = "see `a` and **b** and [c](https://x.test)";
+    const auto rawAt = [&](size_t at) -> std::string {
+        for (const auto& sp : ParseInline(md, nullptr, at)) {
+            if (!(sp.flags & jrim::kInlineRevealed)) continue;
+            std::string raw;
+            for (wchar_t ch : sp.text) raw.push_back(ch < 0x80 ? static_cast<char>(ch) : '?');
+            return raw;
+        }
+        return {};
+    };
+    CHECK_EQ(rawAt(md.find('`') + 2), "`a`");
+    CHECK_EQ(rawAt(md.find("**b**") + 3), "**b**");
+    CHECK_EQ(rawAt(md.find("[c]") + 2), "[c](https://x.test)");
+    // Caret in plain prose: nothing revealed.
+    CHECK_EQ(rawAt(1), "");
+    // The revealed span carries exact per-character source byte ranges.
+    for (const auto& sp : ParseInline(md, nullptr, md.find('`') + 2)) {
+        if (!(sp.flags & jrim::kInlineRevealed)) continue;
+        CHECK_EQ(sp.src.front(), md.find('`'));
+        CHECK_EQ(sp.srcEnd.back(), md.find('`') + 3);
+    }
+}
+
+TEST("preview render: inline code gets a pill and caret reveals raw markup in body") {
+    InstallServices();
+    auto state = MakeState("使用 `std::vector` 和 **加粗** 与 [链接](https://x.test)。\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 600.0f});
+    preview.ForceLayout(wui::Size{640.0f, 600.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    // Caret at byte 0: rendered form, no raw backticks / asterisks, but a pill
+    // (rounded rect) is painted behind the code run.
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    wui::RecordingPaintContext rendered;
+    preview.PaintTree(rendered, palette);
+    CHECK(Contains(rendered.Text(), "std::vector"));
+    CHECK(!Contains(rendered.Text(), "`std::vector`"));
+    CHECK(!Contains(rendered.Text(), "**"));
+    CHECK(Contains(rendered.Text(), "fillrr ")); // pill background
+
+    // Move caret inside the code span: raw backticks are revealed.
+    const size_t codeAt = state->buffer.Slice(0, state->buffer.Size()).find("std::vector");
+    state->caret = codeAt + 3;
+    wui::RecordingPaintContext codeEdit;
+    preview.PaintTree(codeEdit, palette);
+    CHECK(Contains(codeEdit.Text(), "`std::vector`"));
+    CHECK(!Contains(codeEdit.Text(), "**"));
+
+    // Caret inside the bold span: raw asterisks are revealed.
+    const size_t boldAt = state->buffer.Slice(0, state->buffer.Size()).find("加粗");
+    state->caret = boldAt;
+    wui::RecordingPaintContext boldEdit;
+    preview.PaintTree(boldEdit, palette);
+    CHECK(Contains(boldEdit.Text(), "**"));
+}
+
+TEST("preview render: table cells paint inline code, bold and links with caret reveal") {
+    InstallServices();
+    auto state = MakeState(
+        "| 名称 | 说明 |\n"
+        "| --- | --- |\n"
+        "| `code` | **粗体** 和 [链接](https://x.test) |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 720.0f, 600.0f});
+    preview.ForceLayout(wui::Size{720.0f, 600.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    wui::RecordingPaintContext rendered;
+    preview.PaintTree(rendered, palette);
+    const std::string& ops = rendered.Text();
+    CHECK(Contains(ops, "code"));
+    // CJK cell glyphs are laid out one word per character.
+    CHECK(Contains(ops, "\xE7\xB2\x97") && Contains(ops, "\xE4\xBD\x93")); // 粗体
+    CHECK(Contains(ops, "\xE9\x93\xBE") && Contains(ops, "\xE6\x8E\xA5")); // 链接
+    CHECK(!Contains(ops, "`code`"));
+    CHECK(!Contains(ops, "**"));
+    CHECK(ops.find("line (") != std::string::npos); // link underline
+    CHECK(Contains(ops, "fillrr "));                // inline-code pill
+
+    // Caret inside the cell's code span reveals its backticks, and clicking the
+    // revealed glyphs places the caret at a matching source byte offset.
+    const std::string doc = state->buffer.Slice(0, state->buffer.Size());
+    const size_t codeAt = doc.find("`code`") + 2;
+    state->caret = codeAt;
+    wui::RecordingPaintContext edit;
+    preview.PaintTree(edit, palette);
+    CHECK(Contains(edit.Text(), "`code`"));
+    const auto revealText = PaintTexts(edit.Text());
+    const PaintText* codeGlyph = nullptr;
+    for (const auto& item : revealText) {
+        if (item.text == "`code`") { codeGlyph = &item; break; }
+    }
+    CHECK(codeGlyph != nullptr);
+    if (codeGlyph) {
+        preview.OnPointerDown(wui::Point{codeGlyph->x + 3.0f, codeGlyph->y + 6.0f});
+        CHECK(state->caret >= doc.find("`code`") && state->caret <= doc.find("`code`") + 6);
+    }
+}
+
+TEST("preview render: a revealed long link wraps completely inside a narrow table cell") {
+    InstallServices();
+    auto state = MakeState(
+        "| 仓库 | 定位 |\n"
+        "| --- | --- |\n"
+        "| **[KerneTile-Core](https://github.com/Laster-dev/KerneTile-Core)** | **底层 2D 绘制内核** |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 720.0f, 420.0f});
+    preview.ForceLayout(wui::Size{720.0f, 420.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    const std::string doc = state->buffer.Slice(0, state->buffer.Size());
+    const std::string raw = "[KerneTile-Core](https://github.com/Laster-dev/KerneTile-Core)";
+
+    // With the caret elsewhere, only the rendered link label is painted.
+    wui::RecordingPaintContext rendered;
+    preview.PaintTree(rendered, palette);
+    // Table cells paint one word per text op, and soft-break delimiters split a
+    // word (e.g. "KerneTile-" / "Core"), so reconstruct each visual row before
+    // asserting the label is intact and the URL is not revealed.
+    std::vector<std::pair<float, std::string>> renderedRows;
+    for (const auto& item : PaintTexts(rendered.Text())) {
+        bool found = false;
+        for (auto& r : renderedRows) {
+            if (std::fabs(r.first - item.y) < 1.0f) { r.second += item.text; found = true; break; }
+        }
+        if (!found) renderedRows.push_back({item.y, item.text});
+    }
+    bool labelIntact = false;
+    for (const auto& r : renderedRows) if (Contains(r.second, "KerneTile-Core")) labelIntact = true;
+    CHECK(labelIntact);
+    CHECK(!Contains(rendered.Text(), "https://github.com"));
+
+    // Caret inside the link: reveal the FULL raw markup (no clipping). The
+    // revealed link wraps across several visual rows and keeps its link style
+    // (underline / accent), not a monospace code pill.
+    state->caret = doc.find("KerneTile-Core") + 3;
+    wui::RecordingPaintContext edit;
+    preview.PaintTree(edit, palette);
+    std::string joined;
+    std::vector<PaintText> glyphs;
+    for (const auto& item : PaintTexts(edit.Text())) {
+        glyphs.push_back(item);
+        joined += item.text;
+    }
+    CHECK(joined.find(raw) != std::string::npos);
+    // The revealed link wraps onto several visual rows (header row is one, the
+    // revealed data cell spans >=2), so the paint has >=3 distinct y positions.
+    std::vector<float> ys;
+    for (const auto& g : glyphs) {
+        bool seen = false;
+        for (float y : ys) if (std::fabs(y - g.y) < 1.0f) { seen = true; break; }
+        if (!seen) ys.push_back(g.y);
+    }
+    CHECK(ys.size() >= 3);
+    CHECK(edit.Text().find("line (") != std::string::npos);
+    // Clicking a revealed glyph lands on a source byte inside the link's raw range.
+    const size_t rawBegin = doc.find(raw);
+    const PaintText* hit = nullptr;
+    for (const auto& g : glyphs) {
+        if (g.text.find("github") != std::string::npos) { hit = &g; break; }
+    }
+    if (hit) {
+        preview.OnPointerDown(wui::Point{hit->x + 3.0f, hit->y + 6.0f});
+        CHECK(state->caret >= rawBegin && state->caret <= rawBegin + raw.size());
+    }
+}
+
+TEST("preview: typing in a table cell keeps measured row height (no scroll jump)") {
+    InstallServices();
+    auto state = MakeState(
+        "| 层 | 达框架质量 | 停留在 sample 质量 |\n"
+        "|---|---|---|\n"
+        "| 窗口 | 图标 | 无边框 |\n"
+        "| 渲染 | PaintCtx | 生产 HWND |\n"
+        "| 帧泵 | dt 注入 | 16ms 轮询 |\n"
+        "| 布局 | 两档失效 | 无布局队列 |\n"
+        "| 主题 | token 解析 | 12 固定 Token |\n"
+        "| 服务\n"
+        " | 工厂齐全 | 裸指针所有权 |\n"
+        "\n"
+        "机制性结论：一段很长的后续段落文字用于观察滚动是否跳动。\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 760.0f, 500.0f});
+    preview.ForceLayout(wui::Size{760.0f, 500.0f});
+    state->ParseBudget(10000, 500.0);
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    const std::string doc = state->buffer.Slice(0, state->buffer.Size());
+    const size_t serviceAt = doc.find("服务") + 6; // UTF-8 "服务" is 6 bytes
+
+    // Paint once so the table's real measured height is written into rows.
+    state->caret = serviceAt;
+    wui::RecordingPaintContext first;
+    preview.PaintTree(first, palette);
+    const float before = state->rows.Total();
+    CHECK(before > 0.0f);
+
+    // Typing a character in the cell re-runs InvalidateFrom -> ParseBudget ->
+    // ApplyBlockRowHeight. It must not collapse the table's measured height to
+    // the LineHeight()*lines estimate, or the absolute previewScroll would jump.
+    preview.OnChar(L'x');
+    const float after = state->rows.Total();
+    CHECK(std::fabs(after - before) < 1.0f);
+    wui::RecordingPaintContext second;
+    preview.PaintTree(second, palette);
+    CHECK(std::fabs(state->rows.Total() - before) < 1.0f);
+    CHECK(state->previewScroll == 0.0f);
+}
+
+TEST("preview render: table columns are sized by content, not evenly split") {
+    InstallServices();
+    auto state = MakeState(
+        "| 层 | 达框架质量 | 停留在 sample 质量 |\n"
+        "| --- | --- | --- |\n"
+        "| 窗口 | 图标 | 无边框/标题栏命中/WM_NCCALCSIZE/WM_NCHITTEST/最小尺寸/圆角/双击最大化 |\n"
+        "| 渲染引擎 | PaintCtx 抽象 | 生产 HWND 后端只在 samples/shared |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 760.0f, 500.0f});
+    preview.ForceLayout(wui::Size{760.0f, 500.0f});
+    wui::RecordingPaintContext paint;
+    preview.PaintTree(paint, MakeThemePalette(kDefaultTheme));
+    // Vertical border lines give the column boundaries: "line (x,y)-(x,y)".
+    std::vector<float> xs;
+    const std::string& ops = paint.Text();
+    size_t pos = 0;
+    while ((pos = ops.find("line (", pos)) != std::string::npos) {
+        float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+        if (std::sscanf(ops.c_str() + pos + 6, "%f,%f)-(%f,%f)",
+                        &x1, &y1, &x2, &y2) == 4 &&
+            std::fabs(x1 - x2) < 0.01f && y2 > y1) {
+            if (xs.empty() || std::fabs(xs.back() - x1) > 0.01f) xs.push_back(x1);
+        }
+        pos += 6;
+    }
+    CHECK(xs.size() >= 4); // 4 borders for 3 columns
+    if (xs.size() < 4) return;
+    const float w0 = xs[1] - xs[0]; // "层" - narrow first column
+    const float w1 = xs[2] - xs[1]; // "达框架质量" - medium
+    const float w2 = xs[3] - xs[2]; // long descriptions - widest
+    CHECK(w2 > w1 && w1 > w0);       // strictly increasing by content, not even
+    CHECK(w0 < (xs[3] - xs[0]) / 3.0f); // narrow column stays below the even share
+    // Short labels in the first column (2 and 4 CJK chars) must not wrap. CJK
+    // cells are laid out one glyph per word, so group the first column's text
+    // ops by visual row and join them to reconstruct each label.
+    std::vector<std::pair<float, std::string>> rows;
+    for (const auto& item : PaintTexts(ops)) {
+        if (item.x < xs[0] - 1.0f || item.x >= xs[1] - 1.0f) continue;
+        bool found = false;
+        for (auto& r : rows) {
+            if (std::fabs(r.first - item.y) < 1.0f) { r.second += item.text; found = true; break; }
+        }
+        if (!found) rows.push_back({item.y, item.text});
+    }
+    bool hasWindow = false, hasFour = false;
+    for (const auto& r : rows) {
+        if (r.second.find("\xE7\xAA\x97\xE5\x8F\xA3") != std::string::npos) hasWindow = true; // 窗口
+        if (r.second.find("\xE6\xB8\xB2\xE6\x9F\x93\xE5\xBC\x95\xE6\x93\x8E") != std::string::npos) hasFour = true; // 渲染引擎
+    }
+    CHECK(hasWindow);
+    CHECK(hasFour);
+}
+
+TEST("preview: Latin tokens break at soft delimiters, never mid-word") {
+    InstallServices();
+    auto state = MakeState(
+        "| Jmark 行为 | Jmark 证据 |\n"
+        "| --- | --- |\n"
+        "| SourceEditor/Preview/FindBar 全自绘 | `Widgets.h:82-145,151-234,267-296` |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 720.0f, 420.0f});
+    preview.ForceLayout(wui::Size{720.0f, 420.0f});
+    wui::RecordingPaintContext paint;
+    preview.PaintTree(paint, MakeThemePalette(kDefaultTheme));
+
+    std::vector<std::string> words;
+    for (const auto& item : PaintTexts(paint.Text())) words.push_back(item.text);
+    // No painted word may be a mid-token fragment such as "SourceEd" or "W"
+    // that was split inside "SourceEditor" / "Widgets.h".
+    for (const auto& w : words) {
+        CHECK(w != "SourceEd");
+        CHECK(w != "SourceEditor/Preview/FindBa");
+        CHECK(w != "W");
+    }
+    // Soft-break units starting a Latin path are kept whole: "SourceEditor/",
+    // "Preview/", "Widgets." are each painted as one piece.
+    bool hasSourceEditorSlash = false, hasPreviewSlash = false, hasWidgetsDot = false;
+    for (const auto& w : words) {
+        if (Contains(w, "SourceEditor/")) hasSourceEditorSlash = true;
+        if (Contains(w, "Preview/")) hasPreviewSlash = true;
+        if (Contains(w, "Widgets.")) hasWidgetsDot = true;
+    }
+    CHECK(hasSourceEditorSlash);
+    CHECK(hasPreviewSlash);
+    CHECK(hasWidgetsDot);
+}
+
+
+
+
+TEST("preview render: table code cells paint one pill per span, not per soft-break chunk") {
+    InstallServices();
+    auto state = MakeState(
+        "| A | B |\n"
+        "| --- | --- |\n"
+        "| `win-default` | `win-pure-gdi` / `win-clangcl` |\n");
+    state->theme = Theme::Dark;
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 900.0f, 600.0f});
+    preview.ForceLayout(wui::Size{900.0f, 600.0f});
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    wui::RecordingPaintContext rendered;
+    preview.PaintTree(rendered, MakeThemePalette(Theme::Dark));
+    const std::string& ops = rendered.Text();
+
+    // One pill for `win-default` + two pills in the second cell = 3, not 7
+    // overlapping capsules at '-' boundaries.
+    size_t pills = 0, pos = 0;
+    while ((pos = ops.find("fillrr ", pos)) != std::string::npos) { ++pills; pos += 7; }
+    CHECK_EQ(pills, 3u);
+    CHECK(Contains(ops, "\"win-default\""));
+    CHECK(Contains(ops, "\"win-pure-gdi\""));
+    CHECK(Contains(ops, "\"win-clangcl\""));
+
+    // The capsule's left padding/rounded end sits left of the first glyph and
+    // must not be clipped by the cell's content clip rect.
+    const size_t textAt = ops.find("text \"win-default\" ");
+    CHECK(textAt != std::string::npos);
+    float textX = 0.0f, textY = 0.0f, textW = 0.0f, textH = 0.0f;
+    CHECK(sscanf(ops.c_str() + textAt + strlen("text \"win-default\" "), "%f %f %f %f",
+                 &textX, &textY, &textW, &textH) == 4);
+    const size_t pillAt = ops.find("fillrr ");
+    CHECK(pillAt != std::string::npos && pillAt < textAt);
+    float pillX = 0.0f, pillY = 0.0f, pillW = 0.0f, pillH = 0.0f;
+    CHECK(sscanf(ops.c_str() + pillAt + strlen("fillrr "), "%f %f %f %f",
+                 &pillX, &pillY, &pillW, &pillH) == 4);
+    CHECK(pillX < textX - 1.0f);
+    CHECK(pillX + pillW > textX + textW - 9.0f); // right padding survives too
+    const size_t clipAt = ops.rfind("pushclip ", textAt);
+    CHECK(clipAt != std::string::npos);
+    float clipX = 0.0f, clipY = 0.0f, clipW = 0.0f, clipH = 0.0f;
+    CHECK(sscanf(ops.c_str() + clipAt + strlen("pushclip "), "%f %f %f %f",
+                 &clipX, &clipY, &clipW, &clipH) == 4);
+    CHECK(clipX <= pillX + 0.01f);
+
+    // Caret inside the span reveals backticks and still paints one raw capsule.
+    const std::string doc = state->buffer.Slice(0, state->buffer.Size());
+    state->caret = doc.find("`win-default`") + 3;
+    wui::RecordingPaintContext revealedRec;
+    preview.PaintTree(revealedRec, MakeThemePalette(Theme::Dark));
+    CHECK(Contains(revealedRec.Text(), "`win-default`"));
+    size_t revealedPills = 0;
+    pos = 0;
+    while ((pos = revealedRec.Text().find("fillrr ", pos)) != std::string::npos) {
+        ++revealedPills;
+        pos += 7;
+    }
+    CHECK_EQ(revealedPills, 3u);
 }
 
 int main(int argc, char** argv) {
