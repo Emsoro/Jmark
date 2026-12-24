@@ -103,16 +103,23 @@ constexpr HexPalette kObsidian = {
     0x1A1A1A, 0x232019, 0x3B342A, 0xF5F0E8, 0xC3B394, 0x8C7F68,
     0xA88D5C, 0x1A1A1A, 0x201E1A, 0x2B2721, 0x3A342A, 0x453A26};
 
+// 耀金（PDF 导出专用，白底）：中性墨与浅灰底纹为主，金色只做小面积点睛。
+// 标题的暗金偏黑 #3A2F1E 与链接的深金 #8A6D3B 在 Widgets.cpp 的绘制分支里单独指定。
+constexpr HexPalette kGoldPrint = {
+    0xFFFFFF, 0xFFFFFF, 0xE6E3DC, 0x262421, 0x6B6863, 0x9A968F,
+    0xB08D4B, 0xFFFFFF, 0xF7F6F3, 0xF3F1EC, 0xECEAE4, 0xF1ECE1};
+
 const HexPalette& HexFor(Theme theme) {
     switch (theme) {
-        case Theme::Neon:   return kNeon;
-        case Theme::Bloom:  return kBloom;
-        case Theme::Lilac:  return kLilac;
-        case Theme::Mocha:  return kMocha;
-        case Theme::Dark:   return kObsidian;
-        case Theme::Paper:  return kPaper;
+        case Theme::Neon:     return kNeon;
+        case Theme::Bloom:    return kBloom;
+        case Theme::Lilac:    return kLilac;
+        case Theme::Mocha:    return kMocha;
+        case Theme::Dark:     return kObsidian;
+        case Theme::GoldPrint: return kGoldPrint;
+        case Theme::Paper:    return kPaper;
         case Theme::EyeCare:
-        default:            return kEyeCare;
+        default:              return kEyeCare;
     }
 }
 
@@ -134,6 +141,7 @@ const wchar_t* ThemeName(Theme theme) {
         case Theme::Lilac:   return L"薰衣草";
         case Theme::Mocha:   return L"奶咖";
         case Theme::Dark:    return L"曜石";
+        case Theme::GoldPrint: return L"耀金";
     }
     return L"宣纸";
 }
@@ -147,6 +155,7 @@ const wchar_t* ThemeShortName(Theme theme) {
         case Theme::Lilac:   return L"薰衣";
         case Theme::Mocha:   return L"奶咖";
         case Theme::Dark:    return L"曜石";
+        case Theme::GoldPrint: return L"耀金";
     }
     return L"宣纸";
 }
@@ -160,6 +169,7 @@ Theme CycleTheme(Theme theme) {
         case Theme::Lilac:   return Theme::Mocha;
         case Theme::Mocha:   return Theme::Dark;
         case Theme::Dark:    return Theme::Paper;
+        case Theme::GoldPrint: return Theme::Paper; // 打印色不入循环，防御性兜底
     }
     return Theme::Paper;
 }
@@ -189,6 +199,10 @@ wui::ThemePalette MakeThemePalette(Theme theme) {
     set(wui::Token::ControlFillPressed, h.controlPressed);
     set(wui::Token::Selection, h.selection);
     return p;
+}
+
+wui::ThemePalette MakeGoldPrintPalette() {
+    return MakeThemePalette(Theme::GoldPrint);
 }
 
 SearchPalette MakeSearchPalette(Theme theme) {

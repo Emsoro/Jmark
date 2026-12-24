@@ -311,6 +311,10 @@ wui::Color SyntaxColor(TokKind k, Theme theme) {
                                         0x3F7A4F, 0x7A857A, 0x6A5A3C, 0x8A5A3A);
         case Theme::EyeCare:return pick(0x2F6B45, 0x2C6E8F, 0x8A5A2B,
                                         0x3E7A4F, 0x78897B, 0x6A5A3C, 0x8A4A3A);
+        case Theme::GoldPrint:
+            // 耀金打印：关键字/数字用低饱和深金，字符串用柔和橄榄，注释中性浅灰。
+            return pick(0x8A6D3B, 0x8A6D3B, 0x8A6D3B, 0x5F6B52,
+                        0x9A968F, 0x6B6863, 0x8A6D3B);
         case Theme::Dark:
             // Obsidian keeps syntax inside the couture family: champagne,
             // antique gold and ivory, with comment greyed to a warm taupe.
@@ -337,6 +341,7 @@ wui::Color CodeBlockBackground(Theme theme) {
         case Theme::EyeCare: return Rgb(0xECF3E8);
         case Theme::Paper:   return Rgb(0xF6F8F3);
         case Theme::Dark:    return Rgb(0x211E19);
+        case Theme::GoldPrint: return Rgb(0xF7F6F3);
     }
     return Rgb(0xECF3E8);
 }
@@ -350,6 +355,7 @@ wui::Color InlineCodeColor(Theme theme) {
         case Theme::EyeCare: return Rgb(0xA24B32);
         case Theme::Paper:   return Rgb(0x2E7D5B);
         case Theme::Dark:    return Rgb(0xE0C9A6);
+        case Theme::GoldPrint: return Rgb(0x6B6863);
     }
     return Rgb(0xA24B32);
 }
@@ -945,7 +951,8 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
     const wui::Color base = codeLike ? InlineCodeColor(theme)
                                      : Token(wui::Token::TextPrimary);
     wui::Color color = base;
-    if (flags & 16) color = Token(wui::Token::Accent);
+    if (flags & 16) color = theme == Theme::GoldPrint ? goldprint::LinkInk
+                                                     : Token(wui::Token::Accent);
     if (flags & 32) color = dark ? Fixed(1.0f, 0.86f, 0.35f) : Rgb(0x8A5A2B);
     if (flags & 64) color = Token(wui::Token::Accent);
     const float right = area.x + area.w;
@@ -2183,6 +2190,7 @@ float PreviewWidget::TextWidth() const {
 }
 
 size_t PreviewWidget::RevealAt(size_t base) const {
+    if (printing_) return static_cast<size_t>(-1);
     if (state_->mode == Mode::Source) return static_cast<size_t>(-1);
     // Only reveal while the preview is the focused editor (or in instant mode,
     // where the preview is always the editor). In split mode with the source
@@ -2575,6 +2583,7 @@ void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float 
 }
 
 bool PreviewWidget::IsVerbatimEditing(const Block& block) const {
+    if (printing_) return false; // 打印始终输出渲染态（公式图/Mermaid 图），不展开源码
     if (state_->activeVerbatim != block.lineBegin) return false;
     return block.kind == BlockKind::Math ||
            (block.kind == BlockKind::Code && block.language == "mermaid");
@@ -3046,6 +3055,7 @@ void PreviewWidget::RevealLine(size_t line) {
 // doc.blocks slot the painter was handed.
 void PreviewWidget::DrawLanguageTag(wui::PaintCtx& ctx, const Block& block,
                                     float rightX, float topY) {
+    if (printing_) return; // 纸面不画语言胶囊和「复制」按钮
     const size_t blockIndex =
         static_cast<size_t>(&block - state_->doc.blocks.data());
     const std::wstring caption =
@@ -3669,9 +3679,11 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             const float lineH = UiLineHeight(size) + S(4.0f);
             const auto lines = WrapHeading(heading, size, avail);
             // Obsidian warms its headings with a pale gold, between the ivory
-            // ink and the champagne accent; other themes keep plain ink.
-            const wui::Color ink = ThemeIsDark(theme) ? Rgb(0xEFE2C8)
-                                                      : Token(wui::Token::TextPrimary);
+            // ink and the champagne accent; other themes keep plain ink. The
+            // print palette's headings use a dark gold leaning toward black.
+            const wui::Color ink = theme == Theme::GoldPrint
+                ? goldprint::HeadingInk
+                : (ThemeIsDark(theme) ? Rgb(0xEFE2C8) : Token(wui::Token::TextPrimary));
             float ly = y + S(2.0f);
             for (const auto& line : lines) {
                 ctx.DrawText(line, wui::Rect{left, ly, avail, lineH + S(2.0f)},
@@ -3684,7 +3696,9 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 const float rulePad = std::max(S(4.0f), size * 0.3f);
                 const float ruleY = ly + rulePad * 0.5f;
                 ctx.DrawLine(wui::Point{left, ruleY}, wui::Point{left + avail, ruleY},
-                             Token(wui::Token::CardBorder), 1.0f);
+                             theme == Theme::GoldPrint ? Token(wui::Token::Accent)
+                                                       : Token(wui::Token::CardBorder),
+                             theme == Theme::GoldPrint ? 1.2f : 1.0f);
                 return ruleY - y + S(12.0f);
             }
             return ly - y + S(12.0f);
@@ -4054,7 +4068,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             // A character selection inside one cell is painted below as a text
             // band; painting the whole-cell range on top of it would stack two
             // translucent highlights and hide what was actually selected.
-            bool selHere = (state_->mode == Mode::Preview || state_->mode == Mode::Split) &&
+            bool selHere = !printing_ &&
+                           (state_->mode == Mode::Preview || state_->mode == Mode::Split) &&
                            state_->tableSelActive && state_->tableSelBlock == table_.block &&
                            !state_->tableTextSel;
             size_t selR0 = 0, selR1 = 0, selC0 = 0, selC1 = 0;
@@ -4087,7 +4102,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             // A drag inside a single cell selects characters (selAnchor..caret)
             // rather than whole cells; DrawSelectionRows skips table rows, so
             // paint that range here, over the cell background and under the text.
-            const bool textSelHere = (state_->mode == Mode::Preview ||
+            const bool textSelHere = !printing_ &&
+                (state_->mode == Mode::Preview ||
                                       state_->mode == Mode::Split) &&
                 state_->tableTextSel && state_->tableSelActive &&
                 state_->tableSelBlock == table_.block &&
@@ -4097,7 +4113,9 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 ? std::min(state_->selAnchor, state_->caret) : 0;
             const size_t textSelHi = textSelHere
                 ? std::max(state_->selAnchor, state_->caret) : 0;
-            ctx.FillRect(rowRect(0), Token(wui::Token::ControlFill));
+            ctx.FillRect(rowRect(0), theme == Theme::GoldPrint
+                                         ? goldprint::TableHeaderFill
+                                         : Token(wui::Token::ControlFill));
             for (size_t r = 0; r < visualRows; ++r) {
                 const wui::Rect rr = rowRect(r);
                 const bool header = r == 0;
@@ -4179,7 +4197,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                             ((batchFlags & 8) || revealed) ? kMono : kUi;
                         wui::Color color = codeLike ? InlineCodeColor(theme)
                                                     : Token(wui::Token::TextPrimary);
-                        if (isLink) color = Token(wui::Token::Accent);
+                        if (isLink) color = theme == Theme::GoldPrint ? goldprint::LinkInk
+                                                                     : Token(wui::Token::Accent);
                         if (batchFlags & 32) color = ThemeIsDark(theme)
                             ? Fixed(1.0f, 0.86f, 0.35f) : Rgb(0x8A5A2B);
                         const float slotY = rr.y + cellPadY +
@@ -4549,48 +4568,12 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     if (!footnoteEntries_.empty()) {
         const float listTop = b.y + S(kPreviewTopPad) + state_->rows.Total()
                               - state_->previewScroll;
-        const float listH = 40.0f + 30.0f * static_cast<float>(footnoteEntries_.size());
+        const float listH = FootnoteListHeight();
         if (listTop < b.Bottom() && listTop + listH > b.y) {
             const float clipY = std::max(listTop - 8.0f, b.y);
             ctx.PushClip(wui::Rect{b.x, clipY, b.w - kScrollbarW,
                                    std::max(0.0f, b.Bottom() - clipY)});
-            ctx.DrawLine(wui::Point{TextLeft(), listTop + 11},
-                         wui::Point{TextLeft() + TextWidth(), listTop + 11},
-                         Token(wui::Token::CardBorder), 1.0f);
-            ctx.DrawText(L"脚注", wui::Rect{TextLeft(), listTop + 16, TextWidth(), 20},
-                         Token(wui::Token::TextSecondary), 11.0f, wui::WeightSemiBold,
-                         wui::TextAlign::Left, kUi);
-            const Theme theme = state_->theme;
-            for (size_t i = 0; i < footnoteEntries_.size(); ++i) {
-                const FootnoteEntry& entry = footnoteEntries_[i];
-                if (entry.block >= state_->doc.blocks.size()) continue;
-                const Block& blk = state_->doc.blocks[entry.block];
-                const size_t from = std::min(blk.contentStart, state_->buffer.Size());
-                const size_t to = std::min(blk.end, state_->buffer.Size());
-                const std::string src = to > from ? state_->buffer.Slice(from, to - from)
-                                                  : std::string{};
-                const float rowTop = listTop + 40.0f + 30.0f * static_cast<float>(i);
-                const std::wstring mark = L"[" + std::to_wstring(entry.number) + L"] ";
-                const float markW = MeasureText(mark, 11.0f, wui::WeightSemiBold, kUi) + 4.0f;
-                ctx.DrawText(mark, wui::Rect{TextLeft(), rowTop + 3, markW, 20},
-                             Token(wui::Token::Accent), 11.0f, wui::WeightSemiBold,
-                             wui::TextAlign::Left, kUi);
-                float yy = rowTop;
-                LayoutSegments(ctx, src,
-                    wui::Rect{TextLeft() + markW, rowTop, TextWidth() - markW, 4000},
-                    yy, 22.0f, S(kBodySize) - 1.0f, theme, &links_, &refs);
-                EditRow e;
-                e.line = blk.lineBegin;
-                e.top = rowTop;
-                e.height = 30.0f;
-                e.fontSize = S(kBodySize) - 1.0f;
-                e.weight = wui::WeightNormal;
-                e.textLeft = TextLeft();
-                e.contentStart = blk.contentStart;
-                e.contentEnd = blk.end;
-                e.kind = BlockKind::Footnote;
-                editRows_.push_back(std::move(e));
-            }
+            PaintFootnoteList(ctx, palette, listTop, &refs);
             ctx.PopClip();
         }
     }
@@ -4629,6 +4612,189 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             revealLine_ = static_cast<size_t>(-1);
         }
     }
+}
+
+// ===========================================================================
+// PDF 导出/打印：块高测量（空上下文）与按区间绘制
+// ===========================================================================
+namespace {
+
+class NullPaintContext final : public wui::PaintCtx {
+public:
+    void FillRect(const wui::Rect&, const wui::Color&) override {}
+    void FillRoundRect(const wui::Rect&, float, const wui::Color&) override {}
+    void StrokeRect(const wui::Rect&, const wui::Color&, float, float) override {}
+    void FillEllipse(const wui::Rect&, const wui::Color&) override {}
+    void DrawLine(const wui::Point&, const wui::Point&, const wui::Color&, float) override {}
+    void DrawBitmap(const wui::Bitmap*, const wui::Rect&, const wui::Rect*) override {}
+    void DrawText(const std::wstring&, const wui::Rect&, const wui::Color&, float, int,
+                  wui::TextAlign, const std::wstring&, bool) override {}
+    void PushClip(const wui::Rect&) override {}
+    void PopClip() override {}
+};
+
+struct PrintingGuard {
+    bool& flag;
+    explicit PrintingGuard(bool& f) : flag(f) { flag = true; }
+    ~PrintingGuard() { flag = false; }
+};
+
+} // namespace
+
+void PreviewWidget::PaintFootnoteList(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
+                                      float listTop, const InlineRefs* refs) {
+    (void)palette;
+    ctx.DrawLine(wui::Point{TextLeft(), listTop + 11},
+                 wui::Point{TextLeft() + TextWidth(), listTop + 11},
+                 Token(wui::Token::CardBorder), 1.0f);
+    ctx.DrawText(L"脚注", wui::Rect{TextLeft(), listTop + 16, TextWidth(), 20},
+                 Token(wui::Token::TextSecondary), 11.0f, wui::WeightSemiBold,
+                 wui::TextAlign::Left, kUi);
+    const Theme theme = state_->theme;
+    for (size_t i = 0; i < footnoteEntries_.size(); ++i) {
+        const FootnoteEntry& entry = footnoteEntries_[i];
+        if (entry.block >= state_->doc.blocks.size()) continue;
+        const Block& blk = state_->doc.blocks[entry.block];
+        const size_t from = std::min(blk.contentStart, state_->buffer.Size());
+        const size_t to = std::min(blk.end, state_->buffer.Size());
+        const std::string src = to > from ? state_->buffer.Slice(from, to - from)
+                                          : std::string{};
+        const float rowTop = listTop + 40.0f + 30.0f * static_cast<float>(i);
+        const std::wstring mark = L"[" + std::to_wstring(entry.number) + L"] ";
+        const float markW = MeasureText(mark, 11.0f, wui::WeightSemiBold, kUi) + 4.0f;
+        ctx.DrawText(mark, wui::Rect{TextLeft(), rowTop + 3, markW, 20},
+                     Token(wui::Token::Accent), 11.0f, wui::WeightSemiBold,
+                     wui::TextAlign::Left, kUi);
+        float yy = rowTop;
+        LayoutSegments(ctx, src,
+            wui::Rect{TextLeft() + markW, rowTop, TextWidth() - markW, 4000},
+            yy, 22.0f, S(kBodySize) - 1.0f, theme, &links_, refs);
+        if (printing_) continue; // 纸面不需要命中测试行
+        EditRow e;
+        e.line = blk.lineBegin;
+        e.top = rowTop;
+        e.height = 30.0f;
+        e.fontSize = S(kBodySize) - 1.0f;
+        e.weight = wui::WeightNormal;
+        e.textLeft = TextLeft();
+        e.contentStart = blk.contentStart;
+        e.contentEnd = blk.end;
+        e.kind = BlockKind::Footnote;
+        editRows_.push_back(std::move(e));
+    }
+}
+
+std::vector<PreviewWidget::PrintSpan> PreviewWidget::MeasurePrintSpans(
+    const wui::ThemePalette& palette) {
+    PrintingGuard guard(printing_);
+    printUnits_.clear();
+    printMeta_.clear();
+    links_.clear();
+    tables_.clear();
+    NullPaintContext nullCtx;
+    EnsureFootnoteCache();
+    InlineRefs refs;
+    refs.footnotes = footnoteNumbers_;
+    refs.links = state_->doc.linkDefs;
+    // Same width argument as PaintPrintSlice so measurement and paint never diverge.
+    const float width = Bounds().w - kScrollbarW;
+    float y = 0.0f;
+    for (size_t i = 0; i < state_->doc.blocks.size(); ++i) {
+        const Block& b = state_->doc.blocks[i];
+        if (b.kind == BlockKind::Footnote || b.kind == BlockKind::LinkDef ||
+            b.kind == BlockKind::DetailsTag) {
+            continue;
+        }
+        const float h = PaintBlock(nullCtx, palette, b, y, width, &refs);
+        if (h <= 0.0f) continue; // 空 <p> 包装等零高度结构不占纸面空间
+        printUnits_.push_back(PrintUnit{i, y, y + h});
+        PrintMeta meta;
+        meta.keepWithNext = (b.kind == BlockKind::Heading && HeadingStyleValid(*state_, b));
+        std::string lang = b.language;
+        for (char& c : lang) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (b.kind == BlockKind::Code && lang != "mermaid") {
+            meta.lineOffset = S(16.0f);   // 与 PaintBlock Code 分支首行 ly 偏移一致
+            meta.linePitch = S(21.0f);    // 与 PaintBlock Code 分支 codeLineH 一致
+        }
+        printMeta_.push_back(meta);
+        y += h;
+    }
+    if (!footnoteEntries_.empty()) {
+        const float h = FootnoteListHeight();
+        printUnits_.push_back(PrintUnit{static_cast<size_t>(-1), y, y + h});
+        printMeta_.push_back(PrintMeta{});
+        y += h;
+    }
+    std::vector<PrintSpan> spans;
+    spans.reserve(printUnits_.size());
+    for (size_t i = 0; i < printUnits_.size(); ++i) {
+        PrintSpan s;
+        s.top = printUnits_[i].top;
+        s.bottom = printUnits_[i].bottom;
+        if (i < printMeta_.size()) {
+            s.keepWithNext = printMeta_[i].keepWithNext;
+            s.lineOffset = printMeta_[i].lineOffset;
+            s.linePitch = printMeta_[i].linePitch;
+        }
+        spans.push_back(s);
+    }
+    return spans;
+}
+
+void PreviewWidget::PaintPrintSlice(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
+                                    float sliceTop, float sliceBottom, float drawOffsetY) {
+    PrintingGuard guard(printing_);
+    EnsureFootnoteCache();
+    InlineRefs refs;
+    refs.footnotes = footnoteNumbers_;
+    refs.links = state_->doc.linkDefs;
+    const float width = Bounds().w - kScrollbarW;
+    links_.clear();
+    for (const auto& u : printUnits_) {
+        if (u.bottom <= sliceTop + 0.01f || u.top >= sliceBottom - 0.01f) continue;
+        const float y = u.top - sliceTop + drawOffsetY;
+        if (u.blockIndex != static_cast<size_t>(-1)) {
+            if (u.blockIndex >= state_->doc.blocks.size()) continue;
+            PaintBlock(ctx, palette, state_->doc.blocks[u.blockIndex], y, width, &refs);
+        } else {
+            PaintFootnoteList(ctx, palette, y, &refs);
+        }
+    }
+}
+
+void PreviewWidget::PaintPrintColophon(wui::PaintCtx& ctx, float rightEdge, float centerY) {
+    if (!printIconTried_) {
+        printIconTried_ = true;
+        printIcon_ = LoadEmbeddedBitmap(kTitleIconResource);
+    }
+
+    // 双行字组：第一行 Jmark 略大、SemiBold、暗金偏黑；第二行 tagline 小一号、暖灰。
+    // 两行紧排成出版署名牌，配深墨金底圆角章反衬浅香槟色骏马标，克制而精致。
+    constexpr float kBadge = 24.0f;
+    constexpr float kGap = 9.0f;
+    const float w1 = MeasureText(L"Jmark", 11.5f, wui::WeightSemiBold, kUi);
+    const float w2 = MeasureText(L"markdown editor print", 9.0f, wui::WeightNormal, kUi);
+    const float textW = std::max(w1, w2) + 3.0f;
+    const float groupW = kBadge + kGap + textW;
+
+    const wui::Rect badge{rightEdge - groupW, centerY - kBadge * 0.5f, kBadge, kBadge};
+    const wui::Rect inner{badge.x + 2.2f, badge.y + 2.2f, kBadge - 4.4f, kBadge - 4.4f};
+
+    ctx.FillRoundRect(badge, 5.5f, goldprint::HeadingInk);
+    if (printIcon_ && printIcon_->Valid()) {
+        ctx.DrawBitmap(printIcon_.get(), inner);
+    } else {
+        // 无内嵌资源（如无头测试二进制）时的回退：底章上直接压白色 J 字母
+        ctx.DrawText(L"J", badge, Token(wui::Token::TextOnAccent), 13.0f, wui::WeightBold,
+                     wui::TextAlign::Center, kUi);
+    }
+
+    const float tx = badge.x + kBadge + kGap;
+    ctx.DrawText(L"Jmark", wui::Rect{tx, centerY - 12.5f, textW, 13.5f},
+                 goldprint::HeadingInk, 11.5f, wui::WeightSemiBold, wui::TextAlign::Left, kUi);
+    ctx.DrawText(L"markdown editor print", wui::Rect{tx, centerY + 1.0f, textW, 12.0f},
+                 Token(wui::Token::TextSecondary), 9.0f, wui::WeightNormal,
+                 wui::TextAlign::Left, kUi);
 }
 
 // ===========================================================================
@@ -5600,7 +5766,7 @@ const HelpPageData& HelpPageFor(HelpLayer::Page page) {
         false,
         {
             {L"文件", {L"新建 Ctrl+N    打开 Ctrl+O    保存 Ctrl+S    另存为 Ctrl+Shift+S",
-                       L"侧边栏 Ctrl+Shift+L    大纲 Ctrl+Shift+1    文件树 Ctrl+Shift+3"}, {}},
+                       L"导出 PDF Ctrl+P    侧边栏 Ctrl+Shift+L    大纲 Ctrl+Shift+1    文件树 Ctrl+Shift+3"}, {}},
             {L"编辑", {L"撤销 Ctrl+Z    重做 Ctrl+Y / Ctrl+Shift+Z    全选 Ctrl+A",
                        L"复制 Ctrl+C    剪切 Ctrl+X    粘贴 Ctrl+V",
                        L"查找 Ctrl+F    替换 Ctrl+H    下一个 F3    上一个 Shift+F3"}, {}},

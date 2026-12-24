@@ -37,6 +37,7 @@
 #include "Mermaid.h"
 #include "Model.h"
 #include "Parser.h"
+#include "PdfPagination.h"
 #include "FileAssoc.h"
 #include "Persist.h"
 #include "Shortcuts.h"
@@ -4574,6 +4575,26 @@ TEST("preview: a table drag crossing a border stays a cell-range drag") {
     preview.OnPointerUp(wui::Point{70.0f, 30.0f});
 }
 
+TEST("shortcuts: Ctrl+P triggers PDF export binding without clashing with Ctrl+Shift+P") {
+    jrim::ShortcutTable table;
+    int exports = 0;
+    CHECK(table.Add("Ctrl+P", [&]() { ++exports; }));
+    using wui::ModCtrl;
+    using wui::ModShift;
+    using Clock = jrim::ShortcutTable::Clock;
+    const auto now = Clock::now();
+    std::vector<jrim::ShortcutTable::Action> fired;
+
+    CHECK(table.OnKeyDown('P', ModCtrl, now, fired));
+    CHECK_EQ(fired.size(), 1u);
+    for (auto& fn : fired) fn();
+    CHECK_EQ(exports, 1);
+
+    fired.clear();
+    CHECK(!table.OnKeyDown('P', ModCtrl | ModShift, now, fired));
+    CHECK_EQ(exports, 1);
+}
+
 TEST("shortcuts: single chords and Ctrl+K V follow VSCode key dispatch") {
     jrim::ShortcutTable table;
     int previewToggles = 0;
@@ -5809,6 +5830,153 @@ TEST("preview render: table code cells paint one pill per span, not per soft-bre
         pos += 7;
     }
     CHECK_EQ(revealedPills, 3u);
+}
+
+// ---------------------------------------------------------------------------
+// PDF export: pure pagination & print palette (no D2D / printer needed)
+// ---------------------------------------------------------------------------
+
+TEST("pdf: pagination breaks at block boundaries and covers document contiguously") {
+    const std::vector<PageSpan> blocks = {{0.0f, 90.0f}, {95.0f, 200.0f}, {205.0f, 340.0f},
+                                          {345.0f, 460.0f}, {465.0f, 590.0f}};
+    const auto pages = PaginateSlices(blocks, 250.0f);
+    CHECK(pages.size() >= 2u);
+    CHECK(!pages.empty());
+    CHECK_NEAR(pages.front().top, 0.0, 1e-4);
+    for (size_t i = 0; i < pages.size(); ++i) {
+        CHECK(pages[i].bottom > pages[i].top);
+        CHECK(pages[i].bottom - pages[i].top <= 250.01f);
+        if (i > 0) CHECK_NEAR(pages[i].top, pages[i - 1].bottom, 1e-4);
+    }
+    CHECK_NEAR(pages.back().bottom, 590.0, 1e-3);
+    // 每页优先落在块末尾（0-200 / 200-340 / 340-590）
+    CHECK_EQ(pages.size(), 3u);
+    if (pages.size() == 3u) {
+        CHECK_NEAR(pages[0].bottom, 200.0, 1e-4);
+        CHECK_NEAR(pages[1].top, 200.0, 1e-4);
+        CHECK_NEAR(pages[1].bottom, 340.0, 1e-4);
+        CHECK_NEAR(pages[2].top, 340.0, 1e-4);
+    }
+}
+
+TEST("pdf: pagination hard-cuts oversized blocks with no gap or overlap") {
+    const std::vector<PageSpan> blocks = {{0.0f, 40.0f}, {40.0f, 940.0f}, {940.0f, 1000.0f}};
+    const float contentH = 300.0f;
+    const auto pages = PaginateSlices(blocks, contentH);
+    CHECK_EQ(pages.size(), 4u);
+    CHECK_NEAR(pages.front().top, 0.0, 1e-4);
+    for (size_t i = 0; i < pages.size(); ++i) {
+        CHECK(pages[i].bottom - pages[i].top <= contentH + 0.01f);
+        // 非末页都必须用满整页，不能因前面只有一小块而把巨块留到下一页
+        if (i + 1 < pages.size()) CHECK_NEAR(pages[i].bottom - pages[i].top, contentH, 0.01);
+        if (i > 0) CHECK_NEAR(pages[i].top, pages[i - 1].bottom, 1e-4);
+    }
+    CHECK_NEAR(pages.back().bottom, 1000.0, 1e-3);
+
+    // 随机多块高度：覆盖区间恒为 [0, maxBottom] 且相邻页首尾相接
+    std::mt19937 rng(20261224);
+    std::uniform_real_distribution<float> dist(10.0f, 800.0f);
+    for (int iter = 0; iter < 200; ++iter) {
+        std::vector<PageSpan> rnd;
+        float y = 0.0f;
+        for (int k = 0; k < 40; ++k) {
+            const float h = dist(rng);
+            rnd.push_back({y, y + h});
+            y += h;
+        }
+        const auto rp = PaginateSlices(rnd, 500.0f);
+        CHECK(!rp.empty());
+        CHECK_NEAR(rp.front().top, 0.0, 1e-4);
+        CHECK_NEAR(rp.back().bottom, y, 0.02);
+        for (size_t i = 0; i < rp.size(); ++i) {
+            CHECK(rp[i].bottom > rp[i].top);
+            CHECK(rp[i].bottom - rp[i].top <= 500.01f);
+            if (i > 0) CHECK_NEAR(rp[i].top, rp[i - 1].bottom, 1e-4);
+        }
+    }
+}
+
+TEST("pdf: pagination keeps headings with next block and snaps code hard cuts to line gaps") {
+    const std::vector<PageSpan> blocks = {{0.0f, 600.0f, false, 0.0f, 0.0f},
+                                          {610.0f, 660.0f, true, 0.0f, 0.0f},
+                                          {665.0f, 885.0f, false, 0.0f, 0.0f}};
+    const auto p1 = PaginateSlices(blocks, 700.0f);
+    CHECK_EQ(p1.size(), 2u);
+    if (p1.size() == 2u) CHECK_NEAR(p1[0].bottom, 610.0, 1e-4); // 回退到标题块起点
+
+    // 标题恰好是页首第一个块时不能回退到 <= pos（防止死循环）
+    const std::vector<PageSpan> firstHeading = {{0.0f, 60.0f, true, 0.0f, 0.0f},
+                                                {65.0f, 1500.0f, false, 0.0f, 0.0f}};
+    const auto p2 = PaginateSlices(firstHeading, 700.0f);
+    CHECK(p2.size() >= 2u);
+    CHECK(p2[0].bottom > p2[0].top);
+
+    const std::vector<PageSpan> code = {{0.0f, 1000.0f, false, 16.0f, 21.0f}};
+    const auto cp = PaginateSlices(code, 200.0f);
+    CHECK(cp.size() > 1u);
+    for (size_t i = 0; i + 1 < cp.size(); ++i) {
+        const float rel = cp[i].bottom - (code[0].top + 16.0f - 0.5f);
+        const float k = std::round(rel / 21.0f);
+        CHECK(std::fabs(rel - k * 21.0f) < 1e-2f);
+    }
+}
+
+TEST("pdf: pagination handles empty and degenerate inputs") {
+    const auto blank = PaginateSlices({}, 900.0f);
+    CHECK_EQ(blank.size(), 1u);
+    CHECK_NEAR(blank[0].top, 0.0, 1e-4);
+    CHECK_NEAR(blank[0].bottom, 900.0, 1e-4);
+    CHECK(PaginateSlices({}, 0.0f).empty());
+    CHECK(PaginateSlices({}, -10.0f).empty());
+}
+
+TEST("pdf: goldprint palette is white paper and never entered by theme cycling") {
+    const wui::ThemePalette p = MakeGoldPrintPalette();
+    CHECK(p.colors[static_cast<int>(wui::Token::AppBackground)] == Rgb(0xFFFFFF));
+    CHECK(p.colors[static_cast<int>(wui::Token::CardBackground)] == Rgb(0xFFFFFF));
+    CHECK(p.colors[static_cast<int>(wui::Token::TextPrimary)] == Rgb(0x262421));
+    CHECK(p.colors[static_cast<int>(wui::Token::Accent)] == Rgb(0xB08D4B));
+    CHECK(!ThemeIsDark(Theme::GoldPrint));
+    CHECK(goldprint::HeadingInk.r > goldprint::HeadingInk.b); // 暗金偏黑：R>B
+    CHECK(goldprint::HeadingInk.r < 0.3f);                    // 明度足够低，不刺眼
+    Theme t = Theme::Paper;
+    for (int i = 0; i < 32; ++i) {
+        t = CycleTheme(t);
+        CHECK(t != Theme::GoldPrint);
+    }
+}
+
+TEST("pdf: print spans and slice replay work on a multi-block preview") {
+    auto state = std::make_shared<AppState>();
+    std::string md;
+    for (int i = 0; i < 30; ++i) {
+        md += "## 第 " + std::to_string(i + 1) + " 节标题\n\n";
+        md += "这是一段用于 PDF 导出分页验证的正文，包含 **粗体** 与 `inline()` 代码。\n\n";
+    }
+    state->SetText(md);
+    state->ParseBudget(100000, 500.0); // SetText 只启动流式解析，测试需显式推完
+    state->theme = Theme::GoldPrint;
+    state->mode = Mode::Preview;
+    state->fontScale = 1.0f;
+    PreviewWidget preview(state);
+    preview.SetPrintBounds(wui::Rect{0.0f, 0.0f, 794.0f, 1123.0f});
+    const auto spans = preview.MeasurePrintSpans(MakeGoldPrintPalette());
+    CHECK(spans.size() >= 50u);
+    CHECK(!spans.empty() && spans.back().bottom > 1200.0f);
+    if (spans.empty()) return;
+
+    // 对跨页区间重放到 RecordingPaintContext：应当产生文字绘制指令
+    wui::RecordingPaintContext rec;
+    preview.PaintPrintSlice(rec, MakeGoldPrintPalette(), spans[0].top,
+                            spans[0].top + 700.0f, 68.0f);
+    CHECK(!rec.Text().empty());
+    CHECK(Contains(rec.Text(), "text "));
+
+    // 最后一页右下角署名：含 logo 底章与「Jmark / markdown editor print」文字
+    wui::RecordingPaintContext markRec;
+    preview.PaintPrintColophon(markRec, 742.0f, 1083.0f);
+    CHECK(Contains(markRec.Text(), "Jmark"));
+    CHECK(Contains(markRec.Text(), "markdown editor print"));
 }
 
 int main(int argc, char** argv) {

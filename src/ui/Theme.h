@@ -7,7 +7,12 @@
 
 namespace jrim {
 
-enum class Theme : unsigned char { Paper, EyeCare, Neon, Bloom, Lilac, Mocha, Dark };
+enum class Theme : unsigned char {
+    Paper, EyeCare, Neon, Bloom, Lilac, Mocha, Dark,
+    // 内部专用：PDF 导出/打印的「耀金」配色（白底、中性墨、暗金标题、少量金点缀）。
+    // 不进入 CycleTheme 循环，界面主题切换永远不会落到它上面。
+    GoldPrint,
+};
 
 constexpr Theme kDefaultTheme = Theme::Paper;
 
@@ -17,6 +22,18 @@ const wchar_t* ThemeShortName(Theme theme);
 Theme CycleTheme(Theme theme);
 bool ThemeIsDark(Theme theme);
 wui::ThemePalette MakeThemePalette(Theme theme);
+
+// 耀金（PDF 导出）专用：调色板与几个不走 Token 的点缀色。
+// MakeGoldPrintPalette() == MakeThemePalette(Theme::GoldPrint)。
+wui::ThemePalette MakeGoldPrintPalette();
+namespace goldprint {
+inline const wui::Color HeadingInk = {0x3A / 255.0f, 0x2F / 255.0f, 0x1E / 255.0f, 1.0f,
+                                      wui::Token::None};   // #3A2F1E 暗金偏黑标题
+inline const wui::Color LinkInk = {0x8A / 255.0f, 0x6D / 255.0f, 0x3B / 255.0f, 1.0f,
+                                   wui::Token::None};      // #8A6D3B 链接深金
+inline const wui::Color TableHeaderFill = {0xF3 / 255.0f, 0xF1 / 255.0f, 0xEC / 255.0f, 1.0f,
+                                           wui::Token::None}; // #F3F1EC 表头浅灰底
+} // namespace goldprint
 
 // Search / mark band colours derived from the active theme's accent so the
 // highlights belong to the palette instead of clashing with it.

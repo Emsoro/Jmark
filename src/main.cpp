@@ -24,6 +24,7 @@
 #include "FileDialog.h"
 #include "JmarkHost.h"
 #include "Mvvm.h"
+#include "PdfExport.h"
 #include "Table.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -32,7 +33,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.4.5.0";
+constexpr wchar_t kAppVersion[] = L"2.4.6.0";
 
 // Streaming parse budget: the millisecond limit is what bounds a frame; the
 // line cap is only a safety net so a fast machine is not held to 2000 lines
@@ -359,6 +360,41 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             case Command::Help:
                 host->ShowShortcuts();
                 break;
+            case Command::ExportPdf: {
+                wui::FileDialogRequest req;
+                req.title = L"导出为 PDF（耀金配色）";
+                req.defaultExtension = L"pdf";
+                std::wstring baseName = state->fileName.empty() ? L"未命名" : state->fileName;
+                const size_t dot = baseName.find_last_of(L'.');
+                if (dot != std::wstring::npos && dot > 0) baseName.resize(dot);
+                req.suggestedName = baseName + L".pdf";
+                req.filters = {{L"PDF 文件 (*.pdf)", L"*.pdf"}};
+                if (!state->filePath.empty()) {
+                    req.initialPath =
+                        std::filesystem::path(state->filePath).parent_path().wstring();
+                }
+                const auto picked = ShowNativeSaveDialog(req, host->Window());
+                if (!picked.accepted || picked.paths.empty()) break;
+
+                HCURSOR prevCursor = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+                std::wstring error;
+                const bool exported =
+                    ExportPdfFile(state, picked.paths.front(), {}, &error);
+                SetCursor(prevCursor);
+
+                HWND hwnd = host->Window();
+                if (exported) {
+                    MessageBoxW(hwnd,
+                                (L"已导出白底耀金配色 PDF：\n" + picked.paths.front()).c_str(),
+                                L"导出 PDF", MB_OK | MB_ICONINFORMATION);
+                } else {
+                    const std::wstring msg =
+                        error.empty() ? L"导出 PDF 失败，请检查输出路径和 Microsoft Print to PDF 是否可用。"
+                                      : error;
+                    MessageBoxW(hwnd, msg.c_str(), L"导出 PDF 失败", MB_OK | MB_ICONWARNING);
+                }
+                break;
+            }
         }
         if (auto* root = host->Window()) InvalidateRect(root, nullptr, FALSE);
     };
@@ -738,6 +774,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                          separator(),
                          menuItem(L"保存", L"Ctrl+S", Command::Save),
                          menuItem(L"另存为…", L"Ctrl+Shift+S", Command::SaveAs),
+                         separator(),
+                         menuItem(L"导出为 PDF…", L"Ctrl+P", Command::ExportPdf),
                          separator(),
                          menuItem(L"退出", nullptr, Command::Exit)};
                 break;
@@ -1491,6 +1529,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         {L"Ctrl+O", command([run]() { run(Command::Open); })},
         {L"Ctrl+S", command([run]() { run(Command::Save); })},
         {L"Ctrl+Shift+S", command([run]() { run(Command::SaveAs); })},
+        {L"Ctrl+P", command([run]() { run(Command::ExportPdf); })},
         {L"Ctrl+Z", command([state]() { state->Undo(); })},
         {L"Ctrl+Y", command([state]() { state->Redo(); })},
         {L"Ctrl+Shift+Z", command([state]() { state->Redo(); })},

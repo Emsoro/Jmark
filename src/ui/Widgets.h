@@ -165,6 +165,26 @@ public:
     explicit PreviewWidget(std::shared_ptr<AppState> state);
 
     void OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) override;
+    // PDF 导出/打印专用：按文档绝对坐标切分与绘制，复用 PaintBlock，但不画
+    // 选区/光标/滚动条/语言标签/复制按钮，也不修改 editRows_ 等交互状态。
+    // MeasurePrintSpans 的结果供外层分页器计算页区间，PaintPrintSlice 负责某一页的绘制。
+    struct PrintSpan {
+        float top = 0;
+        float bottom = 0;
+        bool keepWithNext = false;   // 标题等块：尽量不要与下一块拆在两页
+        float lineOffset = 0.0f;     // 代码块首行文字相对块顶的偏移
+        float linePitch = 0.0f;      // >0 表示可按行吸附硬切位置（避免切在半行字上）
+    };
+    std::vector<PrintSpan> MeasurePrintSpans(const wui::ThemePalette& palette);
+    // 绘制落在 [sliceTop, sliceBottom) 文档区间内的部分；drawOffsetY 是文档 sliceTop
+    // 在纸面上的起始 y（即页边距），故文档 y 绘制在 y - sliceTop + drawOffsetY。
+    // 调用方需把 ctx 裁剪到本页内容区，跨页块即可在页边界自然截断。
+    void PaintPrintSlice(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
+                         float sliceTop, float sliceBottom, float drawOffsetY);
+    // 最后一页右下角的出版级署名（colophon）：暗金墨圆角底章 + 骏马标 +
+    // 「Jmark / markdown editor print」双行字；rightEdge 为正文右边界，centerY 为页脚行中心。
+    void PaintPrintColophon(wui::PaintCtx& ctx, float rightEdge, float centerY);
+    void SetPrintBounds(const wui::Rect& r) { bounds_ = r; }
     void OnPointerDown(const wui::Point& p) override;
     void OnPointerUp(const wui::Point& p) override;
     void OnPointerMove(const wui::Point& p) override;
@@ -394,6 +414,11 @@ private:
     bool IsVerbatimEditing(const Block& block) const;
     void SyncCaretView();
     void DrawSelectionRows(wui::PaintCtx& ctx, const wui::ThemePalette& palette) const;
+    void PaintFootnoteList(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
+                           float listTop, const InlineRefs* refs);
+    float FootnoteListHeight() const {
+        return 40.0f + 30.0f * static_cast<float>(footnoteEntries_.size());
+    }
 
     float S(float base) const { return state_->Scale(base); }
     float LineH() const { return state_->LineHeight(); }
@@ -435,6 +460,21 @@ private:
     float caretX_ = 0.0f;
     float caretY_ = 0.0f;
     float caretH_ = 20.0f;
+    // PDF 导出打印模式：抑制交互性装饰与原地展开/选区绘制。
+    bool printing_ = false;
+    struct PrintUnit {
+        size_t blockIndex = static_cast<size_t>(-1); // npos = 文末脚注列表
+        float top = 0, bottom = 0;
+    };
+    std::vector<PrintUnit> printUnits_;
+    struct PrintMeta {
+        bool keepWithNext = false;
+        float lineOffset = 0.0f;
+        float linePitch = 0.0f;
+    };
+    std::vector<PrintMeta> printMeta_;
+    std::shared_ptr<const wui::Bitmap> printIcon_; // 骏马标（资源 101 懒加载）
+    bool printIconTried_ = false;
 };
 
 class SplitterWidget final : public wui::Widget {

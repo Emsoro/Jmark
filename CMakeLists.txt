@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.4.5.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.4.6.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -189,6 +189,8 @@ add_executable(Jmark WIN32
     src/app/Persist.cpp
     src/app/Shortcuts.cpp
     src/app/UpdateCheck.cpp
+    src/export/CommandListPaintContext.cpp
+    src/export/PdfExport.cpp
     src/host/JmarkHost.cpp
     src/md/Buffer.cpp
     src/md/Parser.cpp
@@ -220,10 +222,11 @@ endif()
 target_include_directories(Jmark PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/export"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(Jmark PRIVATE wui_framework clatexmath winhttp)
+target_link_libraries(Jmark PRIVATE wui_framework clatexmath winhttp d3d11 shlwapi)
 
 # Headless unit tests: the document kernel, the widgets that own user input, and a
 # preview paint into Werfs' RecordingPaintContext. No window, no DWrite, no message
@@ -252,6 +255,7 @@ target_include_directories(JmarkTests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/export"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")

@@ -36,6 +36,7 @@ enum class Command : unsigned char {
     New, Open, OpenFolder, Save, SaveAs, Exit,
     ModeSource, ModeSplit, ModePreview,
     Theme, Help,
+    ExportPdf, // 追加在末尾，保持 ModeSource..ModePreview 连续值不变
 };
 
 struct EditOp {
