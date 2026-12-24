@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.4.4.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.4.5.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -185,6 +185,7 @@ add_executable(Jmark WIN32
     src/app.rc
     "${CMAKE_CURRENT_BINARY_DIR}/app_version.rc"
     "${_microtex_font_rc}"
+    src/app/FileAssoc.cpp
     src/app/Persist.cpp
     src/app/Shortcuts.cpp
     src/app/UpdateCheck.cpp
@@ -231,6 +232,7 @@ target_link_libraries(Jmark PRIVATE wui_framework clatexmath winhttp)
 add_executable(JmarkTests
     tests/Tests.cpp
     "${_microtex_font_rc}"
+    src/app/FileAssoc.cpp
     src/app/Persist.cpp
     src/app/Shortcuts.cpp
     src/app/UpdateCheck.cpp

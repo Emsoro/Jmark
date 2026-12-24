@@ -814,6 +814,218 @@ void AppState::ToggleMark() {
     else findMarks.push_back(match);
 }
 
+void AppState::ApplyFormat(FormatCommand cmd) {
+    const size_t a = selAnchor == static_cast<size_t>(-1)
+        ? caret : std::min(caret, selAnchor);
+    const size_t b = selAnchor == static_cast<size_t>(-1)
+        ? caret : std::max(caret, selAnchor);
+    const bool hasSel = b > a;
+
+    const auto setSelection = [&](size_t c, size_t anchor) {
+        caret = std::min(c, buffer.Size());
+        selAnchor = anchor == static_cast<size_t>(-1)
+            ? static_cast<size_t>(-1) : std::min(anchor, buffer.Size());
+        caretColumn = 0;
+    };
+
+    const auto toggleInline = [&](const std::string& mark) {
+        const size_t n = mark.size();
+        if (hasSel) {
+            const std::string before = a >= n ? buffer.Slice(a - n, n) : std::string();
+            const std::string after = b + n <= buffer.Size() ? buffer.Slice(b, n) : std::string();
+            if (before == mark && after == mark) {
+                const std::string inner = buffer.Slice(a, b - a);
+                EditAt(a - n, (b - a) + 2 * n, inner);
+                setSelection(a - n, b - n);
+                return;
+            }
+            std::string inner = buffer.Slice(a, b - a);
+            if (inner.size() >= 2 * n && inner.compare(0, n, mark) == 0 &&
+                inner.compare(inner.size() - n, n, mark) == 0) {
+                inner = inner.substr(n, inner.size() - 2 * n);
+                EditAt(a, b - a, inner);
+                setSelection(a, a + inner.size());
+                return;
+            }
+            EditAt(a, b - a, mark + inner + mark);
+            setSelection(a + n, b + n);
+        } else {
+            EditAt(a, 0, mark + mark);
+            setSelection(a + n, static_cast<size_t>(-1));
+        }
+    };
+
+    const auto toggleLinePrefix = [&](const std::string& prefix) {
+        const size_t line = buffer.LineOf(std::min(caret, buffer.Size()));
+        const size_t ls = buffer.LineStart(line);
+        const size_t le = buffer.LineEnd(line);
+        const std::string text = buffer.Line(line);
+        const size_t rel = caret > ls ? std::min(caret - ls, text.size()) : 0;
+        if (text.compare(0, prefix.size(), prefix) == 0) {
+            EditAt(ls, prefix.size(), "");
+            setSelection(ls + (rel >= prefix.size() ? rel - prefix.size() : 0),
+                         static_cast<size_t>(-1));
+        } else {
+            EditAt(ls, 0, prefix);
+            setSelection(ls + prefix.size() + rel, static_cast<size_t>(-1));
+        }
+    };
+
+    const auto setHeadingLevel = [&](int level, size_t caretLine) {
+        const size_t ls = buffer.LineStart(caretLine);
+        const size_t le = buffer.LineEnd(caretLine);
+        std::string text = buffer.Line(caretLine);
+        const size_t rel = caret > ls ? std::min(caret - ls, text.size()) : 0;
+        size_t i = 0;
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
+        size_t hashes = 0;
+        size_t j = i;
+        while (j < text.size() && text[j] == '#') { ++hashes; ++j; }
+        size_t strip = 0;
+        if (hashes >= 1 && hashes <= 6 &&
+            (j == text.size() || text[j] == ' ' || text[j] == '\t')) {
+            strip = j;
+            if (strip < text.size() && (text[strip] == ' ' || text[strip] == '\t')) ++strip;
+            text.erase(0, strip);
+        }
+        std::string prefix;
+        if (level > 0) prefix = std::string(static_cast<size_t>(level), '#') + " ";
+        EditAt(ls, le - ls, prefix + text);
+        const size_t nextRel = rel >= strip ? rel - strip + prefix.size() : prefix.size();
+        setSelection(ls + std::min(nextRel, prefix.size() + text.size()),
+                     static_cast<size_t>(-1));
+    };
+
+    const auto currentHeadingLevel = [&](size_t caretLine) -> int {
+        const std::string text = buffer.Line(caretLine);
+        size_t i = 0;
+        while (i < text.size() && i < 3 && text[i] == ' ') ++i;
+        size_t j = i;
+        while (j < text.size() && text[j] == '#') ++j;
+        const size_t hashes = j - i;
+        if (hashes >= 1 && hashes <= 6 &&
+            (j == text.size() || text[j] == ' ' || text[j] == '\t')) {
+            return static_cast<int>(hashes);
+        }
+        return 0;
+    };
+
+    const auto insertSkeleton = [&](const std::string& skeleton, size_t caretInBlock) {
+        const size_t line = buffer.LineOf(std::min(caret, buffer.Size()));
+        const size_t ls = buffer.LineStart(line);
+        EditAt(ls, 0, skeleton);
+        setSelection(ls + caretInBlock, static_cast<size_t>(-1));
+    };
+
+    const auto insertLinkOrImage = [&](bool image) {
+        const std::string label = hasSel ? buffer.Slice(a, b - a)
+                                         : (image ? "图片" : "文字");
+        const std::string prefix = image ? "![" : "[";
+        const std::string body = prefix + label + "](url)";
+        EditAt(a, hasSel ? b - a : 0, body);
+        const size_t urlAt = a + prefix.size() + label.size() + 2; // after "]("
+        setSelection(urlAt, urlAt + 3);
+    };
+
+    const auto changeIndent = [&](bool outdent) {
+        const size_t firstLine = buffer.LineOf(a);
+        const size_t lastLine = buffer.LineOf(b > a ? b - 1 : a);
+        const size_t from = buffer.LineStart(firstLine);
+        std::vector<std::pair<size_t, long long>> edits;
+        for (size_t l = lastLine + 1; l-- > firstLine;) {
+            const size_t ls = buffer.LineStart(l);
+            const std::string text = buffer.Line(l);
+            if (!outdent) {
+                EditAt(ls, 0, "    ");
+                edits.push_back({ls, 4});
+            } else {
+                size_t n = 0;
+                while (n < text.size() && n < 4 && text[n] == ' ') ++n;
+                if (n) {
+                    EditAt(ls, n, "");
+                    edits.push_back({ls, -static_cast<long long>(n)});
+                }
+            }
+        }
+        const auto shifted = [&](size_t off) {
+            long long delta = 0;
+            for (const auto& e : edits) {
+                if (e.first <= off) delta += e.second;
+            }
+            return static_cast<size_t>(std::max<long long>(0, static_cast<long long>(off) + delta));
+        };
+        setSelection(shifted(a), shifted(b));
+        (void)from;
+    };
+
+    switch (cmd) {
+        case FormatCommand::Bold:        toggleInline("**"); break;
+        case FormatCommand::Italic:      toggleInline("*"); break;
+        case FormatCommand::InlineCode:  toggleInline("`"); break;
+        case FormatCommand::Strike:      toggleInline("~~"); break;
+        case FormatCommand::Highlight:   toggleInline("=="); break;
+        case FormatCommand::InlineMath:  toggleInline("$"); break;
+        case FormatCommand::Link:        insertLinkOrImage(false); break;
+        case FormatCommand::Image:       insertLinkOrImage(true); break;
+        case FormatCommand::ClearFormat: {
+            // Unwrap one layer of inline markup around the selection, or strip
+            // the block marker from the caret's line.
+            static const char* kMarks[] = {"**", "~~", "==", "*", "`", "$"};
+            bool unwrapped = false;
+            if (hasSel) {
+                for (const char* m : kMarks) {
+                    const std::string mark(m);
+                    const size_t n = mark.size();
+                    const std::string before = a >= n ? buffer.Slice(a - n, n) : std::string();
+                    const std::string after = b + n <= buffer.Size() ? buffer.Slice(b, n) : std::string();
+                    if (before == mark && after == mark) {
+                        const std::string inner = buffer.Slice(a, b - a);
+                        EditAt(a - n, (b - a) + 2 * n, inner);
+                        setSelection(a - n, b - n);
+                        unwrapped = true;
+                        break;
+                    }
+                }
+            }
+            if (!unwrapped) setHeadingLevel(0, buffer.LineOf(std::min(caret, buffer.Size())));
+            break;
+        }
+        case FormatCommand::Heading1: case FormatCommand::Heading2:
+        case FormatCommand::Heading3: case FormatCommand::Heading4:
+        case FormatCommand::Heading5: case FormatCommand::Heading6:
+            setHeadingLevel(1 + static_cast<int>(cmd) - static_cast<int>(FormatCommand::Heading1),
+                            buffer.LineOf(std::min(caret, buffer.Size())));
+            break;
+        case FormatCommand::Paragraph:
+            setHeadingLevel(0, buffer.LineOf(std::min(caret, buffer.Size())));
+            break;
+        case FormatCommand::HeadingUp:
+        case FormatCommand::HeadingDown: {
+            const size_t line = buffer.LineOf(std::min(caret, buffer.Size()));
+            const int level = currentHeadingLevel(line);
+            const int next = std::clamp(
+                level + (cmd == FormatCommand::HeadingUp ? -1 : 1), 0, 6);
+            setHeadingLevel(next, line);
+            break;
+        }
+        case FormatCommand::InsertTable:
+            insertSkeleton("| 列 1 | 列 2 |\n| --- | --- |\n|  |  |\n", 2);
+            break;
+        case FormatCommand::InsertCode:
+            insertSkeleton("```\n\n```\n", 4);
+            break;
+        case FormatCommand::InsertMath:
+            insertSkeleton("$$\n\n$$\n", 3);
+            break;
+        case FormatCommand::InsertQuote:        toggleLinePrefix("> "); break;
+        case FormatCommand::InsertOrderedList:  toggleLinePrefix("1. "); break;
+        case FormatCommand::InsertBulletList:   toggleLinePrefix("- "); break;
+        case FormatCommand::InsertTaskList:     toggleLinePrefix("- [ ] "); break;
+        case FormatCommand::Indent:   changeIndent(false); break;
+        case FormatCommand::Outdent:  changeIndent(true); break;
+    }
+}
+
 void AppState::MarkDirty() { dirty = true; }
 
 } // namespace jrim

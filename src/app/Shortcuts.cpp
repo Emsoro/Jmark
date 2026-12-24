@@ -10,6 +10,53 @@
 namespace jrim {
 namespace {
 
+// Werfs' ParseAccelerator covers letters, digits, F-keys and named keys, but
+// not the OEM punctuation keys the Markdown shortcuts use (Ctrl+/, Ctrl+Alt+\,
+// Ctrl+], Ctrl+`, Ctrl+= ...). Parse those locally and fall back to Werfs for
+// everything else, so the framework stays untouched.
+bool ParseStep(std::string_view text, int& vk, int& modifiers) {
+    if (wui::ParseAccelerator(text, vk, modifiers)) return true;
+    std::string spec(text);
+    for (char& c : spec) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (start <= spec.size()) {
+        const size_t plus = spec.find('+', start);
+        const std::string part = spec.substr(
+            start, plus == std::string::npos ? std::string::npos : plus - start);
+        if (!part.empty()) parts.push_back(part);
+        if (plus == std::string::npos) break;
+        start = plus + 1;
+    }
+    if (parts.empty()) return false;
+    int mods = 0;
+    for (size_t i = 0; i + 1 < parts.size(); ++i) {
+        if (parts[i] == "ctrl" || parts[i] == "control") mods |= wui::ModCtrl;
+        else if (parts[i] == "shift") mods |= wui::ModShift;
+        else if (parts[i] == "alt") mods |= wui::ModAlt;
+        else return false;
+    }
+    const std::string& key = parts.back();
+    if (key.size() != 1) return false;
+    int code = 0;
+    switch (key[0]) {
+        case '/':  code = 0xBF; break; // VK_OEM_2
+        case '\\': code = 0xDC; break; // VK_OEM_5
+        case '[':  code = 0xDB; break; // VK_OEM_4
+        case ']':  code = 0xDD; break; // VK_OEM_6
+        case '`':  code = 0xC0; break; // VK_OEM_3
+        case '=':  code = 0xBB; break; // VK_OEM_PLUS
+        case '+':  code = 0xBB; break; // VK_OEM_PLUS
+        case '-':  code = 0xBD; break; // VK_OEM_MINUS
+        default: return false;
+    }
+    vk = code;
+    modifiers = mods;
+    return true;
+}
+
 std::vector<std::string> Steps(std::string_view text) {
     std::vector<std::string> out;
     size_t from = 0;
@@ -34,11 +81,11 @@ bool ShortcutTable::Add(const std::string& text, Action action, bool priority) {
     const auto parts = Steps(text);
     if (parts.empty() || parts.size() > 2) return false;
     Binding b;
-    if (!wui::ParseAccelerator(parts[0], b.first.vk, b.first.modifiers) || b.first.vk == 0) {
+    if (!ParseStep(parts[0], b.first.vk, b.first.modifiers) || b.first.vk == 0) {
         return false;
     }
     if (parts.size() == 2) {
-        if (!wui::ParseAccelerator(parts[1], b.second.vk, b.second.modifiers) ||
+        if (!ParseStep(parts[1], b.second.vk, b.second.modifiers) ||
             b.second.vk == 0) {
             return false;
         }

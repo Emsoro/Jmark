@@ -19,6 +19,19 @@ namespace jrim {
 
 enum class Mode : unsigned char { Source, Split, Preview };
 
+// Markdown formatting / insertion commands bound to keyboard shortcuts. Every
+// command edits the buffer through EditAt() so undo, find offsets, dirty state
+// and incremental parsing stay in sync with typing.
+enum class FormatCommand : unsigned char {
+    Bold, Italic, InlineCode, Strike, Highlight, InlineMath,
+    Link, Image, ClearFormat,
+    Heading1, Heading2, Heading3, Heading4, Heading5, Heading6, Paragraph,
+    HeadingUp, HeadingDown,
+    InsertTable, InsertCode, InsertMath, InsertQuote,
+    InsertOrderedList, InsertBulletList, InsertTaskList,
+    Indent, Outdent,
+};
+
 enum class Command : unsigned char {
     New, Open, OpenFolder, Save, SaveAs, Exit,
     ModeSource, ModeSplit, ModePreview,
@@ -86,6 +99,9 @@ struct AppState {
     bool dirty = false;
     Theme theme = kDefaultTheme;
     Mode mode = Mode::Split;
+    // View to return to when toggling off Preview / Source / Split (Typora-style
+    // toggle semantics: Ctrl+E, Ctrl+/, Ctrl+Alt+\).
+    Mode previousMode = Mode::Preview;
     float splitRatio = 0.52f;
     float sourceScroll = 0.0f;
     float previewScroll = 0.0f;
@@ -201,6 +217,9 @@ struct AppState {
     // Parses a bounded prefix (or continues a previous one) and refreshes the
     // Fenwick row heights. Returns true when new blocks were materialised.
     bool ParseBudget(size_t maxLines, double maxMs);
+
+    // Applies a Markdown format / insert command at the current caret/selection.
+    void ApplyFormat(FormatCommand cmd);
 
     void MarkDirty();
 

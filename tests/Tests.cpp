@@ -37,6 +37,7 @@
 #include "Mermaid.h"
 #include "Model.h"
 #include "Parser.h"
+#include "FileAssoc.h"
 #include "Persist.h"
 #include "Shortcuts.h"
 #include "SoftwareRender.h"
@@ -4303,6 +4304,8 @@ TEST("shortcuts help card: aligned rows, selection and copy button") {
 
     wui::RecordingPaintContext recorder;
     help.Paint(recorder, MakeThemePalette(kDefaultTheme));
+    // Derive geometry from the recorded paint ops: the card grows with content,
+    // so hardcoded coordinates would be stale whenever the shortcut list changes.
     const std::string& ops = recorder.Text();
     CHECK(Contains(ops, "Jmark 快捷键"));
     CHECK(Contains(ops, "复制所选"));
@@ -4314,33 +4317,43 @@ TEST("shortcuts help card: aligned rows, selection and copy button") {
     CHECK(Contains(ops, "Ctrl+Shift+S"));
     CHECK(Contains(ops, "关闭"));
 
-    // Card is 660x400 centred in 1000x700: x 170..830, y 150..550.
-    // First body line sits at x=298, y=236..254.
+    const auto rectOf = [&](const std::string& needle, size_t from = 0) -> wui::Rect {
+        const size_t at = ops.find("text \"" + needle + "\" ", from);
+        if (at == std::string::npos) return {};
+        float x = 0, y = 0, w = 0, h = 0;
+        CHECK(sscanf(ops.c_str() + at + needle.size() + 8, "%f %f %f %f", &x, &y, &w, &h) == 4);
+        return {x, y, w, h};
+    };
     const std::wstring firstLine = L"新建 Ctrl+N    打开 Ctrl+O    保存 Ctrl+S    另存为 Ctrl+Shift+S";
+    const wui::Rect firstRect = rectOf("新建 Ctrl+N    打开 Ctrl+O    保存 Ctrl+S    另存为 Ctrl+Shift+S");
+    const wui::Rect copyRect = rectOf("复制所选");
+    const wui::Rect closeRect = rectOf("关闭");
+    const wui::Point copyAt{copyRect.x + copyRect.w * 0.5f, copyRect.y + copyRect.h * 0.5f};
+    const wui::Point closeAt{closeRect.x + closeRect.w * 0.5f, closeRect.y + closeRect.h * 0.5f};
 
     // No selection: Ctrl+C and the copy button do not copy anything.
     g_fakeClipboard.Clear();
     CHECK(help.OnKeyDown('C', wui::ModCtrl));
     CHECK(g_fakeClipboard.GetText().empty());
-    help.OnPointerDown(wui::Point{652.0f, 514.0f});
-    help.OnPointerUp(wui::Point{652.0f, 514.0f});
+    help.OnPointerDown(copyAt);
+    help.OnPointerUp(copyAt);
     CHECK(g_fakeClipboard.GetText().empty());
 
     // Drag-select the first line, then copy through the button.
-    help.OnPointerDown(wui::Point{298.0f, 245.0f});
-    help.OnPointerMove(wui::Point{820.0f, 245.0f});
-    help.OnPointerUp(wui::Point{820.0f, 245.0f});
+    help.OnPointerDown(wui::Point{firstRect.x, firstRect.y + firstRect.h * 0.5f});
+    help.OnPointerMove(wui::Point{firstRect.x + firstRect.w, firstRect.y + firstRect.h * 0.5f});
+    help.OnPointerUp(wui::Point{firstRect.x + firstRect.w, firstRect.y + firstRect.h * 0.5f});
     CHECK(help.SelectedText() == firstLine);
 
     g_fakeClipboard.Clear();
-    help.OnPointerDown(wui::Point{652.0f, 514.0f});
-    help.OnPointerUp(wui::Point{652.0f, 514.0f});
+    help.OnPointerDown(copyAt);
+    help.OnPointerUp(copyAt);
     CHECK(g_fakeClipboard.GetText() == firstLine);
     CHECK(g_fakeClipboard.GetText().find(L"Jmark 快捷键") == std::wstring::npos);
 
-    // 关闭 button (centre 758,514) dismisses the card.
-    help.OnPointerDown(wui::Point{758.0f, 514.0f});
-    help.OnPointerUp(wui::Point{758.0f, 514.0f});
+    // 关闭 button dismisses the card.
+    help.OnPointerDown(closeAt);
+    help.OnPointerUp(closeAt);
     CHECK(!help.Active());
 }
 
@@ -4610,6 +4623,73 @@ TEST("shortcuts: single chords and Ctrl+K V follow VSCode key dispatch") {
     fired.clear();
     CHECK(!table.OnPriorityKeyDown('V', 0, now + std::chrono::milliseconds(1700), fired));
     CHECK_EQ(splitToggles, 2);
+}
+
+TEST("fileassoc: open command quotes the executable and passes %1") {
+    CHECK_EQ(jrim::fileassoc::OpenCommand(L"C:\\Program Files\\Jmark.exe"),
+             std::wstring(L"\"C:\\Program Files\\Jmark.exe\" \"%1\""));
+    CHECK(std::wstring(jrim::fileassoc::kProgId) == L"JmarkMarkdown");
+}
+
+TEST("shortcuts: punctuation keys bind for Typora / Obsidian view switches") {
+    jrim::ShortcutTable table;
+    int preview = 0, source = 0, split = 0, bold = 0;
+    CHECK(table.Add("Ctrl+E", [&]() { ++preview; }, true));
+    CHECK(table.Add("Ctrl+/", [&]() { ++source; }, true));
+    CHECK(table.Add("Ctrl+Alt+\\", [&]() { ++split; }, true));
+    CHECK(table.Add("Ctrl+B", [&]() { ++bold; }));
+    using wui::ModCtrl;
+    using wui::ModAlt;
+    using Clock = jrim::ShortcutTable::Clock;
+    const auto now = Clock::now();
+    std::vector<jrim::ShortcutTable::Action> fired;
+
+    CHECK(table.OnPriorityKeyDown('E', ModCtrl, now, fired));
+    CHECK(table.OnPriorityKeyDown(0xBF, ModCtrl, now, fired));  // VK_OEM_2 '/'
+    CHECK(table.OnPriorityKeyDown(0xDC, ModCtrl | ModAlt, now, fired)); // VK_OEM_5 '\'
+    CHECK(table.OnKeyDown('B', ModCtrl, now, fired));
+    CHECK_EQ(fired.size(), 4u);
+    for (auto& action : fired) action();
+    CHECK_EQ(preview, 1);
+    CHECK_EQ(source, 1);
+    CHECK_EQ(split, 1);
+    CHECK_EQ(bold, 1);
+}
+
+TEST("format: inline wrap, headings, list prefix and indent go through undo") {
+    InstallServices();
+    auto state = MakeState("hello world\n");
+    state->caret = 6;
+    state->selAnchor = 11; // select "world"
+
+    state->ApplyFormat(jrim::FormatCommand::Bold);
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("hello **world**\n"));
+    CHECK_EQ(state->buffer.Slice(state->caret, state->selAnchor - state->caret), std::string("world"));
+    state->Undo();
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("hello world\n"));
+
+    state->caret = 0;
+    state->selAnchor = static_cast<size_t>(-1);
+    state->ApplyFormat(jrim::FormatCommand::Heading2);
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("## hello world\n"));
+    state->ApplyFormat(jrim::FormatCommand::HeadingUp);
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("# hello world\n"));
+    state->ApplyFormat(jrim::FormatCommand::Paragraph);
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("hello world\n"));
+
+    state->ApplyFormat(jrim::FormatCommand::InsertBulletList);
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("- hello world\n"));
+    state->ApplyFormat(jrim::FormatCommand::Indent);
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("    - hello world\n"));
+    state->ApplyFormat(jrim::FormatCommand::Outdent);
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("- hello world\n"));
+    state->ApplyFormat(jrim::FormatCommand::InsertBulletList); // toggle off
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("hello world\n"));
+
+    state->ApplyFormat(jrim::FormatCommand::InsertTable);
+    CHECK(Contains(state->buffer.Slice(0, state->buffer.Size()), "| --- | --- |"));
+    state->Undo();
+    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), std::string("hello world\n"));
 }
 
 

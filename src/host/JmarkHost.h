@@ -78,6 +78,7 @@ public:
     void ToggleMaximize();
     void CloseWindow();
     void FocusWidget(wui::Widget* target);
+    wui::Widget* FocusedWidget() const { return focused_.lock().get(); }
 
     // Window frame persistence: physical pixels, captured before the window dies.
     void SetInitialPlacement(int x, int y, int w, int h, bool maximized);

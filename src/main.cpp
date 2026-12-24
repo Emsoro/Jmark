@@ -19,6 +19,7 @@
 
 #include "Core.h"
 #include "Demo.h"
+#include "FileAssoc.h"
 #include "Persist.h"
 #include "FileDialog.h"
 #include "JmarkHost.h"
@@ -31,7 +32,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.4.4.0";
+constexpr wchar_t kAppVersion[] = L"2.4.5.0";
 
 // Streaming parse budget: the millisecond limit is what bounds a frame; the
 // line cap is only a safety net so a fast machine is not held to 2000 lines
@@ -728,7 +729,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     auto showMenu = [&](int id, wui::Point anchor) {
         std::vector<wui::PopupMenuItem> items;
         switch (id) {
-            case 0: // 文件
+            case 0: { // 文件
+                wui::PopupMenuItem assoc;
+                const bool associated = fileassoc::IsAssociated();
+                assoc.text = associated ? L"取消 .md 文件关联" : L"关联 .md 文件";
+                assoc.command = command([associated, &host]() {
+                    const bool ok = associated ? fileassoc::Unassociate()
+                                               : fileassoc::Associate();
+                    host->ShowConfirm(associated ? L"取消文件关联" : L"关联 .md 文件",
+                        ok ? (associated ? L"已取消 .md / .markdown 文件与 Jmark 的关联。"
+                                         : L"已将 .md / .markdown 文件关联到 Jmark，双击即可用 Jmark 打开。")
+                           : L"文件关联设置失败，请检查注册表权限。",
+                        {L"确定"}, nullptr);
+                });
                 items = {menuItem(L"新建", L"Ctrl+N", Command::New),
                          menuItem(L"打开…", L"Ctrl+O", Command::Open),
                          menuItem(L"打开文件夹…", nullptr, Command::OpenFolder),
@@ -736,8 +749,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                          menuItem(L"保存", L"Ctrl+S", Command::Save),
                          menuItem(L"另存为…", L"Ctrl+Shift+S", Command::SaveAs),
                          separator(),
+                         assoc,
+                         separator(),
                          menuItem(L"退出", nullptr, Command::Exit)};
                 break;
+            }
             case 1: { // 编辑
                 wui::PopupMenuItem undoItem;
                 undoItem.text = L"撤销"; undoItem.hint = L"Ctrl+Z";
@@ -1448,6 +1464,40 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (ext != L".md" && ext != L".markdown" && ext != L".txt") return;
         if (openPathInTabWithMode) openPathInTabWithMode(path, Mode::Preview);
     };
+    // Document shortcuts only apply when a document surface has focus; the
+    // find bar and help cards handle their own keys (e.g. Ctrl+A / Ctrl+V).
+    const auto documentFocused = [&]() {
+        auto* f = host->FocusedWidget();
+        return !state->showWelcome && (f == source.get() || f == preview.get());
+    };
+    const auto formatCommand = [&](FormatCommand cmd) {
+        return command([state, documentFocused, cmd]() {
+            if (documentFocused()) state->ApplyFormat(cmd);
+        });
+    };
+    const auto openFindTab = [&](int tab) {
+        openFind();
+        state->findTab = tab;
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+
+    // Mode switching: Ctrl+E toggles Source <-> Preview (Obsidian); Ctrl+/
+    // toggles source mode and Ctrl+Alt+\ toggles split preview (Typora/Inkora);
+    // Ctrl+Shift+V stays as the VSCode-compatible preview toggle.
+    const auto switchMode = [&](Mode target, bool focusSource) {
+        if (state->mode != target) state->previousMode = state->mode;
+        run(target == Mode::Source ? Command::ModeSource
+            : target == Mode::Split ? Command::ModeSplit
+                                    : Command::ModePreview);
+        host->FocusWidget(focusSource ? static_cast<wui::Widget*>(source.get())
+                                      : static_cast<wui::Widget*>(preview.get()));
+    };
+    const auto togglePreview = [&]() {
+        const Mode back = state->previousMode == Mode::Split ? Mode::Split : Mode::Source;
+        switchMode(state->mode == Mode::Preview ? back : Mode::Preview,
+                   state->mode == Mode::Preview);
+    };
+
     options.accelerators = {
         {L"Ctrl+N", command([run]() { run(Command::New); })},
         {L"Ctrl+O", command([run]() { run(Command::Open); })},
@@ -1459,30 +1509,74 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         {L"Ctrl+C", command([copySelection]() { copySelection(false); })},
         {L"Ctrl+X", command([copySelection]() { copySelection(true); })},
         {L"Ctrl+V", command([pasteText]() { pasteText(); })},
-        {L"Ctrl+F", command([openFind]() { openFind(); })},
+        {L"Ctrl+F", command([openFindTab]() { openFindTab(0); })},
+        {L"Ctrl+H", command([openFindTab]() { openFindTab(1); })},
         {L"F3", command([state, revealFindLine]() {
             if (state->FindNext(true)) revealFindLine(state->buffer.LineOf(state->findPos));
         })},
         {L"Shift+F3", command([state, revealFindLine]() {
             if (state->FindNext(false)) revealFindLine(state->buffer.LineOf(state->findPos));
         })},
-        // VSCode parity: Ctrl+Shift+V toggles the preview; Ctrl+K then V
-        // toggles the side-by-side split. Back in source, both keys return
-        // to the view they came from.
-        {L"Ctrl+Shift+V", command([run, state, host = host.get(),
-                                   src = source.get(), prev = preview.get()]() {
-            const bool toPreview = state->mode == Mode::Source;
-            run(toPreview ? Command::ModePreview : Command::ModeSource);
-            host->FocusWidget(toPreview ? static_cast<wui::Widget*>(prev)
-                                        : static_cast<wui::Widget*>(src));
+        // View switching: Ctrl+E (Obsidian), Ctrl+Shift+V (VSCode), Ctrl+/
+        // source mode and Ctrl+Alt+\ split preview (Typora / Inkora).
+        {L"Ctrl+E", command([togglePreview]() { togglePreview(); })},
+        {L"Ctrl+Shift+V", command([togglePreview]() { togglePreview(); })},
+        {L"Ctrl+/", command([switchMode, state]() {
+            const Mode back = state->previousMode == Mode::Split ? Mode::Split : Mode::Preview;
+            switchMode(state->mode == Mode::Source ? back : Mode::Source,
+                       state->mode != Mode::Source);
         })},
-        {L"Ctrl+K V", command([run, state, host = host.get(), src = source.get()]() {
-            const bool toSource = state->mode == Mode::Split;
-            run(toSource ? Command::ModeSource : Command::ModeSplit);
-            host->FocusWidget(src);
+        {L"Ctrl+Alt+\\", command([switchMode, state]() {
+            const Mode back = state->previousMode == Mode::Preview ? Mode::Preview : Mode::Source;
+            switchMode(state->mode == Mode::Split ? back : Mode::Split, true);
         })},
+        // Sidebar toggles (Typora / Inkora).
+        {L"Ctrl+Shift+L", command([state, hostPtr = host.get()]() {
+            state->sidebarOpen = !state->sidebarOpen;
+            if (hostPtr->Window()) InvalidateRect(hostPtr->Window(), nullptr, FALSE);
+        })},
+        {L"Ctrl+Shift+1", command([state, hostPtr = host.get()]() {
+            state->sidebarOpen = true;
+            state->sidebarPage = 1;
+            if (hostPtr->Window()) InvalidateRect(hostPtr->Window(), nullptr, FALSE);
+        })},
+        {L"Ctrl+Shift+3", command([state, hostPtr = host.get()]() {
+            state->sidebarOpen = true;
+            state->sidebarPage = 0;
+            if (hostPtr->Window()) InvalidateRect(hostPtr->Window(), nullptr, FALSE);
+        })},
+        // Inline formatting (Typora / Obsidian / Inkora).
+        {L"Ctrl+B", formatCommand(FormatCommand::Bold)},
+        {L"Ctrl+I", formatCommand(FormatCommand::Italic)},
+        {L"Ctrl+`", formatCommand(FormatCommand::InlineCode)},
+        {L"Ctrl+Shift+`", formatCommand(FormatCommand::Strike)},
+        {L"Ctrl+Shift+H", formatCommand(FormatCommand::Highlight)},
+        {L"Ctrl+M", formatCommand(FormatCommand::InlineMath)},
+        {L"Ctrl+K", formatCommand(FormatCommand::Link)},
+        {L"Ctrl+Shift+I", formatCommand(FormatCommand::Image)},
+        {L"Ctrl+\\", formatCommand(FormatCommand::ClearFormat)},
+        // Headings.
+        {L"Ctrl+1", formatCommand(FormatCommand::Heading1)},
+        {L"Ctrl+2", formatCommand(FormatCommand::Heading2)},
+        {L"Ctrl+3", formatCommand(FormatCommand::Heading3)},
+        {L"Ctrl+4", formatCommand(FormatCommand::Heading4)},
+        {L"Ctrl+5", formatCommand(FormatCommand::Heading5)},
+        {L"Ctrl+6", formatCommand(FormatCommand::Heading6)},
+        {L"Ctrl+0", formatCommand(FormatCommand::Paragraph)},
+        {L"Ctrl+=", formatCommand(FormatCommand::HeadingUp)},
+        {L"Ctrl+-", formatCommand(FormatCommand::HeadingDown)},
+        // Block insertion.
+        {L"Ctrl+Alt+T", formatCommand(FormatCommand::InsertTable)},
+        {L"Ctrl+Alt+C", formatCommand(FormatCommand::InsertCode)},
+        {L"Ctrl+Alt+B", formatCommand(FormatCommand::InsertMath)},
+        {L"Ctrl+Alt+Q", formatCommand(FormatCommand::InsertQuote)},
+        {L"Ctrl+Alt+O", formatCommand(FormatCommand::InsertOrderedList)},
+        {L"Ctrl+Alt+U", formatCommand(FormatCommand::InsertBulletList)},
+        {L"Ctrl+Alt+X", formatCommand(FormatCommand::InsertTaskList)},
+        {L"Ctrl+]", formatCommand(FormatCommand::Indent)},
+        {L"Ctrl+[", formatCommand(FormatCommand::Outdent)},
     };
-    options.priorityAccelerators = {L"Ctrl+Shift+V", L"Ctrl+K V"};
+    options.priorityAccelerators = {L"Ctrl+Shift+V", L"Ctrl+E", L"Ctrl+/", L"Ctrl+Alt+\\"};
     bool firstFrame = true;
     options.onFrame = [&](float dt) -> bool {
         state->frameMs = static_cast<double>(dt) * 1000.0;
