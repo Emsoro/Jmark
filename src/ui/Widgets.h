@@ -812,8 +812,16 @@ public:
     void OnPointerDown(const wui::Point& p) override;
     void OnPointerUp(const wui::Point& p) override;
     void OnPointerMove(const wui::Point& p) override;
+    void OnPointerLeave() override;
     bool OnPointerWheel(float deltaLines) override;
-    bool Focusable() const override { return false; }
+    bool OnKeyDown(int vk, int modifiers) override;
+    bool OnChar(wchar_t ch) override;
+    bool Focusable() const override { return inlineEdit_.active; }
+    wui::CompositionCaret ImeCaret() const override;
+    void SetComposition(const std::wstring& text) override;
+    void CommitComposition(const std::wstring& text) override;
+    void CancelComposition() override;
+    bool Composing() const override { return !inlineEdit_.composition.empty(); }
     bool IsInteractive(float x, float y) const;
 
     void SetRoot(const std::wstring& dir);
@@ -821,13 +829,30 @@ public:
     const std::wstring& Root() const { return root_; }
     void OnContextMenu(const wui::Point& p);
 
+    // Inline (in-place) rename / new-folder editing inside the tree.
+    void BeginRename(const std::wstring& path);
+    void BeginCreateFolder(const std::wstring& parentDir);
+    void FinishInlineEdit(bool commit);
+    bool InlineEditing() const { return inlineEdit_.active; }
+    std::wstring ItemPath(size_t index) const {
+        return index < items_.size() ? items_[index].path : std::wstring{};
+    }
+
     std::function<void()> OnSidebarToggle;
     std::function<void(const std::wstring&)> OnOpenFile;
     std::function<void(const std::wstring&)> OnNewDoc;
     std::function<void(const std::wstring&)> OnRename;
     std::function<void(const std::wstring&)> OnDelete;
     std::function<void(size_t)> OnOutlineJump;
+    // Right-click on the "目录" tab or empty tree area: window-space anchor.
+    std::function<void(wui::Point)> OnFolderContextMenu;
     std::function<void(const std::wstring&, wui::Point)> OnContextMenuRequest;
+    // Hover on a tree row reports its full path + window-space anchor, -1 clears.
+    std::function<void(int, wui::Point)> OnItemHover;
+    // Applies an inline edit: parentDir, oldName (empty for create), newName, isDir.
+    // Returns true on success; false keeps the editor open for correction.
+    std::function<bool(const std::wstring&, const std::wstring&,
+                       const std::wstring&, bool)> OnInlineCommit;
 
 private:
     struct Item {
@@ -837,7 +862,22 @@ private:
         bool dir = false;
         bool expanded = false;
     };
+    struct InlineEdit {
+        bool active = false;
+        bool creating = false;
+        bool isDir = false;
+        std::wstring path;      // existing item path, or parent dir when creating
+        std::wstring name;      // original name (empty when creating)
+        std::wstring text;      // live edit buffer
+        std::wstring composition;
+        size_t caret = 0;
+        size_t selAnchor = 0;
+        size_t row = 0; // index into items_
+    };
     void Rebuild();
+    wui::Rect InlineRect(size_t row) const;
+    void EraseInlineSelection();
+    void InsertAtInlineCaret(const std::wstring& s);
     // Outline rows are collected incrementally with the parser so painting and
     // hit-testing an outline over a 100 MB file do not walk every block.
     struct OutlineEntry {
@@ -856,6 +896,7 @@ private:
     int hover_ = -1;
     int pressed_ = -1;
     float scroll_ = 0.0f;
+    InlineEdit inlineEdit_;
 };
 
 // ---------------------------------------------------------------------------

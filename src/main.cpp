@@ -20,6 +20,7 @@
 #include "Core.h"
 #include "Demo.h"
 #include "FileAssoc.h"
+#include "FolderOps.h"
 #include "Persist.h"
 #include "FileDialog.h"
 #include "JmarkHost.h"
@@ -704,7 +705,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
     };
     openPathInTab = [&](const std::wstring& path) {
-        openPathInTabWithMode(path, Mode::Split);
+        // Newly opened documents default to the live/WYSIWYG preview view.
+        openPathInTabWithMode(path, Mode::Preview);
     };
 
     auto openDemo = [&]() {
@@ -760,6 +762,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         item.kind = wui::PopupMenuItem::Kind::Separator;
         return item;
     };
+    auto header = [](const wchar_t* text) {
+        wui::PopupMenuItem item;
+        item.kind = wui::PopupMenuItem::Kind::Header;
+        item.text = text;
+        return item;
+    };
+    auto applyTheme = [&](Theme theme) {
+        if (state->theme == theme) return;
+        state->theme = theme;
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
 
     std::function<void()> openFind;
     auto showMenu = [&](int id, wui::Point anchor) {
@@ -793,14 +807,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 items = {undoItem, redoItem, separator(), findItem};
                 break;
             }
-            case 2: { // 视图
-                const std::wstring themeLabel = std::wstring(L"主题: ") +
-                    ThemeName(state->theme) + L"  (点击切换)";
+            case 2: { // 视图：直接选择 7 套主题，不再循环点击
                 items = {menuItem(L"源码模式", nullptr, Command::ModeSource),
                          menuItem(L"分屏模式", nullptr, Command::ModeSplit),
                          menuItem(L"即时模式", nullptr, Command::ModePreview),
                          separator(),
-                         menuItem(themeLabel.c_str(), nullptr, Command::Theme)};
+                         header(L"颜色主题")};
+                for (const Theme theme : kVisibleThemes) {
+                    wui::PopupMenuItem item;
+                    item.kind = wui::PopupMenuItem::Kind::Toggle;
+                    item.text = ThemeName(theme);
+                    item.checked = state->theme == theme;
+                    item.invoke = [&, theme]() { applyTheme(theme); };
+                    items.push_back(std::move(item));
+                }
                 break;
             }
             case 3: { // 帮助
@@ -907,11 +927,165 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         host->FocusWidget(source.get());
         if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
     };
+    auto beginInlineRename = [&](const std::wstring& path) {
+        sidebar->BeginRename(path);
+        host->FocusWidget(sidebar.get());
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+    auto beginInlineCreateFolder = [&](const std::wstring& parent) {
+        sidebar->BeginCreateFolder(parent);
+        host->FocusWidget(sidebar.get());
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+    };
+    // Central handler for both in-place rename and in-place new-folder creation.
+    // `path` is the item's full path when renaming, or the parent dir when creating;
+    // `oldName` is empty for creation. Returns false to keep the editor open.
+    sidebar->OnInlineCommit = [&](const std::wstring& path, const std::wstring& oldName,
+                                  const std::wstring& rawName, bool isDir) -> bool {
+        namespace fs = std::filesystem;
+        (void)isDir;
+        const std::wstring name = folderops::TrimSlashes(rawName);
+        if (!folderops::IsValidEntryName(name)) {
+            MessageBoxW(host->Window(),
+                        L"名称不合法，不能包含 \\ / : * ? \" < > | 等字符。",
+                        L"重命名", MB_OK | MB_ICONWARNING);
+            return false;
+        }
+        const bool creating = oldName.empty();
+        std::error_code ec;
+        const fs::path from = creating ? fs::path(path) / name : fs::path(path);
+        const fs::path to = creating ? from : from.parent_path() / name;
+        const std::wstring fromStr = from.wstring();
+        const std::wstring toStr = to.wstring();
+        if (!creating && folderops::EqualsPath(toStr, fromStr)) return true;
+        if (fs::exists(to, ec)) {
+            MessageBoxW(host->Window(), L"同名文件或目录已存在。",
+                        creating ? L"新建目录" : L"重命名", MB_OK | MB_ICONWARNING);
+            return false;
+        }
+        if (creating) {
+            if (!fs::create_directory(to, ec) || ec) {
+                MessageBoxW(host->Window(), L"无法创建目录。",
+                            L"新建目录", MB_OK | MB_ICONWARNING);
+                return false;
+            }
+        } else {
+            fs::rename(from, to, ec);
+            if (ec) {
+                MessageBoxW(host->Window(), L"重命名失败，请确认文件未被占用。",
+                            L"重命名", MB_OK | MB_ICONWARNING);
+                return false;
+            }
+            if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+            for (auto& tab : tabs) {
+                if (!folderops::IsPathAtOrWithin(tab.filePath, fromStr)) continue;
+                tab.filePath = folderops::RebaseWithin(tab.filePath, fromStr, toStr);
+                tab.fileName = fs::path(tab.filePath).filename().wstring();
+            }
+            if (folderops::IsPathAtOrWithin(state->filePath, fromStr)) {
+                state->filePath = folderops::RebaseWithin(state->filePath, fromStr, toStr);
+                state->fileName = fs::path(state->filePath).filename().wstring();
+            }
+            if (folderops::IsPathAtOrWithin(chosenRoot, fromStr)) {
+                chosenRoot = folderops::RebaseWithin(chosenRoot, fromStr, toStr);
+            }
+        }
+        sidebar->Refresh();
+        if (!creating) syncTabs();
+        if (saveWorkspaceSettings) saveWorkspaceSettings();
+        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+        return true;
+    };
+    sidebar->OnItemHover = [&](int index, wui::Point anchor) {
+        if (index < 0) { host->HideToolTip(); return; }
+        const std::wstring path = sidebar->ItemPath(static_cast<size_t>(index));
+        if (path.empty()) host->HideToolTip();
+        else host->ShowToolTip(path, anchor);
+    };
+    sidebar->OnFolderContextMenu = [&](wui::Point anchor) {
+        const std::wstring root = sidebar->Root();
+        std::vector<wui::PopupMenuItem> items;
+        wui::PopupMenuItem openFolderItem;
+        openFolderItem.text = L"打开文件夹…";
+        openFolderItem.command = command([run]() { run(Command::OpenFolder); });
+        items.push_back(openFolderItem);
+        wui::PopupMenuItem newFolderItem;
+        newFolderItem.text = L"新建目录…";
+        newFolderItem.command = command([&, root]() { beginInlineCreateFolder(root); });
+        items.push_back(newFolderItem);
+        items.push_back(separator());
+        wui::PopupMenuItem explorerItem;
+        explorerItem.text = L"在资源管理器中打开";
+        explorerItem.enabled = !root.empty();
+        explorerItem.command = command([root]() {
+            if (!root.empty()) ShellExecuteW(nullptr, L"explore", root.c_str(),
+                                             nullptr, nullptr, SW_SHOWNORMAL);
+        });
+        items.push_back(explorerItem);
+        wui::PopupMenuItem copyPathItem;
+        copyPathItem.text = L"复制路径";
+        copyPathItem.enabled = !root.empty();
+        copyPathItem.command = command([root]() {
+            if (auto* cb = wui::ClipboardSystem::Get()) cb->SetText(root);
+        });
+        items.push_back(copyPathItem);
+        host->ShowMenu(std::move(items), anchor);
+    };
+    auto makeRenameItem = [&](const std::wstring& path) {
+        wui::PopupMenuItem item;
+        item.text = L"重命名…";
+        item.command = command([&, path]() { beginInlineRename(path); });
+        return item;
+    };
+    auto makeDeleteItem = [&](const std::wstring& path, bool isDir) {
+        namespace fs = std::filesystem;
+        wui::PopupMenuItem item;
+        item.text = L"删除";
+        item.command = command([&, path, isDir]() {
+            const std::wstring name = fs::path(path).filename().wstring();
+            const std::wstring title = isDir ? L"删除目录" : L"删除文档";
+            const std::wstring msg = isDir
+                ? (L"确定删除目录「" + name + L"」及其中的所有文档吗？")
+                : L"确定删除这个文件吗？";
+            host->ShowConfirm(title, msg, {L"删除", L"取消"},
+                [&, path, isDir, title](int result) {
+                    if (result != 0) return;
+                    std::error_code removeEc;
+                    if (isDir) fs::remove_all(path, removeEc);
+                    else fs::remove(path, removeEc);
+                    if (removeEc) {
+                        MessageBoxW(host->Window(), L"删除失败，请确认文件未被占用。",
+                                    title.c_str(), MB_OK | MB_ICONWARNING);
+                        return;
+                    }
+                    if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
+                    std::vector<DocSnapshot> kept;
+                    for (auto& tab : tabs) {
+                        if (!folderops::IsPathAtOrWithin(tab.filePath, path)) kept.push_back(tab);
+                    }
+                    if (kept.empty()) {
+                        DocSnapshot fresh;
+                        fresh.fileName = L"未命名.md";
+                        fresh.mode = Mode::Preview;
+                        kept.push_back(fresh);
+                    }
+                    tabs = std::move(kept);
+                    activeTab = std::min(activeTab, tabs.size() - 1);
+                    state->Restore(tabs[activeTab]);
+                    setSidebarRootFromState();
+                    sidebar->Refresh();
+                    syncTabs();
+                    if (saveWorkspaceSettings) saveWorkspaceSettings();
+                    if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+                });
+        });
+        return item;
+    };
     sidebar->OnContextMenuRequest = [&](const std::wstring& path, wui::Point anchor) {
         namespace fs = std::filesystem;
-        std::vector<wui::PopupMenuItem> items;
         std::error_code ec;
         const bool isDir = fs::is_directory(path, ec);
+        std::vector<wui::PopupMenuItem> items;
         wui::PopupMenuItem openItem;
         openItem.text = L"打开";
         openItem.command = command([&, path]() { openPathInTab(path); });
@@ -921,64 +1095,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             newItem.text = L"在此新建文档";
             newItem.command = command([&, path]() { createNewDoc(path); });
             items.push_back(newItem);
-        } else {
-            wui::PopupMenuItem renameItem;
-            renameItem.text = L"重命名…";
-            renameItem.command = command([&, path]() {
-                wui::FileDialogRequest req;
-                req.title = L"重命名文档";
-                req.defaultExtension = L"md";
-                req.suggestedName = fs::path(path).filename().wstring();
-                req.filters = {{L"Markdown 文件", L"*.md"}, {L"所有文件", L"*.*"}};
-                const auto result = dialogs->ShowSave(req);
-                if (!result.accepted || result.paths.empty()) return;
-                const std::wstring to = result.paths.front();
-                if (to == path) return;
-                std::error_code renameEc;
-                fs::rename(path, to, renameEc);
-                if (renameEc) return;
-                for (auto& tab : tabs) {
-                    if (tab.filePath != path) continue;
-                    tab.filePath = to;
-                    tab.fileName = fs::path(to).filename().wstring();
-                }
-                if (state->filePath == path) {
-                    state->filePath = to;
-                    state->fileName = fs::path(to).filename().wstring();
-                }
-                setSidebarRootFromState();
-                syncTabs();
-                if (saveWorkspaceSettings) saveWorkspaceSettings();
-            });
-            items.push_back(renameItem);
-            wui::PopupMenuItem deleteItem;
-            deleteItem.text = L"删除";
-            deleteItem.command = command([&, path]() {
-                host->ShowConfirm(L"删除文档", L"确定删除这个文件吗？", {L"删除", L"取消"},
-                    [&, path](int result) {
-                        if (result != 0) return;
-                        std::error_code removeEc;
-                        fs::remove(path, removeEc);
-                        if (removeEc) return;
-                        std::vector<DocSnapshot> kept;
-                        for (auto& tab : tabs) if (tab.filePath != path) kept.push_back(tab);
-                        if (kept.empty()) {
-                            DocSnapshot fresh;
-                            fresh.fileName = L"未命名.md";
-                            fresh.mode = Mode::Preview;
-                            kept.push_back(fresh);
-                        }
-                        tabs = std::move(kept);
-                        activeTab = std::min(activeTab, tabs.size() - 1);
-                        state->Restore(tabs[activeTab]);
-                        setSidebarRootFromState();
-                        syncTabs();
-                        if (saveWorkspaceSettings) saveWorkspaceSettings();
-                        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
-                    });
-            });
-            items.push_back(deleteItem);
+            wui::PopupMenuItem newFolderItem;
+            newFolderItem.text = L"在此新建目录…";
+            newFolderItem.command = command([&, path]() { beginInlineCreateFolder(path); });
+            items.push_back(newFolderItem);
         }
+        items.push_back(separator());
+        items.push_back(makeRenameItem(path));
+        items.push_back(makeDeleteItem(path, isDir));
         host->ShowMenu(std::move(items), anchor);
     };
 

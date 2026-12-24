@@ -5771,7 +5771,8 @@ const HelpPageData& HelpPageFor(HelpLayer::Page page) {
                        L"复制 Ctrl+C    剪切 Ctrl+X    粘贴 Ctrl+V",
                        L"查找 Ctrl+F    替换 Ctrl+H    下一个 F3    上一个 Shift+F3"}, {}},
             {L"视图", {L"切换预览 Ctrl+E / Ctrl+Shift+V    源码模式 Ctrl+/",
-                       L"分栏预览 Ctrl+Alt+\\    标题栏分屏图标循环切换三态"}, {}},
+                       L"分栏预览 Ctrl+Alt+\\    标题栏分屏图标循环切换三态",
+                       L"视图菜单直接勾选 7 套颜色主题，无需循环点击"}, {}},
             {L"行内格式", {L"加粗 Ctrl+B    斜体 Ctrl+I    行内代码 Ctrl+`",
                            L"删除线 Ctrl+Shift+`    高亮 Ctrl+Shift+H    行内公式 Ctrl+M",
                            L"超链接 Ctrl+K    图片 Ctrl+Shift+I    清除样式 Ctrl+\\"}, {}},
@@ -5781,6 +5782,8 @@ const HelpPageData& HelpPageFor(HelpLayer::Page page) {
                            L"任务 Ctrl+Alt+X    缩进 Ctrl+] / Ctrl+["}, {}},
             {L"其他", {L"正文右键：插入标题 / 表格 / 代码段 / Mermaid / 链接 / 图片",
                        L"表格右键：插入 / 删除行列、清空选中区域",
+                       L"目录 tab 右键：打开文件夹 / 新建目录 / 资源管理器打开 / 复制路径",
+                       L"条目右键：打开 / 新建文档或目录 / 原地重命名 / 删除；悬停显示完整路径",
                        L"拖拽 .md 文件到窗口打开；Ctrl+滚轮缩放字号"}, {}},
         },
         {
@@ -6598,10 +6601,38 @@ bool SidebarWidget::IsInteractive(float x, float y) const {
     return x >= b.x && x <= b.Right() && y >= b.y && y <= b.Bottom();
 }
 
-void SidebarWidget::OnPointerDown(const wui::Point& p) { pressed_ = Hit(p.x, p.y); }
+void SidebarWidget::OnPointerDown(const wui::Point& p) {
+    const int hit = Hit(p.x, p.y);
+    // Clicking another row commits the in-place edit (Home/End/left/right keys
+    // also work, so clicking away is the natural "accept" gesture).
+    if (inlineEdit_.active &&
+        !(state_->sidebarPage == 0 &&
+          hit == 100 + static_cast<int>(inlineEdit_.row))) {
+        FinishInlineEdit(true);
+        pressed_ = -1; // Rebuild may reorder items; swallow this click.
+        return;
+    }
+    pressed_ = hit;
+}
 
 void SidebarWidget::OnPointerUp(const wui::Point& p) {
     const int hit = Hit(p.x, p.y);
+    if (inlineEdit_.active && pressed_ == 100 + static_cast<int>(inlineEdit_.row)) {
+        const wui::Rect r = InlineRect(inlineEdit_.row);
+        const float localX = Bounds().x + p.x - (r.x + 4.0f);
+        size_t best = 0;
+        float bestDiff = std::fabs(localX);
+        for (size_t i = 1; i <= inlineEdit_.text.size(); ++i) {
+            const float w = MeasureText(inlineEdit_.text.substr(0, i),
+                                        12.0f, wui::WeightNormal, kUi);
+            const float d = std::fabs(localX - w);
+            if (d < bestDiff) { bestDiff = d; best = i; }
+        }
+        inlineEdit_.caret = inlineEdit_.selAnchor = best;
+        Invalidate(wui::AffectsRender);
+        pressed_ = -1;
+        return;
+    }
     if (pressed_ != hit) { pressed_ = -1; return; }
     if (pressed_ == 0 || pressed_ == 1) {
         state_->sidebarPage = pressed_;
@@ -6637,7 +6668,27 @@ void SidebarWidget::OnPointerUp(const wui::Point& p) {
 
 void SidebarWidget::OnPointerMove(const wui::Point& p) {
     const int hit = Hit(p.x, p.y);
-    if (hit != hover_) { hover_ = hit; Invalidate(wui::AffectsRender); }
+    if (hit != hover_) {
+        hover_ = hit;
+        Invalidate(wui::AffectsRender);
+        if (OnItemHover) {
+            if (state_->sidebarPage == 0 && hit >= 100 &&
+                !inlineEdit_.active) {
+                const size_t index = static_cast<size_t>(hit - 100);
+                if (index < items_.size()) {
+                    const wui::Rect r = InlineRect(index);
+                    OnItemHover(static_cast<int>(index),
+                                wui::Point{r.x + 4.0f, r.y + r.h});
+                } else OnItemHover(-1, {});
+            } else OnItemHover(-1, {});
+        }
+    }
+}
+
+void SidebarWidget::OnPointerLeave() {
+    hover_ = -1;
+    Invalidate(wui::AffectsRender);
+    if (OnItemHover) OnItemHover(-1, {});
 }
 
 bool SidebarWidget::OnPointerWheel(float deltaLines) {
@@ -6647,13 +6698,208 @@ bool SidebarWidget::OnPointerWheel(float deltaLines) {
 }
 
 void SidebarWidget::OnContextMenu(const wui::Point& p) {
-    if (!OnContextMenuRequest) return;
+    if (inlineEdit_.active) { FinishInlineEdit(true); }
+    if (state_->sidebarPage != 0) return;
+    const wui::Point anchor{Bounds().x + p.x, Bounds().y + p.y};
     const int hit = Hit(p.x, p.y);
-    if (hit < 100 || state_->sidebarPage != 0) return;
+    if (hit < 100) {
+        // Right-click on the "目录" tab or blank area below the tree.
+        if (OnFolderContextMenu) OnFolderContextMenu(anchor);
+        return;
+    }
     const size_t index = static_cast<size_t>(hit - 100);
-    if (index >= items_.size()) return;
-    OnContextMenuRequest(items_[index].path,
-                         wui::Point{Bounds().x + p.x, Bounds().y + p.y});
+    if (index >= items_.size()) {
+        if (OnFolderContextMenu) OnFolderContextMenu(anchor);
+        return;
+    }
+    if (OnContextMenuRequest) OnContextMenuRequest(items_[index].path, anchor);
+}
+
+wui::Rect SidebarWidget::InlineRect(size_t row) const {
+    const wui::Rect b = Bounds();
+    if (row >= items_.size()) return {};
+    const float y = b.y + 36.0f + static_cast<float>(row) * 26.0f - scroll_;
+    const float x = b.x + 10.0f + items_[row].depth * 14.0f + 16.0f - 4.0f;
+    const float w = std::max(40.0f, b.Right() - 8.0f - x);
+    return wui::Rect{x, y + 2.0f, w, 22.0f};
+}
+
+void SidebarWidget::BeginRename(const std::wstring& path) {
+    if (state_->sidebarPage != 0) return;
+    size_t row = items_.size();
+    for (size_t i = 0; i < items_.size(); ++i) {
+        if (items_[i].path == path) { row = i; break; }
+    }
+    if (row >= items_.size()) return;
+    const Item& item = items_[row];
+    inlineEdit_ = InlineEdit{};
+    inlineEdit_.active = true;
+    inlineEdit_.creating = false;
+    inlineEdit_.isDir = item.dir;
+    inlineEdit_.path = item.path;
+    inlineEdit_.name = item.name;
+    inlineEdit_.text = item.name;
+    inlineEdit_.row = row;
+    // VSCode-style: select the stem only for files, keeping the extension intact;
+    // select the entire name for folders.
+    const size_t dot = item.dir ? std::wstring::npos : item.name.find_last_of(L'.');
+    const size_t stem = (dot == std::wstring::npos || dot == 0) ? item.name.size() : dot;
+    inlineEdit_.caret = stem;
+    inlineEdit_.selAnchor = 0;
+    const wui::Rect b = Bounds();
+    const float rowTop = 36.0f + static_cast<float>(row) * 26.0f;
+    const float maxScroll = std::max(0.0f, static_cast<float>(items_.size()) * 26.0f -
+                                               (b.h - 36.0f));
+    if (rowTop < scroll_ + 36.0f) scroll_ = std::max(0.0f, rowTop - 36.0f);
+    if (rowTop + 26.0f > scroll_ + b.h) {
+        scroll_ = std::clamp(rowTop + 26.0f - b.h, 0.0f, maxScroll);
+    }
+    Invalidate(wui::AffectsRender);
+}
+
+void SidebarWidget::BeginCreateFolder(const std::wstring& parentDir) {
+    if (state_->sidebarPage != 0) return;
+    // Insert a temporary blank row right under the parent directory.
+    size_t insertAt = items_.size();
+    int depth = 0;
+    if (parentDir != root_ && !parentDir.empty()) {
+        for (size_t i = 0; i < items_.size(); ++i) {
+            if (items_[i].path == parentDir) {
+                depth = items_[i].depth + 1;
+                insertAt = i + 1;
+                while (insertAt < items_.size() && items_[insertAt].depth > depth) ++insertAt;
+                break;
+            }
+        }
+    } else {
+        insertAt = 0;
+        while (insertAt < items_.size() && items_[insertAt].dir &&
+               items_[insertAt].depth == 0) ++insertAt;
+    }
+    Item temp;
+    temp.depth = depth;
+    temp.dir = true;
+    temp.expanded = false;
+    items_.insert(items_.begin() + static_cast<std::ptrdiff_t>(insertAt), temp);
+    inlineEdit_ = InlineEdit{};
+    inlineEdit_.active = true;
+    inlineEdit_.creating = true;
+    inlineEdit_.isDir = true;
+    inlineEdit_.path = parentDir;
+    inlineEdit_.row = insertAt;
+    inlineEdit_.caret = 0;
+    inlineEdit_.selAnchor = 0;
+    const wui::Rect b = Bounds();
+    const float rowTop = 36.0f + static_cast<float>(insertAt) * 26.0f;
+    const float maxScroll = std::max(0.0f, static_cast<float>(items_.size()) * 26.0f -
+                                               (b.h - 36.0f));
+    if (rowTop + 26.0f > scroll_ + b.h) {
+        scroll_ = std::clamp(rowTop + 26.0f - b.h, 0.0f, maxScroll);
+    }
+    Invalidate(wui::AffectsRender);
+}
+
+void SidebarWidget::FinishInlineEdit(bool commit) {
+    if (!inlineEdit_.active) return;
+    const bool hasText = !inlineEdit_.text.empty() || !inlineEdit_.creating;
+    if (commit && hasText && OnInlineCommit) {
+        // Keep the editor open on rejection so the user can fix the name in place.
+        if (!OnInlineCommit(inlineEdit_.path, inlineEdit_.name,
+                            inlineEdit_.text, inlineEdit_.isDir)) return;
+    }
+    inlineEdit_.active = false;
+    inlineEdit_.composition.clear();
+    // Rebuild drops the temporary blank row and re-reads authoritative names.
+    Rebuild();
+    Invalidate(wui::AffectsRender);
+}
+
+void SidebarWidget::EraseInlineSelection() {
+    const size_t lo = std::min(inlineEdit_.caret, inlineEdit_.selAnchor);
+    const size_t hi = std::max(inlineEdit_.caret, inlineEdit_.selAnchor);
+    if (hi > lo) inlineEdit_.text.erase(lo, hi - lo);
+    inlineEdit_.caret = inlineEdit_.selAnchor = lo;
+}
+
+void SidebarWidget::InsertAtInlineCaret(const std::wstring& s) {
+    EraseInlineSelection();
+    inlineEdit_.text.insert(inlineEdit_.caret, s);
+    inlineEdit_.caret += s.size();
+    inlineEdit_.selAnchor = inlineEdit_.caret;
+}
+
+bool SidebarWidget::OnKeyDown(int vk, int modifiers) {
+    if (!inlineEdit_.active) return false;
+    const bool ctrl = (modifiers & wui::ModCtrl) != 0;
+    const bool shift = (modifiers & wui::ModShift) != 0;
+    if (vk == wui::KeyEscape) { FinishInlineEdit(false); return true; }
+    if (vk == wui::KeyReturn) { FinishInlineEdit(true); return true; }
+    if (ctrl && (vk == 'A' || vk == 'a')) {
+        inlineEdit_.selAnchor = 0;
+        inlineEdit_.caret = inlineEdit_.text.size();
+        return true;
+    }
+    if (vk == wui::KeyLeft || vk == wui::KeyRight ||
+        vk == wui::KeyHome || vk == wui::KeyEnd) {
+        const size_t n = inlineEdit_.text.size();
+        size_t target = inlineEdit_.caret;
+        if (vk == wui::KeyLeft) target = target > 0 ? target - 1 : 0;
+        else if (vk == wui::KeyRight) target = std::min(n, target + 1);
+        else if (vk == wui::KeyHome) target = 0;
+        else target = n;
+        if (!shift) inlineEdit_.selAnchor = target;
+        inlineEdit_.caret = target;
+        Invalidate(wui::AffectsRender);
+        return true;
+    }
+    if (vk == wui::KeyBack || vk == wui::KeyDelete) {
+        if (inlineEdit_.caret != inlineEdit_.selAnchor) EraseInlineSelection();
+        else if (vk == wui::KeyBack && inlineEdit_.caret > 0) {
+            inlineEdit_.text.erase(inlineEdit_.caret - 1, 1);
+            --inlineEdit_.caret;
+            inlineEdit_.selAnchor = inlineEdit_.caret;
+        } else if (vk == wui::KeyDelete && inlineEdit_.caret < inlineEdit_.text.size()) {
+            inlineEdit_.text.erase(inlineEdit_.caret, 1);
+            inlineEdit_.selAnchor = inlineEdit_.caret;
+        }
+        Invalidate(wui::AffectsRender);
+        return true;
+    }
+    return false;
+}
+
+bool SidebarWidget::OnChar(wchar_t ch) {
+    if (!inlineEdit_.active || ch < 0x20 || !inlineEdit_.composition.empty()) return false;
+    InsertAtInlineCaret(std::wstring(1, ch));
+    Invalidate(wui::AffectsRender);
+    return true;
+}
+
+wui::CompositionCaret SidebarWidget::ImeCaret() const {
+    const wui::Rect r = InlineRect(inlineEdit_.row);
+    const size_t at = std::min(inlineEdit_.caret, inlineEdit_.text.size());
+    const float cx = r.x + 4.0f +
+        MeasureText(inlineEdit_.text.substr(0, at), 12.0f, wui::WeightNormal, kUi) +
+        MeasureText(inlineEdit_.composition, 12.0f, wui::WeightNormal, kUi);
+    return {cx, r.y + 1.0f, r.h - 2.0f};
+}
+
+void SidebarWidget::SetComposition(const std::wstring& text) {
+    inlineEdit_.composition = text;
+    Invalidate(wui::AffectsRender);
+}
+
+void SidebarWidget::CommitComposition(const std::wstring& text) {
+    inlineEdit_.composition.clear();
+    if (!text.empty()) {
+        InsertAtInlineCaret(text);
+        Invalidate(wui::AffectsRender);
+    }
+}
+
+void SidebarWidget::CancelComposition() {
+    inlineEdit_.composition.clear();
+    Invalidate(wui::AffectsRender);
 }
 
 void SidebarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
@@ -6724,6 +6970,34 @@ void SidebarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         scroll_ = std::clamp(scroll_, 0.0f, maxScroll);
         for (size_t i = 0; i < items_.size(); ++i) {
             const float y = b.y + 36.0f + static_cast<float>(i) * 26.0f - scroll_;
+            if (inlineEdit_.active && i == inlineEdit_.row) {
+                const wui::Rect r = InlineRect(i);
+                ctx.FillRoundRect(r, 4.0f, Token(wui::Token::CardBackground));
+                ctx.StrokeRect(r, Token(wui::Token::Accent), 1.3f, 4.0f);
+                const std::wstring shown = inlineEdit_.text + inlineEdit_.composition;
+                const float tx = r.x + 4.0f;
+                const size_t lo = std::min(inlineEdit_.caret, inlineEdit_.selAnchor);
+                const size_t hi = std::max(inlineEdit_.caret, inlineEdit_.selAnchor);
+                const float wLo = MeasureText(shown.substr(0, std::min(lo, shown.size())),
+                                              12.0f, wui::WeightNormal, kUi);
+                const float wHi = MeasureText(shown.substr(0, std::min(hi, shown.size())),
+                                              12.0f, wui::WeightNormal, kUi);
+                if (hi > lo) {
+                    ctx.FillRect(wui::Rect{tx + wLo, r.y + 2.0f,
+                                           std::max(1.0f, wHi - wLo), r.h - 4.0f},
+                                 Token(wui::Token::Selection));
+                }
+                ctx.DrawText(shown, wui::Rect{tx, r.y, r.w - 8.0f, r.h},
+                             Token(wui::Token::TextPrimary), 12.0f, wui::WeightNormal,
+                             wui::TextAlign::Left, kUi);
+                const float caretX = tx +
+                    MeasureText(shown.substr(0, std::min(inlineEdit_.caret, shown.size())),
+                                12.0f, wui::WeightNormal, kUi);
+                ctx.DrawLine(wui::Point{caretX, r.y + 3.0f},
+                             wui::Point{caretX, r.y + r.h - 3.0f},
+                             Token(wui::Token::Accent), 1.3f);
+                continue;
+            }
             drawRow(items_[i].name, items_[i].depth, y,
                     hover_ == static_cast<int>(100 + i), true,
                     items_[i].dir, items_[i].expanded);

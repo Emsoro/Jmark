@@ -795,6 +795,11 @@ wui::Widget* JmarkHost::Hit(int x, int y) const {
 void JmarkHost::SetFocus(wui::Widget* target) {
     auto previous = focused_.lock();
     if (previous.get() == target) return;
+    // Commit an in-place sidebar edit when focus moves elsewhere (e.g. the user
+    // clicks into the editor); otherwise the edit would stay open unfocused.
+    if (auto* sb = dynamic_cast<SidebarWidget*>(previous.get())) {
+        if (sb->InlineEditing()) sb->FinishInlineEdit(true);
+    }
     if (previous) previous->SetFocused(false);
     focused_ = Track(target);
     if (target) target->SetFocused(true);

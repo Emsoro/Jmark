@@ -39,6 +39,7 @@
 #include "Parser.h"
 #include "PdfPagination.h"
 #include "FileAssoc.h"
+#include "FolderOps.h"
 #include "Persist.h"
 #include "Shortcuts.h"
 #include "SoftwareRender.h"
@@ -2535,6 +2536,179 @@ TEST("sidebar: header pills, collapse and opening a file") {
 
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+TEST("folder ops: name validation and case-insensitive subtree rebasing") {
+    using namespace folderops;
+    CHECK(IsValidEntryName(L"新建文件夹"));
+    CHECK(IsValidEntryName(L"a.b-c_d"));
+    CHECK(!IsValidEntryName(L""));
+    CHECK(!IsValidEntryName(L"."));
+    CHECK(!IsValidEntryName(L".."));
+    CHECK(!IsValidEntryName(L"a\\b"));
+    CHECK(!IsValidEntryName(L"a/b"));
+    CHECK(!IsValidEntryName(L"a:b"));
+    CHECK(!IsValidEntryName(L"a*b?c\"<>|"));
+
+    CHECK(EqualsPath(L"D:\\Work\\A\\", L"d:\\work\\a"));
+    CHECK(!EqualsPath(L"D:\\Work\\A", L"D:\\Work\\AB"));
+    CHECK(IsPathWithin(L"D:\\Work\\A\\sub\\x.md", L"D:\\Work\\A"));
+    CHECK(!IsPathWithin(L"D:\\Work\\AB\\x.md", L"D:\\Work\\A"));
+    CHECK(!IsPathWithin(L"D:\\Work\\A", L"D:\\Work\\A"));
+    CHECK(IsPathAtOrWithin(L"D:\\Work\\A", L"D:\\Work\\A"));
+
+    CHECK(RebaseWithin(L"D:\\Work\\A\\sub\\x.md", L"D:\\Work\\A", L"D:\\Work\\B") ==
+          L"D:\\Work\\B\\sub\\x.md");
+    CHECK(RebaseWithin(L"D:\\Work\\A", L"D:\\Work\\A", L"D:\\Work\\B") == L"D:\\Work\\B");
+    CHECK(RebaseWithin(L"D:\\Work\\Other\\x.md", L"D:\\Work\\A", L"D:\\Work\\B") ==
+          L"D:\\Work\\Other\\x.md");
+}
+
+TEST("sidebar: right-click on folder tab opens folder menu, on row opens item menu") {
+    InstallServices();
+    const fs::path dir = MakeTempDir("sidebar-menu");
+    {
+        std::ofstream a(dir / "note.md");
+        a << "# Note\n";
+    }
+    auto state = MakeState("# 标题\n");
+    auto sidebar = std::make_shared<SidebarWidget>(state);
+    sidebar->SetRoot(dir.wstring());
+    sidebar->Arrange(wui::Rect{0.0f, 0.0f, 260.0f, 500.0f});
+    state->sidebarPage = 0;
+
+    int folderMenu = 0, itemMenu = 0;
+    std::wstring itemPath;
+    wui::Point folderAnchor{};
+    sidebar->OnFolderContextMenu = [&](wui::Point a) { ++folderMenu; folderAnchor = a; };
+    sidebar->OnContextMenuRequest = [&](const std::wstring& p, wui::Point) {
+        ++itemMenu; itemPath = p;
+    };
+
+    // "目录" pill area (y 4..30, x 12..68) triggers the folder-level menu.
+    sidebar->OnContextMenu(wui::Point{40.0f, 17.0f});
+    CHECK_EQ(folderMenu, 1);
+    CHECK_EQ(itemMenu, 0);
+    CHECK_EQ(folderAnchor.x, 40.0f);
+    CHECK_EQ(folderAnchor.y, 17.0f);
+
+    // Blank area below the single tree row also triggers the folder-level menu.
+    sidebar->OnContextMenu(wui::Point{120.0f, 120.0f});
+    CHECK_EQ(folderMenu, 2);
+
+    // The first tree row (y 36..62) triggers the item-specific menu.
+    sidebar->OnContextMenu(wui::Point{120.0f, 49.0f});
+    CHECK_EQ(itemMenu, 1);
+    CHECK(itemPath == (dir / "note.md").wstring());
+
+    // Outline page does not offer the folder menu.
+    state->sidebarPage = 1;
+    sidebar->OnContextMenu(wui::Point{40.0f, 17.0f});
+    CHECK_EQ(folderMenu, 2);
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST("sidebar: inline rename selects stem, commits on Enter and cancels on Escape") {
+    InstallServices();
+    const fs::path dir = MakeTempDir("sidebar-inline");
+    {
+        std::ofstream a(dir / "sample.md");
+        a << "# Sample\n";
+    }
+    auto state = MakeState("# 标题\n");
+    auto sidebar = std::make_shared<SidebarWidget>(state);
+    sidebar->SetRoot(dir.wstring());
+    sidebar->Arrange(wui::Rect{0.0f, 0.0f, 260.0f, 500.0f});
+    state->sidebarPage = 0;
+
+    std::wstring committedParent, committedOld, committedNew;
+    int commits = 0;
+    sidebar->OnInlineCommit = [&](const std::wstring& parent, const std::wstring& oldName,
+                                  const std::wstring& newName, bool) {
+        committedParent = parent; committedOld = oldName; committedNew = newName;
+        ++commits;
+        return true;
+    };
+
+    const std::wstring path = (dir / "sample.md").wstring();
+    sidebar->BeginRename(path);
+    CHECK(sidebar->InlineEditing());
+    CHECK(sidebar->Focusable());
+
+    // Typing replaces the stem selection while preserving ".md".
+    CHECK(sidebar->OnChar(L'X'));
+    CHECK(sidebar->OnChar(L'Y'));
+    CHECK(sidebar->OnKeyDown(wui::KeyReturn, 0));
+    CHECK(!sidebar->InlineEditing());
+    CHECK_EQ(commits, 1);
+    CHECK(committedParent == path);
+    CHECK(committedOld == L"sample.md");
+    CHECK(committedNew == L"XY.md");
+
+    // Escape discards the edit without invoking the commit callback.
+    sidebar->BeginRename(path);
+    CHECK(sidebar->OnChar(L'Z'));
+    CHECK(sidebar->OnKeyDown(wui::KeyEscape, 0));
+    CHECK(!sidebar->InlineEditing());
+    CHECK_EQ(commits, 1);
+
+    // New-folder creation passes the parent dir and an empty oldName.
+    sidebar->BeginCreateFolder(dir.wstring());
+    CHECK(sidebar->InlineEditing());
+    CHECK(sidebar->OnChar(L'a'));
+    CHECK(sidebar->OnChar(L'b'));
+    CHECK(sidebar->OnKeyDown(wui::KeyReturn, 0));
+    CHECK(!sidebar->InlineEditing());
+    CHECK_EQ(commits, 2);
+    CHECK(committedParent == dir.wstring());
+    CHECK(committedOld.empty());
+    CHECK(committedNew == L"ab");
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST("sidebar: hover reports the full path of a tree row") {
+    InstallServices();
+    const fs::path dir = MakeTempDir("sidebar-hover");
+    {
+        std::ofstream a(dir / "note.md");
+        a << "# Note\n";
+    }
+    auto state = MakeState("# 标题\n");
+    auto sidebar = std::make_shared<SidebarWidget>(state);
+    sidebar->SetRoot(dir.wstring());
+    sidebar->Arrange(wui::Rect{0.0f, 0.0f, 260.0f, 500.0f});
+    state->sidebarPage = 0;
+
+    std::wstring hovered;
+    int clears = 0;
+    sidebar->OnItemHover = [&](int index, wui::Point) {
+        if (index < 0) { ++clears; hovered.clear(); }
+        else hovered = sidebar->ItemPath(static_cast<size_t>(index));
+    };
+
+    sidebar->OnPointerMove(wui::Point{120.0f, 49.0f});
+    CHECK(hovered == (dir / "note.md").wstring());
+    sidebar->OnPointerMove(wui::Point{40.0f, 17.0f});
+    CHECK(hovered.empty());
+    CHECK_EQ(clears, 1);
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST("theme: seven visible themes, no duplicates and GoldPrint excluded") {
+    std::unordered_set<int> seen;
+    for (const Theme t : kVisibleThemes) {
+        CHECK(t != Theme::GoldPrint);
+        CHECK(seen.insert(static_cast<int>(t)).second);
+        CHECK(wcslen(ThemeName(t)) > 0);
+    }
+    CHECK_EQ(kVisibleThemes.size(), 7u);
+    CHECK_EQ(seen.size(), 7u);
 }
 
 TEST("sidebar: outline and footnotes stay in sync while the parser streams") {

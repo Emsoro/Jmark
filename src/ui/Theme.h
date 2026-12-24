@@ -3,6 +3,8 @@
 // eye-care palette informed by velora's forest theme and solomd's sepia paper.
 #pragma once
 
+#include <array>
+
 #include "Core.h"
 
 namespace jrim {
@@ -15,6 +17,12 @@ enum class Theme : unsigned char {
 };
 
 constexpr Theme kDefaultTheme = Theme::Paper;
+
+// 界面可选的 7 套颜色主题（视图菜单直选；不含内部 GoldPrint）。
+inline constexpr std::array<Theme, 7> kVisibleThemes = {
+    Theme::Paper, Theme::EyeCare, Theme::Neon, Theme::Bloom,
+    Theme::Lilac, Theme::Mocha, Theme::Dark,
+};
 
 wui::Color Rgb(unsigned hex);
 const wchar_t* ThemeName(Theme theme);
