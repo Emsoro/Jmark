@@ -34,7 +34,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.4.6.0";
+constexpr wchar_t kAppVersion[] = L"2.4.7.0";
 
 // Streaming parse budget: the millisecond limit is what bounds a frame; the
 // line cap is only a safety net so a fast machine is not held to 2000 lines
