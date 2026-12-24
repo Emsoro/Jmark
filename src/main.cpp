@@ -730,26 +730,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         std::vector<wui::PopupMenuItem> items;
         switch (id) {
             case 0: { // 文件
-                wui::PopupMenuItem assoc;
-                const bool associated = fileassoc::IsAssociated();
-                assoc.text = associated ? L"取消 .md 文件关联" : L"关联 .md 文件";
-                assoc.command = command([associated, &host]() {
-                    const bool ok = associated ? fileassoc::Unassociate()
-                                               : fileassoc::Associate();
-                    host->ShowConfirm(associated ? L"取消文件关联" : L"关联 .md 文件",
-                        ok ? (associated ? L"已取消 .md / .markdown 文件与 Jmark 的关联。"
-                                         : L"已将 .md / .markdown 文件关联到 Jmark，双击即可用 Jmark 打开。")
-                           : L"文件关联设置失败，请检查注册表权限。",
-                        {L"确定"}, nullptr);
-                });
+                // 文件关联菜单暂时隐藏：Windows 8+ 不允许程序直接改默认程序，
+                // 只能经由系统“默认应用”设置页让用户确认一次。
                 items = {menuItem(L"新建", L"Ctrl+N", Command::New),
                          menuItem(L"打开…", L"Ctrl+O", Command::Open),
                          menuItem(L"打开文件夹…", nullptr, Command::OpenFolder),
                          separator(),
                          menuItem(L"保存", L"Ctrl+S", Command::Save),
                          menuItem(L"另存为…", L"Ctrl+Shift+S", Command::SaveAs),
-                         separator(),
-                         assoc,
                          separator(),
                          menuItem(L"退出", nullptr, Command::Exit)};
                 break;
@@ -762,7 +750,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 redoItem.text = L"重做"; redoItem.hint = L"Ctrl+Y";
                 redoItem.command = command([state]() { state->Redo(); });
                 wui::PopupMenuItem findItem;
-                findItem.text = L"查找 / 替换 / 标记"; findItem.hint = L"Ctrl+F";
+                findItem.text = L"查找替换"; findItem.hint = L"Ctrl+F";
                 findItem.command = command(openFind);
                 items = {undoItem, redoItem, separator(), findItem};
                 break;

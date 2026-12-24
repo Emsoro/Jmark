@@ -20,6 +20,12 @@ bool IsAssociated();
 // Registers .md / .markdown to open with the currently running Jmark.exe.
 bool Associate();
 
+// Open the Windows Settings "Set defaults for Jmark" page (requires Associate()
+// to have registered the app's Capabilities). Windows 8+ does not let an app
+// set itself as the default handler programmatically, so this is the official
+// path; the user confirms once in the Settings UI.
+bool OpenDefaultAppsUI();
+
 // Removes Jmark's association (only if the ProgId still belongs to us).
 bool Unassociate();
 
