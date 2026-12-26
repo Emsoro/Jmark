@@ -26,6 +26,7 @@
 #include "JmarkHost.h"
 #include "Mvvm.h"
 #include "PdfExport.h"
+#include "SlashMenu.h"
 #include "Table.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -34,7 +35,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.4.7.0";
+constexpr wchar_t kAppVersion[] = L"2.4.8.0";
 
 // Streaming parse budget: the millisecond limit is what bounds a frame; the
 // line cap is only a safety net so a fast machine is not held to 2000 lines
@@ -161,6 +162,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     std::vector<DocSnapshot> tabs;
     size_t activeTab = 0;
+    // Tracks the active slash-menu trigger (`/` byte offset in the buffer).
+    // After Esc / outside-click dismissal, `suppressed` prevents immediate
+    // reopening until the caret leaves the trigger or the `/` is edited away.
+    struct SlashSession {
+        size_t slashPos = static_cast<size_t>(-1);
+        bool suppressed = false;
+    } slashSession;
     std::shared_ptr<TabBarWidget> tabBar;
     std::shared_ptr<SidebarWidget> sidebar;
     std::function<void(size_t)> switchTab;
@@ -547,6 +555,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (tabs.empty()) return;
         index = std::min(index, tabs.size() - 1);
         if (index == activeTab) return;
+        slashSession = {};
+        if (host) host->CloseSlashMenu();
         if (activeTab < tabs.size()) tabs[activeTab] = state->Capture();
         activeTab = index;
         state->Restore(tabs[activeTab]);
@@ -1728,9 +1738,98 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         {L"Ctrl+[", formatCommand(FormatCommand::Outdent)},
     };
     options.priorityAccelerators = {L"Ctrl+Shift+V", L"Ctrl+E", L"Ctrl+/", L"Ctrl+Alt+\\"};
+
+    // Executes a slash command by replacing the live `/query` range with the
+    // command's Markdown snippet, then placing the caret/selection inside it.
+    auto executeSlashCommand = [&](size_t slashPos, SlashKind kind) {
+        if (state->showWelcome) return;
+        const size_t caret = std::min(state->caret, state->buffer.Size());
+        const size_t line = state->buffer.LineOf(caret);
+        const size_t lineStart = state->buffer.LineStart(line);
+        const std::string lineText = state->buffer.Line(line);
+        if (slashPos < lineStart || slashPos > lineStart + lineText.size()) return;
+        const Block* block = state->doc.BlockForLine(line);
+        const bool inCode = block &&
+            (block->kind == BlockKind::Code || block->kind == BlockKind::Math);
+        const SlashTrigger trig = DetectSlashTrigger(lineText, caret - lineStart, inCode);
+        if (!trig.active || lineStart + trig.slashRel != slashPos) return;
+
+        const std::string beforeSlash = lineText.substr(0, slashPos - lineStart);
+        bool afterText = false;
+        for (char c : beforeSlash) {
+            if (c != ' ' && c != '\t') { afterText = true; break; }
+        }
+        const SlashInsertion ins = BuildSlashInsertion(kind, afterText);
+        state->EditAt(slashPos, caret - slashPos, ins.text);
+        state->caret = std::min(state->buffer.Size(), slashPos + ins.caret);
+        state->selAnchor = ins.selAnchor == static_cast<size_t>(-1)
+            ? static_cast<size_t>(-1)
+            : std::min(state->buffer.Size(), slashPos + ins.selAnchor);
+        state->caretColumn = -1;
+        state->tableSelActive = false;
+        state->ParseBudget(kParseFrameLines, 4.0);
+        preview->Invalidate(wui::AffectsRender);
+        source->Invalidate(wui::AffectsRender);
+    };
+
+    // Runs every frame: keeps the slash menu anchored to the live `/query` token
+    // in the focused editor (works with IME commits because text is read back
+    // from AppState rather than intercepted per keystroke).
+    auto syncSlashMenu = [&]() {
+        auto closeMenu = [&]() {
+            if (host->IsSlashMenuOpen()) host->CloseSlashMenu();
+        };
+        auto* focus = host->FocusedWidget();
+        const bool sourceFocus = (focus == source.get());
+        const bool previewFocus = (focus == preview.get()) && state->mode != Mode::Source;
+        const bool hasSelection =
+            state->selAnchor != static_cast<size_t>(-1) && state->selAnchor != state->caret;
+        if (state->showWelcome || (!sourceFocus && !previewFocus) || hasSelection) {
+            slashSession = {};
+            closeMenu();
+            return;
+        }
+        const size_t caret = std::min(state->caret, state->buffer.Size());
+        const size_t line = state->buffer.LineOf(caret);
+        const size_t lineStart = state->buffer.LineStart(line);
+        const std::string lineText = state->buffer.Line(line);
+        const Block* block = state->doc.BlockForLine(line);
+        const bool inCode = block &&
+            (block->kind == BlockKind::Code || block->kind == BlockKind::Math);
+        const SlashTrigger trig = DetectSlashTrigger(lineText, caret - lineStart, inCode);
+        if (!trig.active) {
+            slashSession = {};
+            closeMenu();
+            return;
+        }
+
+        const size_t slashPos = lineStart + trig.slashRel;
+        if (slashSession.slashPos != slashPos) {
+            slashSession = {slashPos, false};
+        } else if (!host->IsSlashMenuOpen()) {
+            // Closed by Esc, outside click or overlay replacement: keep it closed
+            // for this `/` until the token is edited or the caret leaves it.
+            slashSession.suppressed = true;
+        }
+        if (slashSession.suppressed) {
+            closeMenu();
+            return;
+        }
+        if (!host->IsSlashMenuOpen() && host->HasOtherOverlay()) return;
+
+        const wui::CompositionCaret anchor = focus->ImeCaret();
+        if (!host->IsSlashMenuOpen()) {
+            host->ShowSlashMenu(trig.query, anchor,
+                [&, slashPos](SlashKind kind) { executeSlashCommand(slashPos, kind); });
+        } else {
+            host->UpdateSlashMenu(trig.query, anchor);
+        }
+    };
+
     bool firstFrame = true;
     options.onFrame = [&](float dt) -> bool {
         state->frameMs = static_cast<double>(dt) * 1000.0;
+        syncSlashMenu();
         if (firstFrame) {
             firstFrame = false;
             state->firstFrameMs = std::chrono::duration<double, std::milli>(

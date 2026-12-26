@@ -384,9 +384,10 @@ float SpaceAdvance(wui::ITextService& ts, float size, int weight, const std::wst
     return width;
 }
 
-float MeasureText(const std::wstring& text, float size, int weight, const std::wstring& family) {
+float MeasureText(const std::wstring& text, float size, int weight, const std::wstring& family,
+                  bool italic = false) {
     if (auto* ts = wui::TextSystem::Get()) {
-        float width = ts->Measure(text, size, weight, family).w;
+        float width = ts->Measure(text, size, weight, family, italic).w;
         size_t end = text.size();
         while (end > 0 && text[end - 1] == L' ') --end;
         if (end < text.size()) {
@@ -879,11 +880,11 @@ InlineChunk NextInlineChunk(const std::wstring& text, size_t i) {
 // always at least one glyph so callers always advance.
 size_t FitLongChunk(const std::wstring& text, size_t i, size_t end,
                     float fontSize, int weight, const std::wstring& family,
-                    float maxWidth) {
+                    float maxWidth, bool italic = false) {
     float w = 0.0f;
     size_t k = i;
     while (k < end) {
-        const float cw = MeasureText(text.substr(k, 1), fontSize, weight, family);
+        const float cw = MeasureText(text.substr(k, 1), fontSize, weight, family, italic);
         if (k > i && w + cw > maxWidth) break;
         w += cw;
         ++k;
@@ -903,11 +904,12 @@ struct WrapPiece {
 // only a chunk wider than an empty row is split by glyph.
 WrapPiece NextWrapPiece(const std::wstring& text, size_t i, float x,
                         float fontSize, int weight,
-                        const std::wstring& family, float maxWidth) {
+                        const std::wstring& family, float maxWidth,
+                        bool italic = false) {
     const InlineChunk chunk = NextInlineChunk(text, i);
     const size_t j = chunk.end;
     const std::wstring word = text.substr(i, j - i);
-    float width = MeasureText(word, fontSize, weight, family);
+    float width = MeasureText(word, fontSize, weight, family, italic);
     const bool noStart = word.size() == 1 &&
                          std::wcschr(kNoStart, word[0]) != nullptr;
     const bool noEnd = word.size() == 1 &&
@@ -917,15 +919,15 @@ WrapPiece NextWrapPiece(const std::wstring& text, size_t i, float x,
         // Kinsoku: keep an opening bracket with the word that follows it.
         const InlineChunk next = NextInlineChunk(text, j);
         const float nextW = MeasureText(text.substr(j, next.end - j),
-                                        fontSize, weight, family);
+                                        fontSize, weight, family, italic);
         if (x + width + nextW > maxWidth) return {true, j, width};
     }
     if (!noStart && x + width > maxWidth && x > 0.0f) {
         return {true, j, width};
     }
     if (x + width > maxWidth && j - i > 1) {
-        const size_t cut = FitLongChunk(text, i, j, fontSize, weight, family, maxWidth);
-        width = MeasureText(text.substr(i, cut - i), fontSize, weight, family);
+        const size_t cut = FitLongChunk(text, i, j, fontSize, weight, family, maxWidth, italic);
+        width = MeasureText(text.substr(i, cut - i), fontSize, weight, family, italic);
         return {false, cut, width};
     }
     return {false, j, width};
@@ -947,6 +949,7 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
     // other raw markup and code spans get the mono pill so they read as syntax.
     const bool codeLike = ((flags & 8) != 0 || revealed) && !(revealed && isLink);
     const int weight = (!revealed && (flags & 1)) ? wui::WeightSemiBold : wui::WeightNormal;
+    const bool italic = !revealed && (flags & 2) != 0;
     const std::wstring family = ((flags & 8) || revealed) ? kMono : kUi;
     const wui::Color base = codeLike ? InlineCodeColor(theme)
                                      : Token(wui::Token::TextPrimary);
@@ -996,7 +999,7 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
             // the glyphs. Draw it per visual row so a wrapped code span paints
             // one pill on each row instead of one oversized box.
             if (codeLike) {
-                const float pillW = MeasureText(painted, fontSize, weight, family);
+                const float pillW = MeasureText(painted, fontSize, weight, family, italic);
                 const float padX = fontSize * 0.22f;
                 const float padY = fontSize * 0.12f;
                 ctx.FillRoundRect(
@@ -1010,7 +1013,7 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
             // the draw rect a little slack and forbid wrapping inside a run, so
             // two lines can never be crammed into one `lineH` rect.
             ctx.DrawTextSingleLine(painted, wui::Rect{batchX, batchY, batchW + 8.0f, lineH},
-                                   color, fontSize, weight, wui::TextAlign::Left, family);
+                                   color, fontSize, weight, wui::TextAlign::Left, family, italic);
         }
         if (flags & 4) {
             ctx.DrawLine(wui::Point{batchX, batchY + lineH * 0.5f},
@@ -1030,7 +1033,7 @@ float DrawSegments(wui::PaintCtx& ctx, const std::wstring& text, unsigned flags,
 
     for (size_t i = 0; i < text.size();) {
         const WrapPiece p = NextWrapPiece(text, i, x - area.x, fontSize, weight,
-                                          family, right - area.x);
+                                          family, right - area.x, italic);
         if (p.wrap) {
             flushBatch();
             x = area.x;
@@ -1852,9 +1855,11 @@ void SourceEditorWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& pa
             state_->caret <= wrapped.end) {
             float cx = CaretX(state_->caret, palette);
             if (composingHere && compW > 0.0f) {
-                ctx.DrawText(composition_, wui::Rect{cx, y, compW, LineH()},
-                             Token(wui::Token::TextPrimary), S(kMonoSize), wui::WeightNormal,
-                             wui::TextAlign::Left, kMono);
+                // Single-line with slack so the preview never wraps at a
+                // punctuation break opportunity inside the composition.
+                ctx.DrawTextSingleLine(composition_, wui::Rect{cx, y, compW + 4.0f, LineH()},
+                                       Token(wui::Token::TextPrimary), S(kMonoSize),
+                                       wui::WeightNormal, wui::TextAlign::Left, kMono);
                 ctx.DrawLine(wui::Point{cx, y + LineH() - 2.0f},
                              wui::Point{cx + compW, y + LineH() - 2.0f},
                              Token(wui::Token::Accent), 1.0f);
@@ -2249,12 +2254,13 @@ std::vector<PreviewWidget::EditRow::Word> PreviewWidget::LayoutWords(
         }
         const bool revealed = (seg.flags & jrim::kInlineRevealed) != 0;
         const int runWeight = (!revealed && (seg.flags & 1)) ? wui::WeightSemiBold : weight;
+        const bool italic = !revealed && (seg.flags & 2) != 0;
         const std::wstring& family =
             ((seg.flags & 8) || revealed) ? kMono : kUi;
         size_t i = 0;
         while (i < seg.text.size()) {
             const WrapPiece p = NextWrapPiece(seg.text, i, x, fontSize, runWeight,
-                                              family, width);
+                                              family, width, italic);
             if (p.wrap) {
                 x = 0.0f;
                 ++visual;
@@ -2310,17 +2316,18 @@ float PreviewWidget::CellWordColumn(const EditRow::Word& word, size_t offset,
     const std::string text = state_->buffer.Slice(word.begin, word.end - word.begin);
     const bool revealed = (word.flags & jrim::kInlineRevealed) != 0;
     const bool mono = (word.flags & 8) || revealed;
+    const bool italic = !revealed && (word.flags & 2) != 0;
     const int runWeight = (!revealed && (word.flags & 1)) ? wui::WeightSemiBold : weight;
     const std::wstring& family = mono ? kMono : kUi;
     const float scale = std::max(word.x1 - word.x0, 1.0f) /
-                        std::max(MeasureText(Widen(text), fontSize, runWeight, family), 1.0f);
+                        std::max(MeasureText(Widen(text), fontSize, runWeight, family, italic), 1.0f);
     float x = word.x0;
     size_t i = 0;
     while (i < text.size()) {
         const size_t before = i;
         wchar_t ch = 0;
         if (!NextUtf8(text, i, ch)) break;
-        x += MeasureText(std::wstring(1, ch), fontSize, runWeight, family) * scale;
+        x += MeasureText(std::wstring(1, ch), fontSize, runWeight, family, italic) * scale;
         if (i >= offset - word.begin) break;
         (void)before;
     }
@@ -2332,17 +2339,18 @@ size_t PreviewWidget::CellCaretInWord(const EditRow::Word& word, float x,
     const std::string text = state_->buffer.Slice(word.begin, word.end - word.begin);
     const bool revealed = (word.flags & jrim::kInlineRevealed) != 0;
     const bool mono = (word.flags & 8) || revealed;
+    const bool italic = !revealed && (word.flags & 2) != 0;
     const int runWeight = (!revealed && (word.flags & 1)) ? wui::WeightSemiBold : weight;
     const std::wstring& family = mono ? kMono : kUi;
     const float scale = std::max(word.x1 - word.x0, 1.0f) /
-                        std::max(MeasureText(Widen(text), fontSize, runWeight, family), 1.0f);
+                        std::max(MeasureText(Widen(text), fontSize, runWeight, family, italic), 1.0f);
     float cur = word.x0;
     size_t i = 0;
     while (i < text.size()) {
         const size_t before = i;
         wchar_t ch = 0;
         if (!NextUtf8(text, i, ch)) break;
-        cur += MeasureText(std::wstring(1, ch), fontSize, runWeight, family) * scale;
+        cur += MeasureText(std::wstring(1, ch), fontSize, runWeight, family, italic) * scale;
         if (x < cur) return word.begin + before;
     }
     return word.end;
@@ -2360,8 +2368,10 @@ std::vector<std::pair<size_t, float>> PreviewWidget::WordBoundaries(
         const size_t before = i;
         wchar_t ch = 0;
         if (!NextUtf8(text, i, ch)) break;
+        const bool italic = ((word.flags & jrim::kInlineRevealed) == 0) &&
+                            (word.flags & 2) != 0;
         const float advance = MeasureText(std::wstring(1, ch), row.fontSize, row.weight,
-                                          row.mono ? kMono : kUi);
+                                          row.mono ? kMono : kUi, italic);
         offsets.push_back(before);
         advances.push_back(advance);
         total += advance;
@@ -3575,10 +3585,24 @@ bool PreviewWidget::OnChar(wchar_t ch) {
     return true;
 }
 
+void PreviewWidget::CompositionFont(float& size, int& weight) const {
+    size = S(kBodySize);
+    weight = wui::WeightNormal;
+    const size_t line = state_->buffer.LineOf(std::min(state_->caret, state_->buffer.Size()));
+    const Block* block = state_->doc.BlockForLine(line);
+    if (block && block->kind == BlockKind::Heading && HeadingStyleValid(*state_, *block)) {
+        size = S(HeadingFontSize(block->level));
+        weight = wui::WeightSemiBold;
+    }
+}
+
 wui::CompositionCaret PreviewWidget::ImeCaret() const {
+    float compSize = S(kBodySize);
+    int compWeight = wui::WeightNormal;
+    CompositionFont(compSize, compWeight);
     const float compW = composition_.empty()
-        ? 0.0f : MeasureText(composition_, S(kBodySize), wui::WeightNormal, kUi);
-    return {caretX_ + compW, caretY_, 22.0f};
+        ? 0.0f : MeasureText(composition_, compSize, compWeight, kUi);
+    return {caretX_ + compW, caretY_, caretH_};
 }
 
 void PreviewWidget::SetComposition(const std::wstring& text) {
@@ -4193,6 +4217,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                                               !(revealed && isLink);
                         const int runWeight = (!revealed && (batchFlags & 1))
                             ? wui::WeightSemiBold : cw.weight;
+                        const bool italic = !revealed && (batchFlags & 2) != 0;
                         const std::wstring& family =
                             ((batchFlags & 8) || revealed) ? kMono : kUi;
                         wui::Color color = codeLike ? InlineCodeColor(theme)
@@ -4217,7 +4242,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                         ctx.DrawTextSingleLine(batchText,
                             wui::Rect{wx, slotY - S(3.0f), ww + 8.0f, lineH + S(6.0f)},
                             color, S(kTableCellSize), runWeight,
-                            wui::TextAlign::Left, family);
+                            wui::TextAlign::Left, family, italic);
                         if (batchFlags & 4) {
                             ctx.DrawLine(wui::Point{wx, slotY + lineH * 0.5f},
                                          wui::Point{wx + ww, slotY + lineH * 0.5f},
@@ -4417,7 +4442,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             e.contentEnd = block->end;
             e.kind = block->kind;
             if (block->kind == BlockKind::Heading && HeadingStyleValid(*state_, *block)) {
-                e.fontSize = HeadingFontSize(block->level);
+                e.fontSize = S(HeadingFontSize(block->level));
                 e.weight = wui::WeightSemiBold;
             } else if (block->kind == BlockKind::Bullet ||
                        block->kind == BlockKind::Ordered ||
@@ -4582,11 +4607,17 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         SyncCaretView();
         float cx = caretX_;
         if (!composition_.empty()) {
-            const float compW = MeasureText(composition_, S(kBodySize),
-                                            wui::WeightNormal, kUi);
-            ctx.DrawText(composition_, wui::Rect{cx, caretY_, compW, caretH_},
-                         Token(wui::Token::TextPrimary), S(kBodySize), wui::WeightNormal,
-                         wui::TextAlign::Left, kUi);
+            float compSize = S(kBodySize);
+            int compWeight = wui::WeightNormal;
+            CompositionFont(compSize, compWeight);
+            const float compW = MeasureText(composition_, compSize, compWeight, kUi);
+            // Single-line draw with slack: giving DWrite the exact measured width
+            // lets its layout come out a hair wider and break at punctuation
+            // ("we'r" wraps to "we'" / "r"), which painted the tail on a second
+            // row and stretched the caret across both.
+            ctx.DrawTextSingleLine(composition_, wui::Rect{cx, caretY_, compW + 8.0f, caretH_},
+                                   Token(wui::Token::TextPrimary), compSize, compWeight,
+                                   wui::TextAlign::Left, kUi);
             ctx.DrawLine(wui::Point{cx, caretY_ + caretH_},
                          wui::Point{cx + compW, caretY_ + caretH_},
                          Token(wui::Token::Accent), 1.0f);
@@ -5270,9 +5301,11 @@ void FindBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             shown.insert(std::min(caretPos_, shown.size()), composition_);
         }
         const wui::Rect textRect{field.x + inset, field.y, textW, field.h};
-        ctx.DrawText(shown.empty() ? placeholder : shown, textRect,
-                     Token(shown.empty() ? wui::Token::TextSecondary : wui::Token::TextPrimary),
-                     12.5f, wui::WeightNormal, wui::TextAlign::Left, kUi);
+        ctx.DrawTextSingleLine(shown.empty() ? placeholder : shown,
+                               wui::Rect{textRect.x, textRect.y, textW + 4.0f, textRect.h},
+                               Token(shown.empty() ? wui::Token::TextSecondary
+                                                   : wui::Token::TextPrimary),
+                               12.5f, wui::WeightNormal, wui::TextAlign::Left, kUi);
         if (focused && composition_.empty()) {
             const float cx = std::min(field.x + inset +
                                       FindFieldTextWidth(shown, std::min(caretPos_, shown.size())),

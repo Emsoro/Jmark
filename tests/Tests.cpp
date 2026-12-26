@@ -42,6 +42,7 @@
 #include "FolderOps.h"
 #include "Persist.h"
 #include "Shortcuts.h"
+#include "SlashMenu.h"
 #include "SoftwareRender.h"
 #include "Table.h"
 #include "UpdateCheck.h"
@@ -3624,6 +3625,105 @@ TEST("preview render: headings, bold runs and tables reach the paint context") {
     CHECK(Contains(ops, "x"));
 }
 
+TEST("preview render: italic emphasis passes italic to text draw, reveal hides it") {
+    InstallServices();
+    auto state = MakeState(
+        "**粗体**、*斜体*、***粗斜*** 与 *Latin italic*。\n"
+        "\n"
+        "| 甲 | 乙 |\n"
+        "| --- | --- |\n"
+        "| *表斜* | 正文 |\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 720.0f, 900.0f});
+    preview.ForceLayout(wui::Size{720.0f, 900.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    auto paintWithCaret = [&](size_t caret, const std::string& needle,
+                              bool wantItalic, bool wantSemiBold) {
+        state->caret = caret;
+        state->selAnchor = static_cast<size_t>(-1);
+        preview.Invalidate(wui::AffectsRender);
+        wui::RecordingPaintContext recorder;
+        preview.PaintTree(recorder, palette);
+        const std::string& ops = recorder.Text();
+        size_t pos = 0;
+        int matched = 0;
+        bool ok = true;
+        while ((pos = ops.find("text \"", pos)) != std::string::npos) {
+            const size_t lineEnd = ops.find('\n', pos);
+            const std::string line = ops.substr(
+                pos, lineEnd == std::string::npos ? std::string::npos : lineEnd - pos);
+            pos = lineEnd == std::string::npos ? ops.size() : lineEnd + 1;
+            if (line.find(needle) == std::string::npos) continue;
+            ++matched;
+            if ((line.find("italic=1") != std::string::npos) != wantItalic) ok = false;
+            const bool semiBold = line.find("weight=2") != std::string::npos;
+            if (semiBold != wantSemiBold) ok = false;
+        }
+        CHECK(matched > 0);
+        CHECK(ok);
+    };
+
+    // npos caret keeps every construct rendered (nothing revealed).
+    const size_t noCaret = static_cast<size_t>(-1);
+    paintWithCaret(noCaret, "斜体", true, false);
+    // "粗斜" is bold+italic and carries both flags.
+    paintWithCaret(noCaret, "粗斜", true, true);
+    paintWithCaret(noCaret, "Latin italic", true, false);
+    // Plain bold and plain prose never slant.
+    paintWithCaret(noCaret, "粗体", false, true);
+    // Table cell italic also reaches the painter.
+    paintWithCaret(noCaret, "表斜", true, false);
+
+    // Caret inside *斜体* reveals the raw asterisks without slanting them.
+    const std::string doc = state->buffer.Slice(0, state->buffer.Size());
+    const size_t italicAt = doc.find("*斜体*");
+    paintWithCaret(italicAt + 1, "*斜体*", false, false);
+}
+
+TEST("preview render: IME composition preview draws single-line in heading and body style") {
+    InstallServices();
+    auto state = MakeState("# 标题\n\n正文\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    auto paintComposition = [&](size_t caret) {
+        state->caret = caret;
+        state->selAnchor = static_cast<size_t>(-1);
+        preview.SetComposition(L"we'r");
+        preview.Invalidate(wui::AffectsRender);
+        wui::RecordingPaintContext recorder;
+        preview.PaintTree(recorder, palette);
+        const std::string ops = recorder.Text();
+        const std::string needle = "text \"we'r\"";
+        const size_t at = ops.find(needle);
+        CHECK(at != std::string::npos);
+        const size_t lineEnd = ops.find('\n', at);
+        const std::string line = ops.substr(
+            at, lineEnd == std::string::npos ? std::string::npos : lineEnd - at);
+        return std::make_pair(recorder.SingleLineTexts(), line);
+    };
+
+    // A wrapping DrawText split "we'r" at the apostrophe and stretched the
+    // caret across two rows; the preview must be single-line and take the
+    // heading's typography when the caret sits in a heading.
+    const auto heading = paintComposition(5); // after "# 标"
+    CHECK(heading.first >= 1u);
+    CHECK(heading.second.find("size=32") != std::string::npos);
+    CHECK(heading.second.find("weight=2") != std::string::npos);
+
+    const auto body = paintComposition(state->buffer.LineStart(2));
+    CHECK(body.first >= 1u);
+    CHECK(body.second.find("size=16") != std::string::npos);
+}
+
 TEST("preview render: non-numeric footnote labels take first-reference order") {
     InstallServices();
     auto state = MakeState(
@@ -6151,6 +6251,168 @@ TEST("pdf: print spans and slice replay work on a multi-block preview") {
     preview.PaintPrintColophon(markRec, 742.0f, 1083.0f);
     CHECK(Contains(markRec.Text(), "Jmark"));
     CHECK(Contains(markRec.Text(), "markdown editor print"));
+}
+
+TEST("slash trigger: only line start or whitespace outside code and math") {
+    auto t = DetectSlashTrigger("/", 1, false);
+    CHECK(t.active);
+    CHECK(t.slashRel == 0);
+    CHECK(t.query.empty());
+
+    t = DetectSlashTrigger("  /h1", 5, false);
+    CHECK(t.active);
+    CHECK(t.slashRel == 2);
+    CHECK(t.query == L"h1");
+
+    t = DetectSlashTrigger("前文 /表格", std::string("前文 /表格").size(), false);
+    CHECK(t.active);
+    CHECK(t.query == L"表格");
+
+    CHECK(!DetectSlashTrigger("https://example.com", 12, false).active);
+    CHECK(!DetectSlashTrigger("a/b", 3, false).active);
+    CHECK(!DetectSlashTrigger("/", 1, true).active);
+    CHECK(!DetectSlashTrigger("/hello world", 12, false).active);
+    CHECK(!DetectSlashTrigger("/", 0, false).active);
+    // A second `/` after a space restarts the token at the later slash.
+    t = DetectSlashTrigger("/a /bg", 6, false);
+    CHECK(t.active);
+    CHECK(t.slashRel == 3);
+    CHECK(t.query == L"bg");
+}
+
+TEST("slash filter: matches labels english pinyin initials and keeps group order") {
+    CHECK(FilterSlashCommands(L"").size() == SlashCommandCatalog().size());
+    CHECK(FilterSlashCommands(L"  ").size() == SlashCommandCatalog().size());
+
+    auto h1 = FilterSlashCommands(L"H1");
+    CHECK(h1.size() == 1 && h1[0]->kind == SlashKind::Heading1);
+    auto bg = FilterSlashCommands(L"bg");
+    CHECK(bg.size() == 1 && bg[0]->kind == SlashKind::Table);
+    auto zh = FilterSlashCommands(L"标题");
+    CHECK(zh.size() == 3);
+    CHECK(zh[0]->kind == SlashKind::Heading1);
+    CHECK(zh[2]->kind == SlashKind::Heading3);
+    CHECK(FilterSlashCommands(L"不存在的命令xyz123").empty());
+    // Catalog stays ordered 基础 -> 常用 for unfiltered queries.
+    const auto all = FilterSlashCommands(L"");
+    CHECK(wcscmp(all.front()->group, L"基础") == 0);
+    CHECK(wcscmp(all.back()->group, L"常用") == 0);
+}
+
+TEST("slash insertion: snippets caret offsets selections and block newlines") {
+    const auto h2 = BuildSlashInsertion(SlashKind::Heading2, false);
+    CHECK(h2.text == "## " && h2.caret == 3);
+    const auto h2After = BuildSlashInsertion(SlashKind::Heading2, true);
+    CHECK(h2After.text == "\n## " && h2After.caret == 4);
+
+    const auto link = BuildSlashInsertion(SlashKind::Link, false);
+    CHECK(link.text == "[文字](url)");
+    CHECK(link.text.substr(link.caret, link.selAnchor - link.caret) == "url");
+
+    const auto bold = BuildSlashInsertion(SlashKind::Bold, false);
+    CHECK(bold.text.substr(bold.selAnchor, bold.caret - bold.selAnchor) == "粗体");
+
+    const auto code = BuildSlashInsertion(SlashKind::CodeBlock, false);
+    CHECK(code.text.substr(code.caret) == "\n```\n");
+
+    // Inline formatting never injects a newline even mid-sentence.
+    const auto boldAfter = BuildSlashInsertion(SlashKind::Bold, true);
+    CHECK(boldAfter.text == "**粗体**");
+}
+
+TEST("slash menu layer: paints Jmark card, navigates, executes and light-dismisses") {
+    InstallServices();
+    SlashMenuLayer layer;
+    layer.SetBounds(wui::Rect{0.0f, 0.0f, 1000.0f, 700.0f});
+    layer.SetAnchor(wui::CompositionCaret{120.0f, 120.0f, 24.0f});
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+
+    CHECK(layer.Active() && layer.LightDismiss() && !layer.IsModal());
+    CHECK(layer.ItemCount() == SlashCommandCatalog().size());
+
+    wui::RecordingPaintContext rec;
+    layer.Paint(rec, palette);
+    CHECK(Contains(rec.Text(), "输入关键词"));
+    CHECK(Contains(rec.Text(), "基础"));
+    CHECK(Contains(rec.Text(), "一级标题"));
+    CHECK(Contains(rec.Text(), "Enter"));
+
+    // Query filtering replaces placeholder with the live query text.
+    layer.SetQuery(L"h1");
+    CHECK(layer.ItemCount() == 1);
+    CHECK(layer.SelectedKind() == SlashKind::Heading1);
+    rec.Clear();
+    layer.Paint(rec, palette);
+    CHECK(Contains(rec.Text(), "h1"));
+    CHECK(!Contains(rec.Text(), "输入关键词"));
+
+    // Keyboard wrap-around, Ctrl chords ignored, Esc dismisses.
+    layer.SetQuery(L"");
+    CHECK(layer.SelectedIndex() == 0);
+    CHECK(layer.OnKeyDown(wui::KeyUp, 0));
+    CHECK(layer.SelectedIndex() == static_cast<int>(SlashCommandCatalog().size()) - 1);
+    CHECK(!layer.OnKeyDown(wui::KeyReturn, wui::ModCtrl));
+    CHECK(layer.Active());
+    CHECK(!layer.OnKeyDown('B', wui::ModCtrl));
+
+    SlashKind chosen = SlashKind::Text;
+    int selectCalls = 0;
+    layer.OnSelect = [&](SlashKind k) { chosen = k; ++selectCalls; };
+    layer.SetQuery(L"bg");
+    CHECK(layer.OnKeyDown(wui::KeyReturn, 0));
+    CHECK(chosen == SlashKind::Table && selectCalls == 1);
+    CHECK(!layer.Active());
+    // Executing again while inactive is a no-op (host cleans up off-stack).
+    CHECK(!layer.ExecuteSelected());
+    CHECK(selectCalls == 1);
+
+    // Esc closes without firing a command.
+    SlashMenuLayer escLayer;
+    escLayer.OnSelect = [&](SlashKind) { ++selectCalls; };
+    CHECK(escLayer.OnKeyDown(wui::KeyEscape, 0));
+    CHECK(!escLayer.Active() && selectCalls == 1);
+
+    // Clicking outside closes the popup but lets the click through to place caret.
+    SlashMenuLayer clickLayer;
+    clickLayer.OnSelect = [&](SlashKind) { ++selectCalls; };
+    const wui::Rect card = clickLayer.CardRect();
+    CHECK(!clickLayer.OnPointerDown({card.x + card.w + 20.0f, card.y}));
+    CHECK(!clickLayer.Active());
+
+    // Clicking the second row (index 1 -> 一级标题) executes it and swallows click.
+    SlashMenuLayer rowClickLayer;
+    SlashKind clicked = SlashKind::Text;
+    rowClickLayer.OnSelect = [&](SlashKind k) { clicked = k; };
+    const wui::Rect card2 = rowClickLayer.CardRect();
+    const float secondRowY = card2.y + SlashMenuLayer::kHeaderH +
+                             SlashMenuLayer::kGroupH + SlashMenuLayer::kItemH + 10.0f;
+    CHECK(rowClickLayer.OnPointerDown({card2.x + 40.0f, secondRowY}));
+    CHECK(clicked == SlashKind::Heading1 && !rowClickLayer.Active());
+
+    // Near the window bottom the card flips above the caret instead of clipping.
+    SlashMenuLayer flipLayer;
+    flipLayer.SetBounds(wui::Rect{0.0f, 0.0f, 1000.0f, 700.0f});
+    flipLayer.SetAnchor(wui::CompositionCaret{100.0f, 660.0f, 24.0f});
+    CHECK(flipLayer.CardRect().y + flipLayer.CardRect().h <= 660.0f);
+
+    // Very short / high-DPI client (e.g. 396 DIP tall at 200% scaling): the card
+    // compresses its list viewport so the whole card still fits inside bounds.
+    SlashMenuLayer shortLayer;
+    shortLayer.SetBounds(wui::Rect{0.0f, 0.0f, 630.0f, 396.0f});
+    shortLayer.SetAnchor(wui::CompositionCaret{280.0f, 356.0f, 20.0f});
+    const wui::Rect shortCard = shortLayer.CardRect();
+    CHECK(shortCard.y >= 4.0f - 0.01f);
+    CHECK(shortCard.y + shortCard.h <= 396.0f - 4.0f + 0.01f);
+    // Scrolling / selection still reaches the last item inside the clipped list.
+    shortLayer.OnKeyDown(wui::KeyUp, 0);
+    CHECK(shortLayer.SelectedIndex() == static_cast<int>(SlashCommandCatalog().size()) - 1);
+
+    // Italic icon uses real italic text drawing, matching Jmark's italic support.
+    SlashMenuLayer italicLayer;
+    italicLayer.SetQuery(L"italic");
+    wui::RecordingPaintContext italicRec;
+    italicLayer.Paint(italicRec, palette);
+    CHECK(Contains(italicRec.Text(), "italic=1"));
 }
 
 int main(int argc, char** argv) {

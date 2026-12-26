@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.4.7.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.4.8.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -203,6 +203,7 @@ add_executable(Jmark WIN32
     src/md/Layout.cpp
     src/ui/AppState.cpp
     src/ui/Theme.cpp
+    src/ui/SlashMenu.cpp
     src/ui/Widgets.cpp)
 
 # The .rc embeds the title mark as bytes, and neither the compiler nor Ninja sees
@@ -250,6 +251,7 @@ add_executable(JmarkTests
     src/md/Layout.cpp
     src/ui/AppState.cpp
     src/ui/Theme.cpp
+    src/ui/SlashMenu.cpp
     src/ui/Widgets.cpp)
 target_include_directories(JmarkTests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"

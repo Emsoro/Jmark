@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "JmarkHost.h"
+#include "SlashMenu.h"
 #include "Widgets.h"
 
 #include <d2d1.h>
@@ -599,6 +600,12 @@ void JmarkHost::OnFrame(float dt) {
     if (options_.onFrame) {
         if (options_.onFrame(dt)) root_->Invalidate(wui::AffectsRender);
     }
+    // Release an inactive or detached slash menu here (off its call stack).
+    if (slash_ && (!slash_->Active() || !root_ || root_->Overlay() != slash_.get())) {
+        if (root_ && root_->Overlay() == slash_.get()) root_->SetOverlay(nullptr);
+        slash_.reset();
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    }
     // Apply the background update-check result once the worker finishes.
     if (aboutProbe_ && aboutProbe_->done.load(std::memory_order_acquire)) {
         const update::UpdateResult result = aboutProbe_->result;
@@ -638,6 +645,7 @@ wui::OverlayLayer* JmarkHost::CurrentOverlay() {
         confirm_.reset();
         about_.reset();
         help_.reset();
+        slash_.reset();
         return nullptr;
     }
     return layer;
@@ -653,15 +661,23 @@ void JmarkHost::PrepareOverlay() {
             about_->SetBounds(root_->Bounds());
         } else if (help_.get() == layer) {
             help_->SetBounds(root_->Bounds());
+        } else if (slash_.get() == layer) {
+            slash_->SetBounds(root_->Bounds());
         } else {
             wui::PrepareMenuLayerSizing(layer, available);
         }
     }
 }
 
+void JmarkHost::ResetSlashMenu() {
+    if (root_ && slash_ && root_->Overlay() == slash_.get()) root_->SetOverlay(nullptr);
+    slash_.reset();
+}
+
 void JmarkHost::ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point anchor) {
     HideToolTip();
     PrepareOverlay();
+    ResetSlashMenu();
     menu_ = wui::MakeMenuLayer(std::move(items), anchor, [this]() {
         if (root_) root_->SetOverlay(nullptr);
         menu_.reset();
@@ -681,6 +697,51 @@ void JmarkHost::ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point ancho
 
 void JmarkHost::CloseMenu() {
     if (menu_) { menu_.reset(); if (root_) root_->SetOverlay(nullptr); }
+}
+
+void JmarkHost::ShowSlashMenu(const std::wstring& query,
+                              const wui::CompositionCaret& caret,
+                              std::function<void(SlashKind)> onSelect) {
+    if (!root_) return;
+    HideToolTip();
+    menu_.reset();
+    confirm_.reset();
+    about_.reset();
+    help_.reset();
+    ResetSlashMenu();
+    slash_ = std::make_unique<SlashMenuLayer>();
+    slash_->SetBounds(root_->Bounds());
+    slash_->SetAnchor(caret);
+    slash_->SetQuery(query);
+    slash_->OnSelect = std::move(onSelect);
+    root_->SetOverlay(slash_.get());
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void JmarkHost::UpdateSlashMenu(const std::wstring& query,
+                                const wui::CompositionCaret& caret) {
+    if (!slash_ || !slash_->Active() || !root_) return;
+    slash_->SetBounds(root_->Bounds());
+    slash_->SetAnchor(caret);
+    slash_->SetQuery(query);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void JmarkHost::CloseSlashMenu() {
+    if (!slash_) return;
+    if (root_ && root_->Overlay() == slash_.get()) root_->SetOverlay(nullptr);
+    slash_.reset();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool JmarkHost::IsSlashMenuOpen() const {
+    return slash_ && slash_->Active() && root_ && root_->Overlay() == slash_.get();
+}
+
+bool JmarkHost::HasOtherOverlay() {
+    if (!root_) return false;
+    wui::OverlayLayer* layer = CurrentOverlay();
+    return layer != nullptr && layer != slash_.get();
 }
 
 void JmarkHost::ShowToolTip(std::wstring text, wui::Point anchor) {
@@ -706,6 +767,7 @@ void JmarkHost::ShowConfirm(const std::wstring& title, const std::wstring& messa
     if (!root_) return;
     HideToolTip();
     menu_.reset();
+    ResetSlashMenu();
     // The first button is the accent one and the last is the quiet one, so Escape
     // reports the cancel index exactly like the dialog this replaced did.
     std::vector<wui::DialogButton> dialogButtons;
@@ -732,6 +794,7 @@ void JmarkHost::ShowAbout(const std::wstring& version) {
     menu_.reset();
     confirm_.reset();
     help_.reset();
+    ResetSlashMenu();
     about_ = std::make_unique<AboutLayer>(version);
     about_->OnOpenWebsite = []() {
         ShellExecuteW(nullptr, L"open", L"https://www.emsoro.cn", nullptr, nullptr,
@@ -770,6 +833,7 @@ void JmarkHost::ShowSyntaxHelp() {
     menu_.reset();
     confirm_.reset();
     about_.reset();
+    ResetSlashMenu();
     help_ = std::make_unique<HelpLayer>(HelpLayer::Page::Syntax);
     help_->SetBounds(root_->Bounds());
     root_->SetOverlay(help_.get());
@@ -782,6 +846,7 @@ void JmarkHost::ShowShortcuts() {
     menu_.reset();
     confirm_.reset();
     about_.reset();
+    ResetSlashMenu();
     help_ = std::make_unique<HelpLayer>(HelpLayer::Page::Shortcuts);
     help_->SetBounds(root_->Bounds());
     root_->SetOverlay(help_.get());
@@ -871,8 +936,14 @@ void JmarkHost::DispatchPointer(UINT msg, int x, int y) {
 
 bool JmarkHost::DispatchKey(int vk, int modifiers) {
     PrepareOverlay();
+    const auto focusedWidget = focused_.lock();
+    const bool imeBusy = focusedWidget && focusedWidget->Composing();
     if (auto* layer = CurrentOverlay()) {
-        if (layer->OnKeyDown(vk, modifiers)) { InvalidateRect(hwnd_, nullptr, FALSE); return true; }
+        const bool imeKeyForSlash = imeBusy && dynamic_cast<SlashMenuLayer*>(layer) != nullptr;
+        if (!imeKeyForSlash && layer->OnKeyDown(vk, modifiers)) {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return true;
+        }
     }
     // IME owns the keyboard while composing; a chord must never steal a key
     // from candidate selection.
@@ -1134,6 +1205,13 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wui::Widget* target = self->Hit(pt.x, pt.y);
         if (!target) target = self->root_.get();
         const int notches = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
+        // Wheel over the slash command card scrolls its list, not the document.
+        if (self->IsSlashMenuOpen() &&
+            self->slash_->ContainsPoint(self->Local(pt.x, pt.y))) {
+            self->slash_->OnWheel(static_cast<float>(notches) * 3.0f);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         // Ctrl + wheel over either text surface changes the font size instead
         // of scrolling; other wheels and targets keep the normal behaviour.
         if ((GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) && self->options_.onFontZoom &&
@@ -1155,8 +1233,14 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const int mods = Modifiers();
         self->suppressChar_ = false;
         self->PrepareOverlay();
+        auto focusedNow = self->focused_.lock();
+        const bool imeBusy = focusedNow && focusedNow->Composing();
         if (auto* layer = self->CurrentOverlay()) {
-            if (layer->OnKeyDown(vk, mods)) {
+            // During IME composition Enter/Up/Down/Esc belong to the candidate
+            // window, not the slash popup.
+            const bool imeKeyForSlash =
+                imeBusy && dynamic_cast<SlashMenuLayer*>(layer) != nullptr;
+            if (!imeKeyForSlash && layer->OnKeyDown(vk, mods)) {
                 self->suppressChar_ = HasCharPartner(vk, mods);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;

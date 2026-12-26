@@ -413,6 +413,9 @@ private:
     // another block is clicked.
     bool IsVerbatimEditing(const Block& block) const;
     void SyncCaretView();
+    // Typography the inline IME composition is drawn with: matches the heading
+    // style when the caret sits in a heading, body text otherwise.
+    void CompositionFont(float& size, int& weight) const;
     void DrawSelectionRows(wui::PaintCtx& ctx, const wui::ThemePalette& palette) const;
     void PaintFootnoteList(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
                            float listTop, const InlineRefs* refs);

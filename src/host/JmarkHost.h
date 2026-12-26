@@ -26,6 +26,8 @@ namespace jrim {
 
 class AboutLayer;
 class HelpLayer;
+class SlashMenuLayer;
+enum class SlashKind : unsigned char;
 
 // Clipboard image support for pasting screenshots into documents: the image is
 // decoded from CF_DIB and encoded as PNG through WIC.
@@ -74,6 +76,17 @@ public:
     void ShowSyntaxHelp();
     void ShowShortcuts();
 
+    // Non-modal slash command popup. Typing and IME composition stay in the
+    // focused editor; the layer intercepts only Up/Down/Enter/Tab/Esc.
+    void ShowSlashMenu(const std::wstring& query, const wui::CompositionCaret& caret,
+                       std::function<void(SlashKind)> onSelect);
+    void UpdateSlashMenu(const std::wstring& query, const wui::CompositionCaret& caret);
+    // External close (never call from inside the layer's own callbacks).
+    void CloseSlashMenu();
+    bool IsSlashMenuOpen() const;
+    // True when a different overlay (menu/dialog/help) currently owns the slot.
+    bool HasOtherOverlay();
+
     void Minimize();
     void ToggleMaximize();
     void CloseWindow();
@@ -98,6 +111,8 @@ private:
     void SetFocus(wui::Widget* target);
     void PrepareOverlay();
     wui::OverlayLayer* CurrentOverlay();
+    // Detaches slash_ from root_ (if still attached) before releasing it.
+    void ResetSlashMenu();
     wui::Widget* Hit(int x, int y) const;
     wui::Point Local(int x, int y) const { return {x / scale_, y / scale_}; }
     void EnsureTarget();
@@ -126,6 +141,10 @@ private:
     std::shared_ptr<AboutProbe> aboutProbe_;
     // Help reference card (shortcuts or Markdown syntax).
     std::unique_ptr<HelpLayer> help_;
+    // Non-modal slash command popup. Detached from root_ as soon as it goes
+    // inactive; the unique_ptr is released in OnFrame/CurrentOverlay outside
+    // the layer's own call stack.
+    std::unique_ptr<SlashMenuLayer> slash_;
     // Hover tooltip. Pending state carries the hover until the short delay has
     // elapsed; the live layer is painted directly and owns no input.
     std::unique_ptr<wui::OverlayLayer> tooltip_;
