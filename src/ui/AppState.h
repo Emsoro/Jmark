@@ -248,9 +248,16 @@ struct AppState {
     bool SetFontScale(float scale);
     // `steps` is the number of mouse-wheel notches (positive = larger text).
     bool ZoomFont(float steps);
+    // True when the paragraph at `blockIndex` omits its trailing gap because
+    // the next lines continue it (soft break, or a single blank line before
+    // another paragraph). Shared by paint and row measurement.
+    bool ParagraphContinues(size_t blockIndex) const;
 
 private:
     void ApplyText(const char* data, size_t len, bool resetUndo);
+    float BlankLineHeight(size_t line, const Block* following = nullptr) const;
+    void RefreshBlankRows(size_t from = 0);
+    float ParagraphRowHeight(const Block& b) const;
     void ApplyBlockRowHeight(const Block& b);
     void InvalidateFrom(size_t firstLine);
     // Keeps findMatches/findMarks in step with an edit so replace/jump never

@@ -61,6 +61,7 @@ void AppState::ApplyText(const char* data, size_t len, bool resetUndo) {
     appliedBlocks_ = 0;
     parsedBlocks = 0;
     rows.Init(buffer.LineCount(), PreviewRowHeight());
+    RefreshBlankRows();
     caret = 0;
     selAnchor = static_cast<size_t>(-1);
     caretColumn = 0;
@@ -125,6 +126,7 @@ void AppState::Restore(const DocSnapshot& s) {
     appliedBlocks_ = 0;
     parsedBlocks = 0;
     rows.Init(buffer.LineCount(), PreviewRowHeight());
+    RefreshBlankRows();
     filePath = s.filePath;
     fileName = s.fileName;
     dirty = s.dirty;
@@ -259,6 +261,9 @@ void AppState::InvalidateFrom(size_t firstLine) {
         // and the preview showed a huge gap above it. Drop the suffix to the
         // default and let ParseBudget re-measure the blocks that live there.
         rows.ResetFrom(start, PreviewRowHeight());
+        // Blank lines in the reset suffix have no block to refresh them later;
+        // give them the same height they will have once typed on.
+        RefreshBlankRows(start);
     }
 }
 
@@ -426,7 +431,7 @@ void AppState::RefreshDetailsRows(const Doc::DetailsGroup& group) {
         // Blank lines between the summary and the closing tag keep the same
         // spacing as blank lines outside the group.
         for (size_t l = lo; l < hi; ++l) {
-            if (doc.BlockForLine(l) == nullptr) rows.Update(l, PreviewRowHeight());
+            if (doc.BlockForLine(l) == nullptr) rows.Update(l, BlankLineHeight(l));
         }
     }
 }
@@ -559,6 +564,56 @@ bool AppState::SaveFile(const std::wstring& path) {
     return true;
 }
 
+bool AppState::ParagraphContinues(size_t blockIndex) const {
+    if (blockIndex >= doc.blocks.size()) return false;
+    const Block& b = doc.blocks[blockIndex];
+    if (b.kind != BlockKind::Paragraph) return false;
+    const Block* next = blockIndex + 1 < doc.blocks.size()
+                            ? &doc.blocks[blockIndex + 1] : nullptr;
+    // Adjacent Paragraph blocks are CommonMark soft-break lines.
+    if (next && next->kind == BlockKind::Paragraph &&
+        next->lineBegin == b.lineEnd) {
+        return true;
+    }
+    // The next source line is blank: it is about to become a paragraph
+    // adjacent to this one (or is already a blank line the caret can sit on).
+    // Omitting the trailing gap now keeps the caret and every row below still
+    // when the first character is typed on that blank line.
+    return b.lineEnd < buffer.LineCount() &&
+           buffer.Line(b.lineEnd).find_first_not_of(" \t\r\n") == std::string::npos;
+}
+
+float AppState::BlankLineHeight(size_t line, const Block* following) const {
+    // Match ParagraphContinues for the paragraph this blank line becomes when
+    // the first character is typed: one line pitch if the next source line is
+    // a paragraph or another blank line, otherwise pitch + row gap.
+    if (!following && line + 1 < doc.lineToBlock.size()) {
+        following = doc.BlockForLine(line + 1);
+    }
+    const bool nextParagraph = following &&
+        following->kind == BlockKind::Paragraph && following->lineBegin == line + 1;
+    const bool nextBlank = line + 1 < buffer.LineCount() &&
+        buffer.Line(line + 1).find_first_not_of(" \t\r\n") == std::string::npos;
+    return (nextParagraph || nextBlank) ? PreviewLinePitch()
+                                        : PreviewRowHeight();
+}
+
+void AppState::RefreshBlankRows(size_t from) {
+    for (size_t l = from; l < rows.Count(); ++l) {
+        if (doc.BlockForLine(l) != nullptr) continue;
+        if (buffer.Line(l).find_first_not_of(" \t\r\n") != std::string::npos) continue;
+        rows.Update(l, BlankLineHeight(l));
+    }
+}
+
+float AppState::ParagraphRowHeight(const Block& b) const {
+    const size_t lines = std::max<size_t>(1, b.lineEnd - b.lineBegin);
+    const size_t idx = static_cast<size_t>(&b - doc.blocks.data());
+    return PreviewRowHeight() +
+           PreviewLinePitch() * static_cast<float>(lines - 1) -
+           (ParagraphContinues(idx) ? PreviewRowGap() : 0.0f);
+}
+
 void AppState::ApplyBlockRowHeight(const Block& b) {
     if (b.kind == BlockKind::Footnote) {
         // Rendered in the collected list at the end; leave no gap here.
@@ -612,6 +667,24 @@ void AppState::ApplyBlockRowHeight(const Block& b) {
             return;
         }
     }
+    // A paragraph's trailing gap depends on the line/block that follows it,
+    // which may only be parsed later. Refresh the preceding paragraph (and the
+    // blank line just above this one, which has no block of its own) now so
+    // their heights are final before paint: otherwise the first keystroke on a
+    // blank line shrinks the row above on the paint pass and moves the caret.
+    if (b.kind == BlockKind::Paragraph && b.lineBegin > 0) {
+        const size_t idx = static_cast<size_t>(&b - doc.blocks.data());
+        const size_t blank = b.lineBegin - 1;
+        if (blank < rows.Count() && doc.BlockForLine(blank) == nullptr &&
+            buffer.Line(blank).find_first_not_of(" \t\r\n") == std::string::npos) {
+            rows.Update(blank, BlankLineHeight(blank, &b));
+        }
+        if (idx > 0 && doc.blocks[idx - 1].kind == BlockKind::Paragraph &&
+            doc.blocks[idx - 1].lineEnd >= blank) {
+            rows.Update(doc.blocks[idx - 1].lineBegin,
+                        ParagraphRowHeight(doc.blocks[idx - 1]));
+        }
+    }
     const size_t lines = std::max<size_t>(1, b.lineEnd - b.lineBegin);
     float first;
     if (b.kind == BlockKind::Quote) {
@@ -621,18 +694,9 @@ void AppState::ApplyBlockRowHeight(const Block& b) {
         first = Scale(26.0f);
     } else if (b.kind == BlockKind::Paragraph || b.kind == BlockKind::Bullet ||
         b.kind == BlockKind::Ordered || b.kind == BlockKind::Task) {
-        // PaintBlock lays these out with a 22 DIP pitch and 6 DIP gap after the
-        // paragraph's last line; adjacent soft-break lines omit the gap.
-        // Guessing the same height keeps a newly typed paragraph from growing
-        // its row (and shifting the rest of the document) on the first frame.
-        const size_t idx = static_cast<size_t>(&b - doc.blocks.data());
-        const Block* next = idx + 1 < doc.blocks.size()
-                                ? &doc.blocks[idx + 1] : nullptr;
-        const bool sameParagraph = b.kind == BlockKind::Paragraph && next &&
-                                   next->kind == BlockKind::Paragraph &&
-                                   next->lineBegin == b.lineEnd;
-        first = PreviewRowHeight() + PreviewLinePitch() * static_cast<float>(lines - 1) -
-                (sameParagraph ? PreviewRowGap() : 0.0f);
+        // Match PaintBlock's pitch and omitted trailing gap on pending soft
+        // breaks, so a newly typed paragraph does not shift the rows below it.
+        first = ParagraphRowHeight(b);
     } else {
         first = LineHeight() * static_cast<float>(lines);
         if (b.kind == BlockKind::Heading) first += Scale(6.0f) * b.level;
@@ -665,6 +729,7 @@ bool AppState::SetFontScale(float scale) {
     // height; ParseBudget stops running once the parser is done.
     rows.Init(buffer.LineCount(), PreviewRowHeight());
     for (const Block& b : doc.blocks) ApplyBlockRowHeight(b);
+    RefreshBlankRows();
     appliedBlocks_ = doc.blocks.size();
     sourceScroll = std::max(0.0f, sourceScroll * ratio);
     previewScroll = std::max(0.0f, previewScroll * ratio);

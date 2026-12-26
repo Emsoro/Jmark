@@ -4237,8 +4237,10 @@ TEST("state: Enter above a table does not leave a giant blank line") {
     // huge empty band above the table (JmarkSample.md, after "#可能").
     state->EditAt(state->buffer.LineEnd(0), 0, "\n");
     state->ParseBudget(10000, 500.0);
-    CHECK_NEAR(state->rows.Get(1), AppState::kPreviewRowHeight, 1.0f);
-    CHECK_NEAR(state->rows.Get(2), AppState::kPreviewRowHeight, 1.0f);
+    // Blank lines in a pending soft-break run (blank below) use one line pitch,
+    // while the blank line directly above the table keeps its full row height.
+    CHECK_NEAR(state->rows.Get(1), AppState::kPreviewLinePitch, 1.0f);
+    CHECK_NEAR(state->rows.Get(2), AppState::kPreviewLinePitch, 1.0f);
     CHECK_NEAR(state->rows.Get(3), AppState::kPreviewRowHeight, 1.0f);
     CHECK(state->rows.Get(4) > 40.0f); // the table header moved here
 }
@@ -4703,12 +4705,19 @@ TEST("preview: typing on a fresh empty line does not shift the rows below") {
         preview.PaintTree(frame, MakeThemePalette(kDefaultTheme));
     };
 
-    // Enter in the middle of the document inserts a blank line. Its row has no
-    // block, so it keeps the default preview row height (line pitch + gap).
+    // Enter in the middle of the document inserts a blank line right before the
+    // next paragraph. Its row has no block, but typing a character there makes
+    // it a paragraph adjacent to that next line and drops its trailing gap, so
+    // the blank line must already have one line pitch. Otherwise the caret's
+    // row shrinks by RowGap and every row below jumps up on the first keystroke.
     state->EditAt(state->buffer.LineEnd(0), 0, "\n");
     state->ParseBudget(10000, 500.0);
+    state->caret = state->buffer.LineStart(1);
     paintFrame();
     const float blankH = state->rows.Get(1);
+    const float blankBelowTop = state->rows.Prefix(2);
+    const auto blankCaret = preview.ImeCaret();
+    CHECK_NEAR(blankH, state->PreviewLinePitch(), 0.5f);
 
     // Typing the first character turns the blank line into a paragraph block
     // that is adjacent to the following line, so its trailing paragraph gap is
@@ -4718,13 +4727,93 @@ TEST("preview: typing on a fresh empty line does not shift the rows below") {
     paintFrame();
     const float typedH = state->rows.Get(1);
     const float typedBelowTop = state->rows.Prefix(2);
-    CHECK_NEAR(typedH, state->PreviewLinePitch(), 0.5f);
+    const auto typedCaret = preview.ImeCaret();
+    CHECK_NEAR(typedH, blankH, 0.5f);
+    CHECK_NEAR(typedBelowTop, blankBelowTop, 0.5f);
+    CHECK_NEAR(typedCaret.y, blankCaret.y, 0.5f);
+    CHECK_NEAR(typedCaret.lineHeight, blankCaret.lineHeight, 0.5f);
 
     // More characters on the same line do not change the layout either.
     state->EditAt(state->buffer.LineEnd(1), 0, "yz");
     paintFrame();
     CHECK_NEAR(state->rows.Get(1), typedH, 0.5f);
     CHECK_NEAR(state->rows.Prefix(2), typedBelowTop, 0.5f);
+}
+
+TEST("preview: typing on an existing blank line does not shrink its row") {
+    InstallServices();
+    auto state = MakeState("第一行\n\n第二行\n");
+    state->mode = Mode::Preview;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    const auto paintFrame = [&]() {
+        wui::RecordingPaintContext frame;
+        preview.PaintTree(frame, MakeThemePalette(kDefaultTheme));
+    };
+    paintFrame();
+    // The blank line sits right before a paragraph, so its height already
+    // matches the paragraph it becomes on the first keystroke.
+    CHECK_NEAR(state->rows.Get(1), state->PreviewLinePitch(), 0.5f);
+    const float blankBelow = state->rows.Prefix(2);
+    CHECK_NEAR(state->rows.Get(0), state->PreviewLinePitch(), 0.5f);
+
+    state->EditAt(state->buffer.LineStart(1), 0, "1");
+    paintFrame();
+    CHECK_NEAR(state->rows.Get(1), state->PreviewLinePitch(), 0.5f);
+    CHECK_NEAR(state->rows.Prefix(2), blankBelow, 0.5f);
+}
+
+TEST("preview: caret geometry stays still when typing on a new blank line at EOF") {
+    InstallServices();
+    auto state = MakeState("还有脚注[1]和 高亮 的写法\n1\n");
+    state->mode = Mode::Preview;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    const auto paintFrame = [&]() {
+        wui::RecordingPaintContext frame;
+        preview.PaintTree(frame, MakeThemePalette(kDefaultTheme));
+    };
+    state->caret = state->buffer.LineEnd(1);
+    paintFrame();
+    preview.OnKeyDown(wui::KeyReturn, 0);
+    paintFrame();
+    const auto blankCaret = preview.ImeCaret();
+    const float blankBelow = state->rows.Prefix(2);
+    CHECK_NEAR(state->rows.Get(1), state->PreviewLinePitch(), 0.5f);
+
+    preview.OnChar(L'1');
+    paintFrame();
+    const auto typedCaret = preview.ImeCaret();
+    CHECK_NEAR(typedCaret.y, blankCaret.y, 0.5f);
+    CHECK_NEAR(typedCaret.lineHeight, blankCaret.lineHeight, 0.5f);
+    CHECK_NEAR(state->rows.Prefix(2), blankBelow, 0.5f);
+}
+
+TEST("preview: blank lines before non-paragraph blocks keep their full row height") {
+    InstallServices();
+    auto state = MakeState("第一行\n\n# 标题\n\n");
+    state->mode = Mode::Preview;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    const auto paintFrame = [&]() {
+        wui::RecordingPaintContext frame;
+        preview.PaintTree(frame, MakeThemePalette(kDefaultTheme));
+    };
+    paintFrame();
+    // Blank line before a heading, and trailing blank line at document end.
+    CHECK_NEAR(state->rows.Get(1), state->PreviewRowHeight(), 0.5f);
+    CHECK_NEAR(state->rows.Get(3), state->PreviewLinePitch(), 0.5f);
+    const float trailingBelow = state->rows.Prefix(3);
+
+    // Typing on the blank line above the trailing empty line keeps one line
+    // pitch, matching its empty height, so nothing moves.
+    state->EditAt(state->buffer.LineStart(3), 0, "1");
+    paintFrame();
+    CHECK_NEAR(state->rows.Get(3), state->PreviewLinePitch(), 0.5f);
+    CHECK_NEAR(state->rows.Prefix(3), trailingBelow, 0.5f);
 }
 
 TEST("mermaid: the starter flowchart inserted from the context menu is valid") {
@@ -5501,11 +5590,13 @@ TEST("preview: soft-break lines in one paragraph use uniform line pitch") {
     }
     const float pitch = state->PreviewLinePitch();
     const float gap = state->PreviewRowGap();
-    // Only the last line of the paragraph carries the trailing RowGap.
+    // A blank line below a paragraph omits the preceding gap and itself uses
+    // one line pitch, so typing on it does not change any row height.
     CHECK_NEAR(state->rows.Get(0), pitch, 0.5f);
     CHECK_NEAR(state->rows.Get(1), pitch, 0.5f);
-    CHECK_NEAR(state->rows.Get(2), pitch + gap, 0.5f);
-    CHECK_NEAR(state->rows.Get(4), pitch + gap, 0.5f);
+    CHECK_NEAR(state->rows.Get(2), pitch, 0.5f);
+    CHECK_NEAR(state->rows.Get(3), pitch, 0.5f);
+    CHECK_NEAR(state->rows.Get(4), pitch, 0.5f);
 
     PreviewWidget preview(state);
     preview.Arrange(wui::Rect{0.0f, 0.0f, 620.0f, 600.0f});
@@ -5531,7 +5622,7 @@ TEST("preview: soft-break lines in one paragraph use uniform line pitch") {
     if (ys.size() >= 4u) {
         CHECK_NEAR(ys[1] - ys[0], pitch, 0.5f);
         CHECK_NEAR(ys[2] - ys[1], pitch, 0.5f);
-        // A blank line separates the second paragraph: extra vertical space.
+        // A blank line still gives the second paragraph a full line of space.
         CHECK(ys[3] - ys[2] > pitch + gap - 0.5f);
     }
 }

@@ -4394,13 +4394,11 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             // paragraph (CommonMark soft break), parsed as separate Paragraph
             // blocks. Only add the paragraph gap after its last line: adding it
             // to every soft-break line gives them 6 DIP more space than the
-            // auto-wrapped lines of the same paragraph.
+            // auto-wrapped lines of the same paragraph. A blank line directly
+            // below is treated as a pending soft break too, so typing on that
+            // empty line does not change any row height.
             const size_t idx = static_cast<size_t>(&block - state_->doc.blocks.data());
-            const Block* next = idx + 1 < state_->doc.blocks.size()
-                                    ? &state_->doc.blocks[idx + 1] : nullptr;
-            const bool sameParagraph = kind == BlockKind::Paragraph && next &&
-                                       next->kind == BlockKind::Paragraph &&
-                                       next->lineBegin == block.lineEnd;
+            const bool sameParagraph = state_->ParagraphContinues(idx);
             return std::max<float>(yy - y, LinePitch()) +
                    (sameParagraph ? 0.0f : RowGap());
         }
