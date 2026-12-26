@@ -6293,7 +6293,7 @@ int TabBarWidget::Hit(float x, float y) const {
     x -= b.x;
     y -= b.y;
     if (!state_->sidebarOpen && x >= 8.0f && x < 36.0f &&
-        y >= 4.0f && y < 30.0f) return 3001;
+        y >= 7.0f && y < 33.0f) return 3001;
     float tx = state_->sidebarOpen ? 8.0f : 44.0f;
     for (size_t i = 0; i < tabs_.size(); ++i) {
         const float w = TabWidth(i);
@@ -6388,7 +6388,7 @@ void TabBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette)
     const wui::Color tabBorder = Token(wui::Token::CardBorder);
 
     if (!state_->sidebarOpen) {
-        const wui::Rect toggle{b.x + 8.0f, b.y + 4.0f, 28.0f, 26.0f};
+        const wui::Rect toggle{b.x + 8.0f, b.y + 7.0f, 28.0f, 26.0f};
         DrawSidebarToggle(ctx, toggle, false, hover_ == 3001 || pressed_ == 3001);
     }
     float x = b.x + (state_->sidebarOpen ? 8.0f : 44.0f);
@@ -6418,10 +6418,13 @@ void TabBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette)
                 const wui::Rect corner{leftSide ? left - kTabFlare : right,
                                        baseline - kTabFlare, kTabFlare, kTabFlare + 1.0f};
                 ctx.FillRect(corner, page);
-                // Carve the concave arc back out of the corner: paint the strip
-                // colour over the disc inside it and keep only the outward sliver.
+                // Carve the concave arc back out of the corner: the disc's centre
+                // must match the outline arc's centre on both sides (left:
+                // left - flare, right: right + flare), otherwise the fill and
+                // the drawn curve cross and leave a dark wedge or blunt end.
                 ctx.PushClip(corner);
-                ctx.FillEllipse(wui::Rect{corner.x - kTabFlare, baseline - kTabFlare * 2.0f,
+                const float cx = leftSide ? left - kTabFlare : right + kTabFlare;
+                ctx.FillEllipse(wui::Rect{cx - kTabFlare, baseline - kTabFlare * 2.0f,
                                           kTabFlare * 2.0f, kTabFlare * 2.0f}, strip);
                 ctx.PopClip();
             };
@@ -6486,6 +6489,19 @@ void TabBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette)
         x += TabWidth(i) + kTabGap;
     }
     if (!tabs_.empty() && active_ < tabs_.size()) paintTab(active_, activeX);
+    // The active tab's outward flare reaches into the neighbouring gap, so a
+    // hovered neighbour is repainted on top to keep its rounded corner intact.
+    const int hotInactive = (hover_ >= 1000 && hover_ < 2000) ? hover_ - 1000
+                          : (pressed_ >= 1000 && pressed_ < 2000) ? pressed_ - 1000
+                          : -1;
+    if (hotInactive >= 0 && static_cast<size_t>(hotInactive) != active_ &&
+        static_cast<size_t>(hotInactive) < tabs_.size()) {
+        float hx = b.x + (state_->sidebarOpen ? 8.0f : 44.0f);
+        for (size_t k = 0; k < static_cast<size_t>(hotInactive); ++k) {
+            hx += TabWidth(k) + kTabGap;
+        }
+        paintTab(static_cast<size_t>(hotInactive), hx);
+    }
 
     const bool newHot = hover_ == 3000 || pressed_ == 3000;
     // Sits immediately after the last tab and matches the tab's height, so its
@@ -6608,7 +6624,7 @@ int SidebarWidget::Hit(float x, float y) const {
     x -= b.x;
     y -= b.y;
     if (y < 0 || y > b.h) return -1;
-    if (y >= 4.0f && y < 30.0f) {
+    if (y >= 7.0f && y < 33.0f) {
         if (x >= b.w - 68.0f && x < b.w - 40.0f) return 2; // new document
         if (x >= b.w - 36.0f && x < b.w - 8.0f) return 3;   // collapse
         if (x >= 12.0f && x < 68.0f) return 0;
@@ -6942,13 +6958,13 @@ void SidebarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     ctx.DrawLine(wui::Point{b.Right() - 1, b.y}, wui::Point{b.Right() - 1, b.Bottom()},
                  Token(wui::Token::CardBorder), 1.0f);
 
-    const wui::Rect toggle{b.x + b.w - 36.0f, b.y + 4.0f, 28.0f, 26.0f};
+    const wui::Rect toggle{b.x + b.w - 36.0f, b.y + 7.0f, 28.0f, 26.0f};
     DrawSidebarToggle(ctx, toggle, true, hover_ == 3 || pressed_ == 3);
 
     const wchar_t* pages[] = {L"目录", L"大纲"};
     for (int i = 0; i < 2; ++i) {
         const float x = b.x + (i == 0 ? 12.0f : 80.0f);
-        const wui::Rect r{x, b.y + 4.0f, 56, 26};
+        const wui::Rect r{x, b.y + 7.0f, 56, 26};
         const bool active = state_->sidebarPage == i;
         const bool hot = hover_ == i || pressed_ == i;
         if (active || hot) {
