@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.4.9.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.4.10.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -204,6 +204,7 @@ add_executable(Jmark WIN32
     src/ui/AppState.cpp
     src/ui/Theme.cpp
     src/ui/SlashMenu.cpp
+    src/ui/ThemePicker.cpp
     src/ui/Widgets.cpp)
 
 # The .rc embeds the title mark as bytes, and neither the compiler nor Ninja sees
@@ -227,7 +228,7 @@ target_include_directories(Jmark PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(Jmark PRIVATE wui_framework clatexmath winhttp d3d11 shlwapi)
+target_link_libraries(Jmark PRIVATE wui_framework clatexmath winhttp d3d11 shlwapi winmm)
 
 # Headless unit tests: the document kernel, the widgets that own user input, and a
 # preview paint into Werfs' RecordingPaintContext. No window, no DWrite, no message
@@ -252,6 +253,7 @@ add_executable(JmarkTests
     src/ui/AppState.cpp
     src/ui/Theme.cpp
     src/ui/SlashMenu.cpp
+    src/ui/ThemePicker.cpp
     src/ui/Widgets.cpp)
 target_include_directories(JmarkTests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"

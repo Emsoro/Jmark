@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "JmarkHost.h"
 #include "SlashMenu.h"
+#include "ThemePicker.h"
 #include "Widgets.h"
 
 #include <d2d1.h>
@@ -16,6 +17,7 @@
 #include <unordered_map>
 
 #include <imm.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <windowsx.h>
 
@@ -100,8 +102,8 @@ struct JmarkHost::AppState {
     std::unique_ptr<class JmarkTextService> textService;
 };
 
-JmarkHost::JmarkHost() = default;
-JmarkHost::~JmarkHost() = default;
+JmarkHost::JmarkHost() { timeBeginPeriod(1); } // steady ~60 Hz frame pump for smooth animations
+JmarkHost::~JmarkHost() { timeEndPeriod(1); }
 
 namespace {
 
@@ -606,6 +608,23 @@ void JmarkHost::OnFrame(float dt) {
         slash_.reset();
         if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
     }
+    // Theme swatch studio: advance particles/glow animations and keep repainting
+    // at the frame pump rate while it is visible; release off its call stack.
+    if (themePicker_) {
+        if (!themePicker_->Active() || !root_ || root_->Overlay() != themePicker_.get()) {
+            if (root_ && root_->Overlay() == themePicker_.get()) root_->SetOverlay(nullptr);
+            themePicker_.reset();
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        } else {
+            themePicker_->SetBounds(root_->Bounds());
+            // Idle picker (entrance settled, pointer at rest, no pending theme
+            // change): skip ticking and repainting so an open picker costs no CPU.
+            if (themePicker_->NeedsAnimation()) {
+                themePicker_->Tick(dt);
+                if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+        }
+    }
     // Apply the background update-check result once the worker finishes.
     if (aboutProbe_ && aboutProbe_->done.load(std::memory_order_acquire)) {
         const update::UpdateResult result = aboutProbe_->result;
@@ -646,6 +665,7 @@ wui::OverlayLayer* JmarkHost::CurrentOverlay() {
         about_.reset();
         help_.reset();
         slash_.reset();
+        themePicker_.reset();
         return nullptr;
     }
     return layer;
@@ -663,6 +683,8 @@ void JmarkHost::PrepareOverlay() {
             help_->SetBounds(root_->Bounds());
         } else if (slash_.get() == layer) {
             slash_->SetBounds(root_->Bounds());
+        } else if (themePicker_.get() == layer) {
+            themePicker_->SetBounds(root_->Bounds());
         } else {
             wui::PrepareMenuLayerSizing(layer, available);
         }
@@ -697,6 +719,48 @@ void JmarkHost::ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point ancho
 
 void JmarkHost::CloseMenu() {
     if (menu_) { menu_.reset(); if (root_) root_->SetOverlay(nullptr); }
+}
+
+void JmarkHost::ShowThemePicker(wui::Point anchor) {
+    if (!root_) return;
+    HideToolTip();
+    if (themePicker_ && root_->Overlay() == themePicker_.get()) root_->SetOverlay(nullptr);
+    themePicker_.reset();
+    menu_.reset();
+    confirm_.reset();
+    about_.reset();
+    help_.reset();
+    ResetSlashMenu();
+    const Theme current = options_.theme ? options_.theme() : kDefaultTheme;
+    themePicker_ = std::make_unique<ThemePickerLayer>(current, anchor);
+    themePicker_->SetBounds(root_->Bounds());
+    themePicker_->OnPreviewTheme = [this](Theme t) {
+        if (options_.onThemePreview) options_.onThemePreview(t);
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    };
+    themePicker_->OnCommitTheme = [this](Theme t) {
+        if (options_.onThemeCommit) options_.onThemeCommit(t);
+        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+    };
+    root_->SetOverlay(themePicker_.get());
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+void JmarkHost::CloseThemePicker() {
+    if (!themePicker_) return;
+    themePicker_->Cancel();
+    if (root_ && root_->Overlay() == themePicker_.get()) root_->SetOverlay(nullptr);
+    themePicker_.reset();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool JmarkHost::IsThemePickerOpen() const {
+    return themePicker_ && themePicker_->Active() && root_ &&
+           root_->Overlay() == themePicker_.get();
+}
+
+Theme JmarkHost::PersistentTheme(Theme fallback) const {
+    return themePicker_ ? themePicker_->CommittedTheme() : fallback;
 }
 
 void JmarkHost::ShowSlashMenu(const std::wstring& query,
@@ -1184,6 +1248,10 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSELEAVE:
         self->tracking_ = false;
         self->HideToolTip();
+        if (self->themePicker_ && self->themePicker_->Active()) {
+            self->themePicker_->OnPointerMove(wui::Point{-10000.0f, -10000.0f});
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
         self->UpdateHover(-10000, -10000);
         return 0;
 
@@ -1205,6 +1273,11 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         wui::Widget* target = self->Hit(pt.x, pt.y);
         if (!target) target = self->root_.get();
         const int notches = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
+        // Wheel over the theme swatch studio must not scroll/zoom the document.
+        if (self->IsThemePickerOpen()) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         // Wheel over the slash command card scrolls its list, not the document.
         if (self->IsSlashMenuOpen() &&
             self->slash_->ContainsPoint(self->Local(pt.x, pt.y))) {

@@ -27,6 +27,7 @@ namespace jrim {
 class AboutLayer;
 class HelpLayer;
 class SlashMenuLayer;
+class ThemePickerLayer;
 enum class SlashKind : unsigned char;
 
 // Clipboard image support for pasting screenshots into documents: the image is
@@ -47,6 +48,10 @@ public:
         std::function<bool(float)> onFrame;
         std::function<bool()> onClosing;
         std::function<Theme()> theme;
+        // Live theme swatch preview (in-memory only, never persisted) and commit
+        // (persisted via settings) for the ThemePicker overlay.
+        std::function<void(Theme)> onThemePreview;
+        std::function<void(Theme)> onThemeCommit;
         std::function<void(const std::wstring&)> onDropFile;
         // Ctrl + wheel over the source / preview surface. `steps` is signed
         // wheel notches; the app maps it to AppState::ZoomFont.
@@ -62,6 +67,13 @@ public:
 
     void ShowMenu(std::vector<wui::PopupMenuItem> items, wui::Point anchor);
     void CloseMenu();
+    // Interactive swatch studio: hover previews the whole window, click commits.
+    void ShowThemePicker(wui::Point anchor);
+    void CloseThemePicker();
+    bool IsThemePickerOpen() const;
+    // Theme value safe to write into settings: while the picker is open, preview
+    // changes are transient and only CommittedTheme() may be persisted.
+    Theme PersistentTheme(Theme fallback) const;
     // Transient full-path label for a hovered tab. Painted after the tree but
     // never installed as the root overlay, so it cannot swallow clicks.
     void ShowToolTip(std::wstring text, wui::Point anchor);
@@ -127,6 +139,9 @@ private:
     bool initMax_ = false;
     bool hasPlacement_ = false;
     std::unique_ptr<wui::OverlayLayer> menu_;
+    // Theme swatch studio popup. Detached and released on the frame pump (never
+    // from inside its own callbacks); its destructor restores uncommitted state.
+    std::unique_ptr<ThemePickerLayer> themePicker_;
     // Modal confirmation card. It is the framework's dialog layer (wui::MakeDialogLayer),
     // not a Jmark-drawn overlay: the card, its button row and the Escape→cancel rule
     // are the same widgets every other Werfs consumer gets.

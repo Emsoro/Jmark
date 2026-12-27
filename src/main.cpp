@@ -35,7 +35,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.4.9.0";
+constexpr wchar_t kAppVersion[] = L"2.4.10.0";
 
 // Streaming parse budget: the millisecond limit is what bounds a frame; the
 // line cap is only a safety net so a fast machine is not held to 2000 lines
@@ -268,7 +268,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                               settings.maximized);
     saveWorkspaceSettings = [&]() {
         PersistSettings out;
-        out.theme = state->theme;
+        // While the theme swatch studio is previewing, never persist a transient
+        // hover preview -- only the last committed theme belongs on disk.
+        out.theme = host->PersistentTheme(state->theme);
         out.mode = state->mode;
         out.splitRatio = state->splitRatio;
         out.fontScale = state->fontScale;
@@ -778,12 +780,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         item.text = text;
         return item;
     };
-    auto applyTheme = [&](Theme theme) {
-        if (state->theme == theme) return;
-        state->theme = theme;
-        if (saveWorkspaceSettings) saveWorkspaceSettings();
-        if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
-    };
 
     std::function<void()> openFind;
     auto showMenu = [&](int id, wui::Point anchor) {
@@ -817,20 +813,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 items = {undoItem, redoItem, separator(), findItem};
                 break;
             }
-            case 2: { // 视图：直接选择 7 套主题，不再循环点击
+            case 2: { // 视图：模式切换 + 主题色卡（悬停实时预览、点击确定）
+                wui::PopupMenuItem picker;
+                picker.kind = wui::PopupMenuItem::Kind::Command;
+                picker.text = L"主题色卡";
+                picker.hint = ThemeName(state->theme);
+                picker.invoke = [hostPtr = host.get(), anchor]() {
+                    hostPtr->ShowThemePicker(anchor);
+                };
                 items = {menuItem(L"源码模式", nullptr, Command::ModeSource),
                          menuItem(L"分屏模式", nullptr, Command::ModeSplit),
                          menuItem(L"即时模式", nullptr, Command::ModePreview),
                          separator(),
-                         header(L"颜色主题")};
-                for (const Theme theme : kVisibleThemes) {
-                    wui::PopupMenuItem item;
-                    item.kind = wui::PopupMenuItem::Kind::Toggle;
-                    item.text = ThemeName(theme);
-                    item.checked = state->theme == theme;
-                    item.invoke = [&, theme]() { applyTheme(theme); };
-                    items.push_back(std::move(item));
-                }
+                         header(L"颜色主题"),
+                         picker};
                 break;
             }
             case 3: { // 帮助
@@ -1607,9 +1603,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
     };
 
+    // Defer the theme commit's settings write off the click stack so the swatch
+    // dismiss animation starts on the very next frame without an I/O hitch.
+    float themeCommitSaveIn = -1.0f;
     JmarkHost::Options options;
     options.title = L"Jmark — 原生 Markdown 编辑器";
     options.theme = [state]() { return state->theme; };
+    options.onThemePreview = [state, root](Theme t) {
+        state->theme = t; // 内存预览：不写设置，移开/取消时由色卡浮层恢复原主题
+        root->Invalidate(wui::AffectsRender);
+    };
+    options.onThemeCommit = [state, root, &themeCommitSaveIn](Theme t) {
+        state->theme = t;
+        root->Invalidate(wui::AffectsRender);
+        themeCommitSaveIn = 0.0f;
+    };
     options.onFontZoom = [&](float steps) {
         if (!state->ZoomFont(steps)) return;
         root->Invalidate(wui::AffectsMeasure | wui::AffectsRender);
@@ -1829,6 +1837,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     bool firstFrame = true;
     options.onFrame = [&](float dt) -> bool {
         state->frameMs = static_cast<double>(dt) * 1000.0;
+        if (themeCommitSaveIn >= 0.0f) {
+            themeCommitSaveIn += dt;
+            if (themeCommitSaveIn >= 0.16f) {
+                themeCommitSaveIn = -1.0f;
+                if (saveWorkspaceSettings) saveWorkspaceSettings();
+            }
+        }
         syncSlashMenu();
         if (firstFrame) {
             firstFrame = false;

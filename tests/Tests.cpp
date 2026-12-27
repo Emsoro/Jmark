@@ -48,6 +48,7 @@
 #include "UpdateCheck.h"
 #include "TextInput.h"
 #include "Theme.h"
+#include "ThemePicker.h"
 #include "Widgets.h"
 
 using namespace jrim;
@@ -6504,6 +6505,178 @@ TEST("slash menu layer: paints Jmark card, navigates, executes and light-dismiss
     wui::RecordingPaintContext italicRec;
     italicLayer.Paint(italicRec, palette);
     CHECK(Contains(italicRec.Text(), "italic=1"));
+}
+
+TEST("theme picker hover previews after settle delay and reverts") {
+    Theme screenTheme = Theme::Paper;
+    {
+        ThemePickerLayer picker(Theme::Paper, {120.0f, 60.0f});
+        picker.SetBounds({0.0f, 0.0f, 1100.0f, 860.0f});
+        picker.OnPreviewTheme = [&](Theme t) { screenTheme = t; };
+        for (int i = 0; i < 30; ++i) picker.Tick(0.05f); // finish fly-in entrance
+
+        const wui::Rect sw1 = picker.SwatchRect(1); // kVisibleThemes[1] = EyeCare
+        picker.OnPointerMove({sw1.x + sw1.w * 0.5f, sw1.y + sw1.h * 0.5f});
+        CHECK(picker.HoveredIndex() == 1); // card visuals react immediately
+        CHECK(screenTheme == Theme::Paper); // global colour waits for settle
+
+        // Quick sweep through another card then away must never flash global theme.
+        const wui::Rect sw2 = picker.SwatchRect(2);
+        picker.OnPointerMove({sw2.x + sw2.w * 0.5f, sw2.y + sw2.h * 0.5f});
+        for (int i = 0; i < 2; ++i) picker.Tick(0.03f); // 60ms dwell (< 180ms)
+        picker.OnPointerMove({sw1.x + sw1.w * 0.5f, sw1.y + sw1.h * 0.5f});
+        for (int i = 0; i < 2; ++i) picker.Tick(0.03f);
+        CHECK(screenTheme == Theme::Paper); // never switched during the sweep
+
+        // Settle on sw1 for ~200ms: the editor now previews EyeCare.
+        for (int i = 0; i < 6; ++i) picker.Tick(0.03f);
+        CHECK(picker.PreviewIndex() == 1);
+        CHECK(screenTheme == Theme::EyeCare);
+        CHECK(picker.CommittedTheme() == Theme::Paper); // not committed yet
+
+        // Leaving swatches delays reverting slightly, then restores Paper.
+        picker.OnPointerMove({-500.0f, -500.0f});
+        CHECK(picker.HoveredIndex() == -1);
+        CHECK(screenTheme == Theme::EyeCare); // still debounced on leave
+        for (int i = 0; i < 6; ++i) picker.Tick(0.03f); // ~180ms -> past 140ms revert delay
+        CHECK(picker.PreviewIndex() == -1);
+        CHECK(screenTheme == Theme::Paper);
+    }
+    CHECK(screenTheme == Theme::Paper); // destructor safety net stays on committed
+}
+
+TEST("theme picker click commits once and auto-closes after burst") {
+    Theme screenTheme = Theme::Paper;
+    int commitCalls = 0;
+    Theme committedArg = Theme::Paper;
+    {
+        ThemePickerLayer picker(Theme::Paper, {120.0f, 60.0f});
+        picker.SetBounds({0.0f, 0.0f, 1100.0f, 860.0f});
+        picker.OnPreviewTheme = [&](Theme t) { screenTheme = t; };
+        picker.OnCommitTheme = [&](Theme t) {
+            ++commitCalls;
+            committedArg = t;
+            screenTheme = t;
+        };
+        for (int i = 0; i < 20; ++i) picker.Tick(0.05f);
+
+        const wui::Rect r3 = picker.SwatchRect(3); // Bloom
+        CHECK(picker.OnPointerDown({r3.x + r3.w * 0.5f, r3.y + 40.0f}));
+        CHECK(commitCalls == 1 && committedArg == Theme::Bloom);
+        CHECK(picker.CommittedTheme() == Theme::Bloom);
+        CHECK(screenTheme == Theme::Bloom);
+        // Still open briefly so the celebration burst is visible.
+        CHECK(picker.Active());
+
+        for (int i = 0; i < 50; ++i) picker.Tick(0.016f); // ~0.80 s of real frames
+        CHECK(!picker.Active());
+        picker.OnPointerDown({r3.x + 10.0f, r3.y + 10.0f}); // inactive: ignored
+        CHECK(commitCalls == 1);
+    }
+    CHECK(screenTheme == Theme::Bloom); // never rolls back a committed choice
+}
+
+TEST("theme picker escape and outside click restore preview") {
+    // Escape reverts the live theme without committing.
+    Theme screenA = Theme::Paper;
+    int commitsA = 0;
+    {
+        ThemePickerLayer picker(Theme::Paper, {120.0f, 60.0f});
+        picker.SetBounds({0.0f, 0.0f, 1100.0f, 860.0f});
+        picker.OnPreviewTheme = [&](Theme t) { screenA = t; };
+        picker.OnCommitTheme = [&](Theme) { ++commitsA; };
+        const wui::Rect r6 = picker.SwatchRect(6); // Dark
+        picker.OnPointerMove({r6.x + 30.0f, r6.y + 30.0f});
+        for (int i = 0; i < 6; ++i) picker.Tick(0.04f); // wait out hover settle delay
+        CHECK(screenA == Theme::Dark);
+        CHECK(picker.OnKeyDown(wui::KeyEscape, 0));
+        CHECK(!picker.Active() && commitsA == 0);
+        CHECK(screenA == Theme::Paper);
+    }
+    CHECK(screenA == Theme::Paper);
+
+    // Click outside the panel light-dismisses and restores.
+    Theme screenB = Theme::Paper;
+    {
+        ThemePickerLayer picker(Theme::Paper, {120.0f, 60.0f});
+        picker.SetBounds({0.0f, 0.0f, 1100.0f, 860.0f});
+        picker.OnPreviewTheme = [&](Theme t) { screenB = t; };
+        const wui::Rect r2 = picker.SwatchRect(2); // Neon
+        picker.OnPointerMove({r2.x + 30.0f, r2.y + 30.0f});
+        for (int i = 0; i < 6; ++i) picker.Tick(0.04f);
+        CHECK(screenB == Theme::Neon);
+        CHECK(picker.OnPointerDown({4.0f, 4.0f}));
+        CHECK(!picker.Active() && screenB == Theme::Paper);
+    }
+}
+
+TEST("theme picker keyboard navigation and painted particles") {
+    Theme screenTheme = Theme::Paper;
+    ThemePickerLayer picker(Theme::Paper, {120.0f, 60.0f});
+    picker.SetBounds({0.0f, 0.0f, 1000.0f, 780.0f});
+    picker.OnPreviewTheme = [&](Theme t) { screenTheme = t; };
+    picker.OnCommitTheme = [&](Theme t) { screenTheme = t; };
+
+    // One horizontal row of 7 evenly spaced cards inside the stage rect.
+    const wui::Rect panel = picker.PanelRect();
+    for (size_t i = 0; i < 7; ++i) {
+        const wui::Rect r = picker.SwatchRect(i);
+        CHECK(r.x >= panel.x && r.Right() <= panel.Right() + 0.01f);
+        CHECK(r.y >= panel.y && r.Bottom() <= panel.Bottom() + 0.01f);
+        if (i > 0) {
+            CHECK(std::fabs(r.y - picker.SwatchRect(i - 1).y) < 0.01f); // single row
+            CHECK(r.x > picker.SwatchRect(i - 1).Right());              // left to right
+        }
+    }
+
+    for (int i = 0; i < 20; ++i) picker.Tick(0.04f); // fly-in settles
+    CHECK(picker.OnKeyDown(wui::KeyRight, 0)); // keyFocus 0 -> 1 (EyeCare)
+    CHECK(screenTheme == Theme::Paper); // debounced until key hold settles
+    for (int i = 0; i < 6; ++i) picker.Tick(0.04f); // ~240ms settle delay
+    CHECK(picker.PreviewIndex() == 1 && screenTheme == Theme::EyeCare);
+    for (int i = 0; i < 25; ++i) picker.Tick(0.04f); // spring settle + sparks
+
+    wui::RecordingPaintContext rec;
+    picker.Paint(rec, MakeThemePalette(screenTheme));
+    CHECK(rec.OpCount() > 120); // card surfaces, hairlines and sample text painted
+    CHECK(Contains(rec.Text(), "薄荷"));
+
+    CHECK(picker.OnKeyDown(wui::KeyReturn, 0)); // commit EyeCare
+    CHECK(picker.CommittedTheme() == Theme::EyeCare);
+
+    // Narrow/short windows keep the single 7-card row inside the window bounds.
+    for (wui::Size sz : {wui::Size{640.0f, 620.0f}, wui::Size{550.0f, 380.0f}}) {
+        picker.SetBounds({0.0f, 0.0f, sz.w, sz.h});
+        const wui::Rect pr = picker.PanelRect();
+        CHECK(pr.x >= 0.0f && pr.y >= 0.0f);
+        CHECK(pr.Right() <= sz.w + 0.01f);
+        CHECK(pr.Bottom() <= sz.h + 0.01f);
+        for (size_t i = 0; i < 7; ++i) {
+            const wui::Rect r = picker.SwatchRect(i);
+            CHECK(r.x >= 0.0f && r.Right() <= sz.w + 0.01f);
+            CHECK(r.y >= 0.0f && r.Bottom() <= sz.h + 0.01f);
+            CHECK(r.y >= pr.y - 0.01f && r.Bottom() <= pr.Bottom() + 0.01f);
+        }
+    }
+}
+
+TEST("theme picker idles without repainting once settled") {
+    ThemePickerLayer picker(Theme::Paper, {120.0f, 60.0f});
+    picker.SetBounds({0.0f, 0.0f, 1100.0f, 860.0f});
+    CHECK(picker.NeedsAnimation()); // entrance still running
+    for (int i = 0; i < 40; ++i) picker.Tick(0.03f); // ~1.2s: entrance done
+    CHECK(!picker.NeedsAnimation()); // idle open picker requests no frames
+
+    const wui::Rect r4 = picker.SwatchRect(4);
+    picker.OnPointerMove({r4.x + r4.w * 0.5f, r4.y + r4.h * 0.5f});
+    CHECK(picker.NeedsAnimation()); // hover spring + dot ripple
+    for (int i = 0; i < 30; ++i) picker.Tick(0.1f); // 3s: spring settled, dots at rest
+    CHECK(!picker.NeedsAnimation());
+
+    picker.OnPointerMove({-500.0f, -500.0f});
+    CHECK(picker.NeedsAnimation()); // card settling back down + debounce revert
+    for (int i = 0; i < 15; ++i) picker.Tick(0.1f);
+    CHECK(!picker.NeedsAnimation());
 }
 
 int main(int argc, char** argv) {

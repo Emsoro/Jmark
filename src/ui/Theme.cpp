@@ -84,10 +84,10 @@ constexpr HexPalette kMocha = {
 
 // Default paper theme tuned against ScreenShot_2026-12-10_150139_742.png:
 // sampled background #FCFCFA, chrome #FDFFFC, text #303831 -- a barely tinted
-// off-white with a restrained green accent instead of a heavy straw colour.
+// off-white with a pale sage accent (distinct from EyeCare's deeper green).
 constexpr HexPalette kPaper = {
     0xFCFCFA, 0xFDFFFC, 0xE6EAE2, 0x303831, 0x5E6B62, 0x96A097,
-    0x2F8A5B, 0xFFFFFF, 0xF3F5F0, 0xEAEFE8, 0xDFE8DC, 0xE4F0E2};
+    0x74917A, 0xFFFFFF, 0xF3F5F0, 0xEAEFE8, 0xDFE8DC, 0xE4F0E2};
 
 // Velora forest (0xfdfffc / 0xf5f8f3 / 0x303831 / 0x287a3d / 0xdcecd6)
 // blended with solomd sepia's low-glare paper reading tone.
