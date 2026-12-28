@@ -360,6 +360,51 @@ bool Parser::ParseOne() {
         return true;
     }
 
+    // --- indented code continuation ------------------------------------------
+    // Consecutive four-column-indented lines are one indented code block, not
+    // one block per line (CommonMark): a run of them, with blank lines between,
+    // used to paint as a stack of separate grey boxes. Blank lines are kept
+    // only when another indented line follows; trailing blanks end the block.
+    if (activeIndentCode_ >= 0) {
+        Block& b = doc_.blocks[static_cast<size_t>(activeIndentCode_)];
+        const auto continuesCode = [&](const std::string& s) {
+            const Indent ind = LeadingIndent(s);
+            if (ind.columns < 4 || ind.bytes >= s.size()) return false;
+            if (b.listCol > 0) {
+                if (ind.columns < static_cast<size_t>(b.listCol) ||
+                    ind.columns - static_cast<size_t>(b.listCol) < 4) return false;
+            }
+            return !LooksLikeListItem(s, ind.bytes);
+        };
+        if (trimmed.empty()) {
+            bool more = false;
+            for (size_t next = line + 1; next < lineCount; ++next) {
+                const std::string peek = buffer_.Line(next);
+                if (TrimView(peek).empty()) continue;
+                more = continuesCode(peek);
+                break;
+            }
+            if (more) {
+                b.lineEnd = line + 1;
+                b.end = after;
+                if (line < doc_.lineToBlock.size()) doc_.lineToBlock[line] = activeIndentCode_;
+                ++doc_.scanLine;
+                return true;
+            }
+            activeIndentCode_ = -1;
+            ++doc_.scanLine;
+            return true;
+        }
+        if (continuesCode(std::string(raw))) {
+            b.lineEnd = line + 1;
+            b.end = after;
+            if (line < doc_.lineToBlock.size()) doc_.lineToBlock[line] = activeIndentCode_;
+            ++doc_.scanLine;
+            return true;
+        }
+        activeIndentCode_ = -1;
+    }
+
     if (trimmed.empty()) { ++doc_.scanLine; return true; }
 
     // A list item keeps a content column (its marker width plus the item's
@@ -477,6 +522,7 @@ bool Parser::ParseOne() {
             b.start = lineStart; b.end = after;
             b.contentStart = lineStart + indent.bytes;
             Mark(b);
+            activeIndentCode_ = static_cast<int>(doc_.blocks.size() - 1);
             ++doc_.scanLine;
             return true;
         }

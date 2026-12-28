@@ -24,6 +24,7 @@ public:
     // has to be re-discovered from the rewound position.
     void ResetContinuation() {
         activeCode_ = -1;
+        activeIndentCode_ = -1;
         activeTable_ = -1;
         activeMath_ = -1;
         activeDetails_ = -1;
@@ -38,6 +39,7 @@ private:
     int activeCode_ = -1;   // block index of an unterminated fence
     char fenceChar_ = 0;
     int fenceLen_ = 0;
+    int activeIndentCode_ = -1; // block index of an open indented code block
     int activeTable_ = -1;  // block index of a table with more rows
     int activeMath_ = -1;   // block index of an unterminated $$ fence
     int activeDetails_ = -1; // index into doc_.details of the open group

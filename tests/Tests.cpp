@@ -6709,6 +6709,30 @@ TEST("parser: indented lines under a list item stay paragraphs, not code") {
     if (code) CHECK(!code->fenced);
 }
 
+TEST("parser: consecutive indented code lines form one block") {
+    auto state = MakeState(
+        "    第一行\n"
+        "    第二行\n"
+        "\n"
+        "    第三行\n"
+        "\n"
+        "正文\n");
+    size_t codeBlocks = 0;
+    for (const auto& b : state->doc.blocks) {
+        if (b.kind == BlockKind::Code) ++codeBlocks;
+    }
+    // Three indented lines with an inner blank line are a single indented
+    // code block; the trailing blank line belongs to the following paragraph.
+    CHECK_EQ(codeBlocks, 1u);
+    const Block* code = FirstBlock(*state, BlockKind::Code);
+    CHECK(code != nullptr);
+    if (code) {
+        CHECK_EQ(code->lineBegin, 0u);
+        CHECK_EQ(code->lineEnd, 4u);
+        CHECK(!code->fenced);
+    }
+}
+
 TEST("preview render: indented code blocks paint every source line") {
     InstallServices();
     auto state = MakeState(
