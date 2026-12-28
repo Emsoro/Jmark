@@ -751,13 +751,16 @@ std::vector<CodeGlyph> CodeGlyphs(const std::string& line) {
     return out;
 }
 
-// Indented code blocks keep their four leading columns in the source. The
-// preview strips them (CommonMark strips up to four columns of indentation)
-// so the code body lines up with fenced code. Returns the byte prefix to drop.
-size_t IndentedCodePrefix(const std::string& line) {
+// Indented code blocks keep their leading columns in the source. The preview
+// strips four of them (CommonMark strips up to four columns of indentation) so
+// the code body lines up with fenced code. When the block lives inside a list
+// item, the item's content column (listCol) is stripped as well, otherwise the
+// code body would start listCol columns to the right of the item text.
+size_t IndentedCodePrefix(const std::string& line, int listCol = 0) {
+    const size_t limit = 4 + (listCol > 0 ? static_cast<size_t>(listCol) : 0);
     size_t i = 0;
     size_t cols = 0;
-    while (i < line.size() && cols < 4) {
+    while (i < line.size() && cols < limit) {
         if (line[i] == ' ') {
             ++cols;
             ++i;
@@ -768,7 +771,20 @@ size_t IndentedCodePrefix(const std::string& line) {
             break;
         }
     }
-    return cols >= 4 ? i : 0;
+    return cols >= limit ? i : 0;
+}
+
+// Horizontal offset that lines a block up with the text column of the list
+// item it belongs to (listCol > 0). Mirrors the list-item layout in PaintBlock:
+// 20 DIP per nesting level plus the 22 DIP marker gutter. List items themselves
+// draw their own marker gutter and return 0, so they are never shifted twice.
+float ListContentIndent(const Block& block) {
+    if (block.listCol <= 0) return 0.0f;
+    if (block.kind == BlockKind::Bullet || block.kind == BlockKind::Ordered ||
+        block.kind == BlockKind::Task) {
+        return 0.0f;
+    }
+    return 20.0f * static_cast<float>(std::min(block.listLevel, 6)) + 22.0f;
 }
 
 // Width reserved at the top-right of a code box for the language pill and the
@@ -2585,7 +2601,7 @@ void PreviewWidget::AddTableEditRows(const Block& block, float fallbackY, float 
         e.height = fallbackHeight;
         e.fontSize = S(kBodySize);
         e.weight = wui::WeightNormal;
-        e.textLeft = TextLeft();
+        e.textLeft = TextLeft() + ListContentIndent(block);
         e.contentStart = block.contentStart;
         e.contentEnd = block.end;
         e.kind = BlockKind::Table;
@@ -2637,7 +2653,7 @@ std::vector<std::pair<size_t, size_t>> PreviewWidget::VerbatimSpans(const Block&
         for (size_t line = first; line < last && line < state_->buffer.LineCount(); ++line) {
             const size_t lineStart = state_->buffer.LineStart(line);
             const size_t prefix = block.fenced
-                ? 0 : IndentedCodePrefix(state_->buffer.Line(line));
+                ? 0 : IndentedCodePrefix(state_->buffer.Line(line), block.listCol);
             const size_t a = std::min(lineStart + prefix, limit);
             const size_t b = std::min(state_->buffer.LineEnd(line), limit);
             if (b >= a) spans.emplace_back(a, b);
@@ -2700,14 +2716,15 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
     // click can still put the caret on the right source line.
     float pitch = 0.0f;
     float top = y;
-    float textLeft = TextLeft();
+    const float listIndent = ListContentIndent(block);
+    float textLeft = TextLeft() + listIndent;
     if (editing) {
         pitch = S(21.0f);
         top = y + S(8.0f);
         // The expanded source is soft-wrapped by PaintBlock with the same
         // WrapVerbatimSource helper; give each visual line its own EditRow so
         // the caret, selection and hit-test land on the wrapped row painted.
-        const float maxW = std::max(S(24.0f), TextWidth() - S(12.0f));
+        const float maxW = std::max(S(24.0f), TextWidth() - listIndent - S(12.0f));
         const auto visual = WrapVerbatimSource(block, maxW);
         for (size_t i = 0; i < visual.size(); ++i) {
             EditRow e;
@@ -2736,7 +2753,7 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
     // EditRow so clicking, arrow keys and selection land on the wrapped row
     // the painter actually drew. Use TextWidth() as PaintBlock's `avail`.
     if (!editing && !diagram && block.kind == BlockKind::Code) {
-        const float maxW = std::max(S(24.0f), TextWidth() - S(12.0f));
+        const float maxW = std::max(S(24.0f), TextWidth() - listIndent - S(12.0f));
         const float firstMaxW = std::max(S(24.0f),
             maxW - CodeTopButtonsWidth(block, state_->fontScale));
         size_t row = 0;
@@ -2744,7 +2761,7 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
             const size_t line = state_->buffer.LineOf(span.first);
             const size_t lineStart = state_->buffer.LineStart(line);
             const std::string raw = state_->buffer.Line(line);
-            const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(raw);
+            const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(raw, block.listCol);
             const std::string text = prefix ? raw.substr(prefix) : raw;
             const bool first = row == 0;
             const auto wraps = WrapCodeGlyphs(CodeGlyphs(text), S(kMonoSize), maxW,
@@ -3666,8 +3683,11 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                                 const Block& block, float y, float width,
                                 const InlineRefs* refs) {
     const Theme theme = state_->theme;
-    const float left = TextLeft();
-    const float avail = std::max(120.0f, width - (left - Bounds().x) * 2.0f);
+    const float baseLeft = TextLeft();
+    const float listIndent = ListContentIndent(block);
+    const float left = baseLeft + listIndent;
+    const float avail = std::max(120.0f,
+        width - (baseLeft - Bounds().x) * 2.0f - listIndent);
     const wui::Rect area{left, y, avail, 4000};
     const std::string source = state_->buffer.Slice(block.contentStart,
         std::max<size_t>(block.end > block.contentStart ? block.end - block.contentStart : 0, 0));
@@ -3852,7 +3872,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             const Lang lang = LangFromString(block.language);
             for (size_t i = 0; i < lines; ++i) {
                 const std::string rawLine = state_->buffer.Line(first + i);
-                const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(rawLine);
+                const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(rawLine, block.listCol);
                 const std::string line = prefix ? rawLine.substr(prefix) : rawLine;
                 CodeSourceLine sl;
                 sl.wide = Widen(line);
@@ -4482,6 +4502,9 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             e.contentStart = block->contentStart;
             e.contentEnd = block->end;
             e.kind = block->kind;
+            // Blocks that belong to a list item sit at the item's text column,
+            // matching PaintBlock's horizontal offset.
+            e.textLeft += ListContentIndent(*block);
             if (block->kind == BlockKind::Heading && HeadingStyleValid(*state_, *block)) {
                 e.fontSize = S(HeadingFontSize(block->level));
                 e.weight = wui::WeightSemiBold;

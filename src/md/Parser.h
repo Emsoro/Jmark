@@ -28,6 +28,8 @@ public:
         activeTable_ = -1;
         activeMath_ = -1;
         activeDetails_ = -1;
+        pendingListCol_ = 0;
+        pendingListLevel_ = 0;
     }
 
 private:
@@ -44,6 +46,7 @@ private:
     int activeMath_ = -1;   // block index of an unterminated $$ fence
     int activeDetails_ = -1; // index into doc_.details of the open group
     int pendingListCol_ = 0; // list content column inherited by the next block
+    int pendingListLevel_ = 0; // list nesting level inherited with pendingListCol_
 };
 
 } // namespace jrim

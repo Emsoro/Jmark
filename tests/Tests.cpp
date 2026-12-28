@@ -6757,6 +6757,85 @@ TEST("preview render: indented code blocks paint every source line") {
     CHECK(!Contains(ops, "纯文本")); // no fence to rewrite: no language pill
 }
 
+TEST("parser: blocks inside a list item inherit the list nesting level") {
+    auto state = MakeState(
+        "- item\n"
+        "\n"
+        "      code inside\n"
+        "\n"
+        "  - nested\n"
+        "\n"
+        "        nested code\n");
+    const Block* outer = nullptr;
+    const Block* inner = nullptr;
+    for (const auto& b : state->doc.blocks) {
+        if (b.kind != BlockKind::Code) continue;
+        if (!outer) outer = &b;
+        else if (!inner) inner = &b;
+    }
+    CHECK(outer != nullptr);
+    CHECK(inner != nullptr);
+    if (outer) {
+        CHECK_EQ(outer->listCol, 2);
+        CHECK_EQ(outer->listLevel, 0);
+    }
+    if (inner) {
+        CHECK_EQ(inner->listCol, 4);
+        CHECK_EQ(inner->listLevel, 1);
+    }
+}
+
+TEST("preview render: code block inside a list aligns with the item text") {
+    InstallServices();
+    // A code block indented past a list item's content column used to paint
+    // flush with the left margin instead of under the item text.
+    auto state = MakeState(
+        "- item\n"
+        "\n"
+        "    ① sub\n"
+        "\n"
+        "      code inside\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 900.0f});
+    preview.ForceLayout(wui::Size{640.0f, 900.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = recorder.Text();
+
+    // The recorder writes each text op as `text "<utf8>" x y w h ...`.
+    auto textX = [&](const std::string& needle, bool& found) -> float {
+        found = false;
+        std::istringstream in(ops);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.rfind("text \"", 0) != 0) continue;
+            const size_t close = line.find('"', 6);
+            if (close == std::string::npos || close < 6 + needle.size()) continue;
+            if (line.compare(6, needle.size(), needle) != 0) continue;
+            std::istringstream rest(line.substr(close + 1));
+            float x = 0.0f;
+            rest >> x;
+            found = true;
+            return x;
+        }
+        return 0.0f;
+    };
+    bool ok = false;
+    const float itemX = textX("item", ok);
+    CHECK(ok);
+    const float subX = textX("①", ok);
+    CHECK(ok);
+    const float codeX = textX("code", ok);
+    CHECK(ok);
+    // The item text sits after the 22 DIP marker gutter; the paragraph and the
+    // code block inside the item start at that same column.
+    CHECK_NEAR(subX, itemX, 1.0f);
+    CHECK(codeX >= itemX - 1.0f);
+    CHECK(codeX <= itemX + 12.0f);
+}
+
 int main(int argc, char** argv) {
     InstallServices();
     return test::RunAll(argc > 1 ? argv[1] : nullptr);

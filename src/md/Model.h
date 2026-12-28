@@ -41,6 +41,10 @@ struct Block {
     // listCol (CommonMark container indent). Continuation lines indented to
     // that column belong to the list item, not to an indented code block.
     int listCol = 0;
+    // Nesting depth of the enclosing list item when listCol > 0 (the list
+    // item's own `level`). The preview indents such blocks to the item's text
+    // column so a code block inside a list is not painted flush left.
+    int listLevel = 0;
     std::string language;   // code fence info string
     std::string label;      // footnote label, without the [^ ] wrapper
     int details = -1;       // index into Doc::details, -1 when outside a group

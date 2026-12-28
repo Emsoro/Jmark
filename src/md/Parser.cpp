@@ -285,7 +285,10 @@ bool HasOpenAttribute(std::string_view line, size_t tagStart) {
 
 void Parser::Mark(Block& b) {
     if (b.details < 0 && activeDetails_ >= 0) b.details = activeDetails_;
-    if (b.listCol == 0 && pendingListCol_ > 0) b.listCol = pendingListCol_;
+    if (b.listCol == 0 && pendingListCol_ > 0) {
+        b.listCol = pendingListCol_;
+        b.listLevel = pendingListLevel_;
+    }
     const int index = static_cast<int>(doc_.blocks.size());
     doc_.blocks.push_back(std::move(b));
     const Block& stored = doc_.blocks.back();
@@ -415,9 +418,12 @@ bool Parser::ParseOne() {
     // rewind after an edit re-derives it without extra parser state.
     {
         const Indent lead = LeadingIndent(raw);
-        const int prevListCol = doc_.blocks.empty() ? 0 : doc_.blocks.back().listCol;
-        pendingListCol_ = (prevListCol > 0 && lead.columns >= static_cast<size_t>(prevListCol))
-                              ? prevListCol : 0;
+        const Block* prevBlock = doc_.blocks.empty() ? nullptr : &doc_.blocks.back();
+        const int prevListCol = prevBlock ? prevBlock->listCol : 0;
+        const bool insideList =
+            prevListCol > 0 && lead.columns >= static_cast<size_t>(prevListCol);
+        pendingListCol_ = insideList ? prevListCol : 0;
+        pendingListLevel_ = insideList ? prevBlock->listLevel : 0;
     }
 
     // --- <details> / <summary> markup ---------------------------------------
@@ -686,6 +692,7 @@ bool Parser::ParseOne() {
                 Block b;
                 b.kind = BlockKind::Task;
                 b.level = static_cast<int>(indent.columns / 2);
+                b.listLevel = b.level;
                 b.taskDone = raw[p + 1] != ' ';
                 b.listCol = static_cast<int>(indent.columns + (p + 4 - indent.bytes));
                 b.lineBegin = line; b.lineEnd = line + 1;
@@ -699,6 +706,7 @@ bool Parser::ParseOne() {
             b.kind = ordered ? BlockKind::Ordered : BlockKind::Bullet;
             b.ordinal = bOrdinal;
             b.level = static_cast<int>(indent.columns / 2);
+            b.listLevel = b.level;
             b.listCol = static_cast<int>(indent.columns + (p - indent.bytes));
             b.lineBegin = line; b.lineEnd = line + 1;
             b.start = lineStart; b.end = after;
