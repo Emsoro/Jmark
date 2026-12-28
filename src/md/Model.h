@@ -36,6 +36,11 @@ struct Block {
     int level = 0;          // heading level, list depth or quote depth
     int ordinal = 0;        // literal start number of an ordered list item
     bool taskDone = false;
+    bool fenced = false;    // Code: opened by ``` / ~~~ rather than 4-space indent
+    // > 0 when this block is content of a list item whose content column is
+    // listCol (CommonMark container indent). Continuation lines indented to
+    // that column belong to the list item, not to an indented code block.
+    int listCol = 0;
     std::string language;   // code fence info string
     std::string label;      // footnote label, without the [^ ] wrapper
     int details = -1;       // index into Doc::details, -1 when outside a group

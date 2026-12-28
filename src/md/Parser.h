@@ -41,6 +41,7 @@ private:
     int activeTable_ = -1;  // block index of a table with more rows
     int activeMath_ = -1;   // block index of an unterminated $$ fence
     int activeDetails_ = -1; // index into doc_.details of the open group
+    int pendingListCol_ = 0; // list content column inherited by the next block
 };
 
 } // namespace jrim

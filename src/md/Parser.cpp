@@ -285,6 +285,7 @@ bool HasOpenAttribute(std::string_view line, size_t tagStart) {
 
 void Parser::Mark(Block& b) {
     if (b.details < 0 && activeDetails_ >= 0) b.details = activeDetails_;
+    if (b.listCol == 0 && pendingListCol_ > 0) b.listCol = pendingListCol_;
     const int index = static_cast<int>(doc_.blocks.size());
     doc_.blocks.push_back(std::move(b));
     const Block& stored = doc_.blocks.back();
@@ -360,6 +361,19 @@ bool Parser::ParseOne() {
     }
 
     if (trimmed.empty()) { ++doc_.scanLine; return true; }
+
+    // A list item keeps a content column (its marker width plus the item's
+    // indentation). Lines indented to at least that column continue the item,
+    // so four leading spaces there are ordinary indentation, not an indented
+    // code block: CommonMark only treats four columns *beyond* the list
+    // content column as code. The context rides on the previous block, so a
+    // rewind after an edit re-derives it without extra parser state.
+    {
+        const Indent lead = LeadingIndent(raw);
+        const int prevListCol = doc_.blocks.empty() ? 0 : doc_.blocks.back().listCol;
+        pendingListCol_ = (prevListCol > 0 && lead.columns >= static_cast<size_t>(prevListCol))
+                              ? prevListCol : 0;
+    }
 
     // --- <details> / <summary> markup ---------------------------------------
     {
@@ -452,8 +466,11 @@ bool Parser::ParseOne() {
     // A list marker after that indentation still belongs to the list parser.
     {
         const Indent indent = LeadingIndent(raw);
+        const bool listContinuation = pendingListCol_ > 0 &&
+            indent.columns >= static_cast<size_t>(pendingListCol_) &&
+            indent.columns - static_cast<size_t>(pendingListCol_) < 4;
         if (indent.columns >= 4 && indent.bytes < raw.size() &&
-            !LooksLikeListItem(raw, indent.bytes)) {
+            !LooksLikeListItem(raw, indent.bytes) && !listContinuation) {
             Block b;
             b.kind = BlockKind::Code;
             b.lineBegin = line; b.lineEnd = line + 1;
@@ -528,6 +545,7 @@ bool Parser::ParseOne() {
             b.start = lineStart; b.end = after;
             const size_t infoStart = LeadingSpaces(raw) + n;
             b.contentStart = buffer_.LineStart(line + 1);
+            b.fenced = true;
             b.language = std::string(TrimView(raw.substr(infoStart)));
             Mark(b);
             activeCode_ = static_cast<int>(doc_.blocks.size() - 1);
@@ -623,6 +641,7 @@ bool Parser::ParseOne() {
                 b.kind = BlockKind::Task;
                 b.level = static_cast<int>(indent.columns / 2);
                 b.taskDone = raw[p + 1] != ' ';
+                b.listCol = static_cast<int>(indent.columns + (p + 4 - indent.bytes));
                 b.lineBegin = line; b.lineEnd = line + 1;
                 b.start = lineStart; b.end = after;
                 b.contentStart = lineStart + p + 4;
@@ -634,6 +653,7 @@ bool Parser::ParseOne() {
             b.kind = ordered ? BlockKind::Ordered : BlockKind::Bullet;
             b.ordinal = bOrdinal;
             b.level = static_cast<int>(indent.columns / 2);
+            b.listCol = static_cast<int>(indent.columns + (p - indent.bytes));
             b.lineBegin = line; b.lineEnd = line + 1;
             b.start = lineStart; b.end = after;
             b.contentStart = lineStart + p;

@@ -6679,6 +6679,60 @@ TEST("theme picker idles without repainting once settled") {
     CHECK(!picker.NeedsAnimation());
 }
 
+TEST("parser: indented lines under a list item stay paragraphs, not code") {
+    // A list item's content column is its marker width plus indentation; four
+    // leading spaces there are ordinary indentation (CommonMark), not an
+    // indented code block. The real-world spec document wrote its circled
+    // sub-items this way and every line turned into an empty code box.
+    auto state = MakeState(
+        "- **触发条件**：\n"
+        "\n"
+        "    ① 车辆KL15 ON\n"
+        "\n"
+        "    ② 驾驶员操作\n");
+    CHECK(!HasBlock(*state, BlockKind::Code));
+    size_t paragraphs = 0;
+    for (const auto& b : state->doc.blocks) {
+        if (b.kind == BlockKind::Paragraph) ++paragraphs;
+    }
+    CHECK_EQ(paragraphs, 2u);
+
+    // Four columns beyond the list content column are still code.
+    auto deeper = MakeState("- item\n\n      code line\n");
+    CHECK(HasBlock(*deeper, BlockKind::Code));
+
+    // Top-level four-space indentation keeps working as an indented code block.
+    auto top = MakeState("前文\n\n    缩进代码\n");
+    CHECK(HasBlock(*top, BlockKind::Code));
+    const Block* code = FirstBlock(*top, BlockKind::Code);
+    CHECK(code != nullptr);
+    if (code) CHECK(!code->fenced);
+}
+
+TEST("preview render: indented code blocks paint every source line") {
+    InstallServices();
+    auto state = MakeState(
+        "前文\n"
+        "\n"
+        "    第一行缩进代码\n"
+        "\n"
+        "    second line\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 900.0f});
+    preview.ForceLayout(wui::Size{640.0f, 900.0f});
+    wui::RecordingPaintContext recorder;
+    const wui::ThemePalette palette = MakeThemePalette(kDefaultTheme);
+    preview.PaintTree(recorder, palette);
+    const std::string& ops = recorder.Text();
+    // Single-line indented blocks used to skip their only line and paint an
+    // empty grey box; multi-line blocks dropped the first line.
+    CHECK(Contains(ops, "第一行缩进代码"));
+    CHECK(Contains(ops, "second")); // drawn as its own highlighted token
+    CHECK(!Contains(ops, "纯文本")); // no fence to rewrite: no language pill
+}
+
 int main(int argc, char** argv) {
     InstallServices();
     return test::RunAll(argc > 1 ? argv[1] : nullptr);

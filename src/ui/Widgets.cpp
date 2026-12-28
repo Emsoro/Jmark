@@ -751,15 +751,36 @@ std::vector<CodeGlyph> CodeGlyphs(const std::string& line) {
     return out;
 }
 
+// Indented code blocks keep their four leading columns in the source. The
+// preview strips them (CommonMark strips up to four columns of indentation)
+// so the code body lines up with fenced code. Returns the byte prefix to drop.
+size_t IndentedCodePrefix(const std::string& line) {
+    size_t i = 0;
+    size_t cols = 0;
+    while (i < line.size() && cols < 4) {
+        if (line[i] == ' ') {
+            ++cols;
+            ++i;
+        } else if (line[i] == '\t') {
+            cols = (cols / 4 + 1) * 4;
+            ++i;
+        } else {
+            break;
+        }
+    }
+    return cols >= 4 ? i : 0;
+}
+
 // Width reserved at the top-right of a code box for the language pill and the
 // "复制" button; the first wrapped line avoids it so text never paints over them.
 float CodeTopButtonsWidth(const Block& block, float scale) {
+    const float copyW = scale * 28.0f;
+    if (!block.fenced) return copyW + scale * 8.0f; // indented code: copy only
     const std::wstring langCaption =
         (block.language.empty() ? std::wstring(L"纯文本") : Widen(block.language)) + L" ▾";
     const float tagSize = scale * 10.5f;
     const float tagW = MeasureText(langCaption, tagSize, wui::WeightNormal, kMono) +
                        scale * 14.0f;
-    const float copyW = scale * 28.0f;
     return tagW + scale * 4.0f + copyW + scale * 8.0f;
 }
 
@@ -2603,14 +2624,21 @@ std::vector<std::pair<size_t, size_t>> PreviewWidget::VerbatimSpans(const Block&
     std::vector<std::pair<size_t, size_t>> spans;
     const size_t limit = state_->buffer.Size();
     if (block.kind == BlockKind::Code) {
-        size_t first = block.lineBegin + 1;
+        // A fenced block starts with its ``` / ~~~ line and may end with a
+        // closing fence; an indented code block has neither, so every line of
+        // its span is content (skipping the first dropped a single-line block
+        // entirely, which left an empty grey box in the preview).
+        size_t first = block.lineBegin + (block.fenced ? 1 : 0);
         size_t last = block.lineEnd;
-        if (last > first) {
+        if (block.fenced && last > first) {
             const std::string fence = state_->buffer.Line(last - 1);
             if (fence.find("```") == 0 || fence.find("~~~") == 0) --last;
         }
         for (size_t line = first; line < last && line < state_->buffer.LineCount(); ++line) {
-            const size_t a = state_->buffer.LineStart(line);
+            const size_t lineStart = state_->buffer.LineStart(line);
+            const size_t prefix = block.fenced
+                ? 0 : IndentedCodePrefix(state_->buffer.Line(line));
+            const size_t a = std::min(lineStart + prefix, limit);
             const size_t b = std::min(state_->buffer.LineEnd(line), limit);
             if (b >= a) spans.emplace_back(a, b);
         }
@@ -2715,7 +2743,9 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
         for (const auto& span : spans) {
             const size_t line = state_->buffer.LineOf(span.first);
             const size_t lineStart = state_->buffer.LineStart(line);
-            const std::string text = state_->buffer.Line(line);
+            const std::string raw = state_->buffer.Line(line);
+            const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(raw);
+            const std::string text = prefix ? raw.substr(prefix) : raw;
             const bool first = row == 0;
             const auto wraps = WrapCodeGlyphs(CodeGlyphs(text), S(kMonoSize), maxW,
                                               first ? firstMaxW : maxW);
@@ -2728,8 +2758,8 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
                 e.fontSize = S(kMonoSize);
                 e.weight = wui::WeightNormal;
                 e.textLeft = textLeft;
-                e.contentStart = lineStart + wrap.byteBegin;
-                e.contentEnd = lineStart + wrap.byteEnd;
+                e.contentStart = lineStart + prefix + wrap.byteBegin;
+                e.contentEnd = lineStart + prefix + wrap.byteEnd;
                 e.kind = block.kind;
                 e.mono = true;
                 editRows_.push_back(e);
@@ -3068,27 +3098,34 @@ void PreviewWidget::DrawLanguageTag(wui::PaintCtx& ctx, const Block& block,
     if (printing_) return; // 纸面不画语言胶囊和「复制」按钮
     const size_t blockIndex =
         static_cast<size_t>(&block - state_->doc.blocks.data());
-    const std::wstring caption =
-        (block.language.empty() ? std::wstring(L"纯文本") : Widen(block.language)) + L" ▾";
-    const float tagSize = S(10.5f);
-    const float pad = S(14.0f);
-    const float tw = MeasureText(caption, tagSize, wui::WeightNormal, kMono);
     const float pillH = S(17.0f);
-    const wui::Rect pill{rightX - tw - pad, topY, tw + pad, pillH};
-    const bool hot = hoverLang_ == blockIndex;
-    ctx.FillRoundRect(pill, S(4.0f), Token(hot ? wui::Token::ControlFillHover
-                                            : wui::Token::ControlFill));
-    ctx.DrawText(caption, pill, Token(hot ? wui::Token::TextPrimary
-                                          : wui::Token::TextSecondary),
-                 tagSize, hot ? wui::WeightSemiBold : wui::WeightNormal,
-                 wui::TextAlign::Center, kMono);
-    langTags_.push_back(LangTag{blockIndex, pill});
+    const float copyW = S(28.0f);
+    wui::Rect copyBtn;
+    if (block.fenced) {
+        const std::wstring caption =
+            (block.language.empty() ? std::wstring(L"纯文本") : Widen(block.language)) + L" ▾";
+        const float tagSize = S(10.5f);
+        const float pad = S(14.0f);
+        const float tw = MeasureText(caption, tagSize, wui::WeightNormal, kMono);
+        const wui::Rect pill{rightX - tw - pad, topY, tw + pad, pillH};
+        const bool hot = hoverLang_ == blockIndex;
+        ctx.FillRoundRect(pill, S(4.0f), Token(hot ? wui::Token::ControlFillHover
+                                                : wui::Token::ControlFill));
+        ctx.DrawText(caption, pill, Token(hot ? wui::Token::TextPrimary
+                                              : wui::Token::TextSecondary),
+                     tagSize, hot ? wui::WeightSemiBold : wui::WeightNormal,
+                     wui::TextAlign::Center, kMono);
+        langTags_.push_back(LangTag{blockIndex, pill});
+        copyBtn = wui::Rect{pill.x - S(4.0f) - copyW, topY, copyW, pillH};
+    } else {
+        // An indented code block has no fence line to rewrite, so the language
+        // pill (which edits that fence) is omitted; the copy button stays.
+        copyBtn = wui::Rect{rightX - copyW, topY, copyW, pillH};
+    }
 
     // "复制" button immediately to the left of the language pill, drawn as two
     // overlapping squares (the classic copy icon).
     const bool copied = copiedBlock_ == blockIndex;
-    const float copyW = S(28.0f);
-    const wui::Rect copyBtn{pill.x - S(4.0f) - copyW, topY, copyW, pillH};
     const bool copyHot = hoverCopy_ == blockIndex || copied;
     const wui::Color btnBg = Token(copyHot ? wui::Token::ControlFillHover
                                            : wui::Token::ControlFill);
@@ -3728,9 +3765,13 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             return ly - y + S(12.0f);
         }
         case BlockKind::Code: {
-            size_t first = block.lineBegin + 1;
+            // Fenced blocks carry an opening fence line (and usually a closing
+            // one) that are markup, not content. Indented code blocks have no
+            // fence lines: every line in the span is code, with up to four
+            // columns of leading indentation stripped for display.
+            size_t first = block.lineBegin + (block.fenced ? 1 : 0);
             size_t last = block.lineEnd;
-            if (last > first) {
+            if (block.fenced && last > first) {
                 const std::string fence = state_->buffer.Line(last - 1);
                 const std::string t = source.substr(0, 3);
                 if (fence.find("```") == 0 || fence.find("~~~") == 0) --last;
@@ -3810,7 +3851,9 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             bool inComment = false;
             const Lang lang = LangFromString(block.language);
             for (size_t i = 0; i < lines; ++i) {
-                const std::string line = state_->buffer.Line(first + i);
+                const std::string rawLine = state_->buffer.Line(first + i);
+                const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(rawLine);
+                const std::string line = prefix ? rawLine.substr(prefix) : rawLine;
                 CodeSourceLine sl;
                 sl.wide = Widen(line);
                 sl.toks = HighlightLine(sl.wide, lang, inComment);
