@@ -290,31 +290,63 @@ size_t LinkedLiteralEnd(const std::string& s, size_t at) {
         return !std::isalnum(c) && c != '.' && c != '@';
     };
     if (!boundary(at)) return std::string::npos;
-    bool url = MatchAhead(s, at, "http://") || MatchAhead(s, at, "https://") ||
-               MatchAhead(s, at, "ftp://") || MatchAhead(s, at, "www.");
-    bool email = false;
-    if (!url) {
-        const size_t atSign = s.find('@', at);
-        const size_t stop = std::min(s.size(), atSign == std::string::npos
-                                                    ? s.size() : atSign);
-        email = atSign != std::string::npos && atSign - at <= 64;
-        for (size_t i = at; i < stop; ++i) {
+    const bool url = MatchAhead(s, at, "http://") || MatchAhead(s, at, "https://") ||
+                     MatchAhead(s, at, "ftp://") || MatchAhead(s, at, "www.");
+    if (url) {
+        size_t i = at;
+        while (i < s.size()) {
             const unsigned char c = static_cast<unsigned char>(s[i]);
-            if (!std::isalnum(c) && c != '.' && c != '_' && c != '%' && c != '+' &&
-                c != '-') { email = false; break; }
+            if (IsSpace(c) || c == '<' || c == '>') break;
+            ++i;
+        }
+        while (i > at && std::strchr(".,;:!?)]}'\"", s[i - 1]) != nullptr) --i;
+        // A trailing underscore/hyphen is punctuation too, but only one of it.
+        if (i > at && (s[i - 1] == '_' || s[i - 1] == '-')) --i;
+        return i > at ? i : std::string::npos;
+    }
+    // Email autolink. Only a well-formed ASCII address counts: a local part of
+    // [A-Za-z0-9._%+-] and a dotted domain ending in an alphabetic TLD of at
+    // least two letters. Anything looser turned prose like "TFT/OLED@60fps输出"
+    // into a mailto link (and the greedy scan swallowed the following CJK).
+    const size_t atSign = s.find('@', at);
+    if (atSign == std::string::npos || atSign == at || atSign - at > 64) {
+        return std::string::npos;
+    }
+    for (size_t i = at; i < atSign; ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (!std::isalnum(c) && c != '.' && c != '_' && c != '%' && c != '+' &&
+            c != '-') {
+            return std::string::npos;
         }
     }
-    if (!url && !email) return std::string::npos;
-    size_t i = at;
-    while (i < s.size()) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (IsSpace(c) || c == '<' || c == '>') break;
-        ++i;
+    const size_t domainStart = atSign + 1;
+    size_t j = domainStart;
+    int labels = 0;
+    while (j < s.size()) {
+        const size_t labelStart = j;
+        while (j < s.size() &&
+               (std::isalnum(static_cast<unsigned char>(s[j])) || s[j] == '-')) {
+            ++j;
+        }
+        if (j == labelStart) break;
+        ++labels;
+        // A dot only continues the domain when another label follows it.
+        if (j + 1 < s.size() && s[j] == '.' &&
+            (std::isalnum(static_cast<unsigned char>(s[j + 1])) || s[j + 1] == '-')) {
+            ++j;
+            continue;
+        }
+        break;
     }
-    while (i > at && std::strchr(".,;:!?)]}'\"", s[i - 1]) != nullptr) --i;
-    // A trailing underscore/hyphen is punctuation too, but only one of it.
-    if (i > at && (s[i - 1] == '_' || s[i - 1] == '-')) --i;
-    return i > at ? i : std::string::npos;
+    if (labels < 2) return std::string::npos;
+    const size_t lastDot = s.rfind('.', j - 1);
+    if (lastDot == std::string::npos || lastDot < domainStart) return std::string::npos;
+    const size_t tldLen = j - (lastDot + 1);
+    if (tldLen < 2) return std::string::npos;
+    for (size_t k = lastDot + 1; k < j; ++k) {
+        if (!std::isalpha(static_cast<unsigned char>(s[k]))) return std::string::npos;
+    }
+    return j;
 }
 
 // ---------------------------------------------------------------------------
@@ -402,8 +434,12 @@ void ResolveEmphasis(std::vector<Piece>& pieces) {
             int use = 1;
             if (c.mark == '~' || c.mark == '=') {
                 use = std::min(opener.count, c.count);
-                // A highlight is exactly '=='; a strike is '~' or '~~'.
-                if (c.mark == '=' && use >= 2) use = 2;
+                // A highlight is exactly '=='; strikethrough is exactly '~~'.
+                // Single tildes stay literal: engineering prose uses them as
+                // ranges ("2.5~15m/FOV 7~75"), which must not strike through
+                // the text between two unrelated tildes (Typora / VSCode / GFM
+                // previews all require the doubled marker).
+                if (use >= 2) use = 2;
             } else if (opener.count >= 2 && c.count >= 2) {
                 use = 2;
             }
@@ -822,7 +858,7 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                    static_cast<unsigned char>(s[runEnd]) == uc) ++runEnd;
             const int count = static_cast<int>(runEnd - i);
             const bool usable = uc == '*' || uc == '_' ||
-                                (uc == '~' && count <= 2) ||
+                                (uc == '~' && count == 2) ||
                                 (uc == '=' && count == 2);
             if (usable) {
                 const Flank f = Flanking(s, i, runEnd, static_cast<char>(uc));

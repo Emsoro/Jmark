@@ -5116,7 +5116,20 @@ TEST("inline: escapes, entities and GFM strikethrough/highlight") {
     CHECK_EQ(InlineDebug("\\*literal\\*"), "[*literal*:0]");
     CHECK_EQ(InlineDebug("&amp; &copy; &#65;"), "[& ? A:0]");
     CHECK(InlineDebug("~~gone~~ ~one~ ==mark==") ==
-          "[gone:4][ :0][one:4][ :0][mark:32]");
+          "[gone:4][ ~one~ :0][mark:32]");
+}
+
+TEST("inline: prose with single tildes or an @ sign is not linkified or struck") {
+    // Ranges like 2.5~15m/FOV 7~75 use single tildes as separators; GFM
+    // strikethrough needs the doubled marker, so single tildes stay literal.
+    CHECK(InlineDebug("2.5~15m/FOV 7~75") == "[2.5~15m/FOV 7~75:0]");
+    // An @ inside a product name is not an email address: a valid address needs
+    // a dotted ASCII domain with an alphabetic TLD.
+    CHECK(InlineDebug("TFT/OLED@60fps") == "[TFT/OLED@60fps:0]");
+    CHECK(InlineDebug("user@host") == "[user@host:0]");
+    CHECK(InlineDebug("mail me@example.com.") ==
+          "[mail :0][me@example.com:16][.:0]");
+    CHECK(InlineDebug("~~gone~~") == "[gone:4]");
 }
 
 TEST("inline: trailing hard-break slash, HTML tags and HTML5 entities") {
@@ -6834,6 +6847,25 @@ TEST("preview render: code block inside a list aligns with the item text") {
     CHECK_NEAR(subX, itemX, 1.0f);
     CHECK(codeX >= itemX - 1.0f);
     CHECK(codeX <= itemX + 12.0f);
+}
+
+TEST("preview render: single tildes and product @ stay literal in prose") {
+    InstallServices();
+    auto state = MakeState(
+        "渲染链路：LVDS/MIPI-DSI→TFT/OLED@60fps输出，"
+        "[VID 2.5~15m/FOV 7~75寸等效]\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 1400.0f, 400.0f});
+    preview.ForceLayout(wui::Size{1400.0f, 400.0f});
+    wui::RecordingPaintContext recorder;
+    preview.PaintTree(recorder, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = recorder.Text();
+    // Both used to be mangled: the pair of single tildes became a strike span
+    // that ate the markers, and "OLED@60fps" became a mailto link.
+    CHECK(Contains(ops, "2.5~15m/FOV 7~75"));
+    CHECK(Contains(ops, "OLED@60fps"));
 }
 
 int main(int argc, char** argv) {
