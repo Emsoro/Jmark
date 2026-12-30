@@ -14,7 +14,10 @@ struct TableData {
     std::vector<int> align; // -1 = left, 0 = centre, 1 = right
 };
 
-TableData ParseTable(const std::string& markdown);
+// `maxColumns` > 0 caps the parsed header/body width; preview painting uses
+// this so a pathological row with thousands of pipes cannot allocate an
+// unbounded grid. Editing passes 0 (no cap).
+TableData ParseTable(const std::string& markdown, size_t maxColumns = 0);
 std::string SerializeTable(const TableData& table);
 // A ready-to-edit Markdown grid (one header row plus `bodyRows` empty rows).
 std::string MakeTableSkeleton(size_t columns, size_t bodyRows);

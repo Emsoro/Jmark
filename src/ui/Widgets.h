@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <list>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -341,9 +342,33 @@ private:
     // Column of an arbitrary byte offset inside a painted word.
     float WordColumn(const EditRow& row, const EditRow::Word& word, size_t offset) const;
 
+    // Cached visual-line map of one code block so scrolling a huge code block
+    // seeks straight to the visible source lines instead of re-wrapping every
+    // line from the top on each WM_PAINT.
+    struct CodeLayoutEntry {
+        size_t block = static_cast<size_t>(-1);
+        uint64_t revision = 0;
+        float maxW = 0.0f;
+        float firstMaxW = 0.0f;
+        float codeLineH = 0.0f;
+        size_t firstLine = 0;
+        size_t lineCount = 0;
+        size_t visualLines = 0;
+        std::vector<size_t> visualBefore;  // lineCount + 1 cumulative visual rows
+        std::vector<unsigned char> commentBefore; // block-comment state before each line
+    };
+    const CodeLayoutEntry& EnsureCodeLayout(const Block& block, float maxW,
+                                            float firstMaxW, float codeLineH);
+
+    // `viewportTop`/`viewportBottom` are in the same screen coordinates as `y`
+    // and let large code blocks retain only the visible lines. Printing passes
+    // an unbounded viewport; `measureOnly` skips constructing paint data while
+    // still returning the exact block height.
     float PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
                      const Block& block, float y, float width,
-                     const InlineRefs* refs = nullptr);
+                     const InlineRefs* refs = nullptr,
+                     float viewportTop = -1.0e30f, float viewportBottom = 1.0e30f,
+                     bool measureOnly = false);
     Hot TableCellAt(float x, float y) const;
     // A document can paint several tables in one frame. Keep every geometry so
     // hit tests and carets work for all of them, not only the last one painted.
@@ -408,7 +433,10 @@ private:
     void AddVerbatimEditRows(const Block& block, float y, float height);
     // Editable byte ranges (one per source line, markers excluded) for fenced
     // code and math blocks.
-    std::vector<std::pair<size_t, size_t>> VerbatimSpans(const Block& block) const;
+    // `maxLines` > 0 bounds the span list for huge code blocks painted with a
+    // visual-line cap; hit-testing/caret mapping passes 0 (all lines).
+    std::vector<std::pair<size_t, size_t>> VerbatimSpans(const Block& block,
+                                                         size_t maxLines = 0) const;
     // A clicked math / Mermaid block shows its source above its rendering until
     // another block is clicked.
     bool IsVerbatimEditing(const Block& block) const;
@@ -457,6 +485,7 @@ private:
     float dragStartY_ = 0.0f;
     float dragStartScroll_ = 0.0f;
     std::vector<EditRow> editRows_;
+    std::list<CodeLayoutEntry> codeCache_;
     size_t revealLine_ = static_cast<size_t>(-1);
     int revealPasses_ = 0;
     std::wstring composition_;
@@ -504,8 +533,8 @@ public:
     std::function<void()> OnMenuToggle;
     std::function<void()> OnStatusToggle;
 
-    // Window-space rect of the leading mode chip in the right-hand status
-    // strip. Clicking it folds / unfolds the metrics.
+    // Window-space rect of the far bottom-right 源码/预览 chip. Clicking it
+    // cycles the metrics through collapsed / full / chars-only.
     wui::Rect ModeChipRect() const;
 
     // Fold/unfold feedback: the chevron spins and the mark bounces. The host
@@ -534,7 +563,7 @@ private:
     mutable size_t statusChars_ = 0;
     mutable Mode statusMode_ = Mode::Split;
     mutable bool statusMenu_ = false;
-    mutable bool statusVisible_ = true;
+    mutable int statusLevel_ = -1;
     mutable std::chrono::steady_clock::time_point statusTextAt_{};
 };
 

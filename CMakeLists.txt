@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.4.12.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.4.13.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -210,7 +210,7 @@ add_executable(Jmark WIN32
 # The .rc embeds the title mark as bytes, and neither the compiler nor Ninja sees
 # that relationship: editing the PNG alone would leave a stale icon in the exe.
 set_source_files_properties(src/app.rc PROPERTIES
-    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/jmark-title.png")
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/resources/jmark-title.png;${CMAKE_CURRENT_SOURCE_DIR}/src/resources/app.ico")
 
 # 标题栏图标已编译进资源（见 src/app.rc），exe 不再依赖同目录的图片文件。
 # 示例文档改为内置：文件存在时复制到输出目录供直接查看，缺失时不应阻断构建。

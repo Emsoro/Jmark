@@ -253,7 +253,19 @@ PersistSettings DeserializeSettings(const std::string& text) {
         if (dir->kind == JsonValue::Kind::String) result.sidebarRoot = Utf8Wide(dir->text);
     }
     result.menuExpanded = root.BoolOr("menuExpanded", true);
-    result.statusMetricsVisible = root.BoolOr("statusMetricsVisible", true);
+    if (const JsonValue* level = root.Find("statusMetricsLevel")) {
+        if (level->kind == JsonValue::Kind::Number) {
+            const int v = static_cast<int>(level->number);
+            result.statusMetricsLevel = std::clamp(v, 0, 2);
+        } else if (const JsonValue* legacy = root.Find("statusMetricsVisible")) {
+            result.statusMetricsLevel = legacy->kind == JsonValue::Kind::Bool
+                ? (legacy->boolean ? 1 : 0) : 2;
+        }
+    } else if (root.Find("statusMetricsVisible")) {
+        // Older settings only stored a boolean; visible maps to full metrics.
+        result.statusMetricsLevel = root.BoolOr("statusMetricsVisible", true) ? 1 : 0;
+    }
+    // New profiles (no status key at all) default to characters only.
     result.winX = static_cast<int>(root.NumberOr("winX", 0));
     result.winY = static_cast<int>(root.NumberOr("winY", 0));
     result.winW = static_cast<int>(root.NumberOr("winW", 0));
@@ -294,7 +306,8 @@ std::string SerializeSettings(const PersistSettings& settings) {
         ",\n  \"sidebarPage\": " + std::to_string(settings.sidebarPage) +
         ",\n  \"sidebarRoot\": " + QuoteJson(WideUtf8(settings.sidebarRoot)) +
         ",\n  \"menuExpanded\": " + (settings.menuExpanded ? "true" : "false") +
-        ",\n  \"statusMetricsVisible\": " + (settings.statusMetricsVisible ? "true" : "false") +
+        ",\n  \"statusMetricsVisible\": " + (settings.statusMetricsLevel != 0 ? "true" : "false") +
+        ",\n  \"statusMetricsLevel\": " + std::to_string(std::clamp(settings.statusMetricsLevel, 0, 2)) +
         ",\n  \"winX\": " + std::to_string(settings.winX) +
         ",\n  \"winY\": " + std::to_string(settings.winY) +
         ",\n  \"winW\": " + std::to_string(settings.winW) +
@@ -376,15 +389,70 @@ bool LoadDraft(DraftState& draft) {
 }
 
 void SaveDraft(const DraftState& draft) {
-    DraftState copy = draft;
-    copy.at = NowMs();
-    const std::string json = "{\n  \"path\": " + QuoteJson(WideUtf8(copy.path)) +
-        ",\n  \"name\": " + QuoteJson(WideUtf8(copy.name)) +
-        ",\n  \"content\": " + QuoteJson(copy.content) +
-        ",\n  \"dirty\": " + (copy.dirty ? "true" : "false") +
-        ",\n  \"mtime\": " + std::to_string(copy.mtime) +
-        ",\n  \"at\": " + std::to_string(copy.at) + "\n}\n";
+    const std::string json = "{\n  \"path\": " + QuoteJson(WideUtf8(draft.path)) +
+        ",\n  \"name\": " + QuoteJson(WideUtf8(draft.name)) +
+        ",\n  \"content\": " + QuoteJson(draft.content) +
+        ",\n  \"dirty\": " + (draft.dirty ? "true" : "false") +
+        ",\n  \"mtime\": " + std::to_string(draft.mtime) +
+        ",\n  \"at\": " + std::to_string(NowMs()) + "\n}\n";
     WriteFileAtomic(JmarkDir() + L"\\draft.json", json);
+}
+
+void WriteDraftJson(std::ostream& out, const std::wstring& path,
+                    const std::wstring& name, const BufferSnapshot& content,
+                    bool dirty, long long mtime, long long at) {
+    out << "{\n  \"path\": ";
+    out << QuoteJson(WideUtf8(path));
+    out << ",\n  \"name\": ";
+    out << QuoteJson(WideUtf8(name));
+    out << ",\n  \"content\": \"";
+    static const char* const hex = "0123456789abcdef";
+    for (const auto& chunk : content.chunks) {
+        if (!chunk) continue;
+        for (const unsigned char c : chunk->bytes) {
+            switch (c) {
+                case '"': out << "\\\""; break;
+                case '\\': out << "\\\\"; break;
+                case '\n': out << "\\n"; break;
+                case '\r': out << "\\r"; break;
+                case '\t': out << "\\t"; break;
+                default:
+                    if (c < 0x20) {
+                        out << "\\u00" << hex[c >> 4] << hex[c & 0xF];
+                    } else {
+                        out.put(static_cast<char>(c));
+                    }
+                    break;
+            }
+        }
+    }
+    out << "\",\n  \"dirty\": " << (dirty ? "true" : "false");
+    out << ",\n  \"mtime\": " << mtime;
+    out << ",\n  \"at\": " << at << "\n}\n";
+}
+
+void SaveDraftSnapshot(const std::wstring& path, const std::wstring& name,
+                       const BufferSnapshot& content, bool dirty, long long mtime) {
+    std::error_code ec;
+    const std::filesystem::path target(JmarkDir() + L"\\draft.json");
+    std::filesystem::create_directories(target.parent_path(), ec);
+    const std::wstring tmp = target.wstring() + L".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        WriteDraftJson(out, path, name, content, dirty, mtime, NowMs());
+        out.flush();
+        out.close();
+        if (!out) {
+            std::filesystem::remove(tmp, ec);
+            return;
+        }
+    }
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+        std::filesystem::remove(target, ec);
+        std::filesystem::rename(tmp, target, ec);
+    }
 }
 
 void ClearDraft() {

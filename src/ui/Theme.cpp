@@ -84,16 +84,17 @@ constexpr HexPalette kMocha = {
 
 // Default paper theme tuned against ScreenShot_2026-12-10_150139_742.png:
 // sampled background #FCFCFA, chrome #FDFFFC, text #303831 -- a barely tinted
-// off-white with a pale sage accent (distinct from EyeCare's deeper green).
+// off-white with a pale sage accent (distinct from 素白's Word-blue accent).
 constexpr HexPalette kPaper = {
     0xFCFCFA, 0xFDFFFC, 0xE6EAE2, 0x303831, 0x5E6B62, 0x96A097,
     0x74917A, 0xFFFFFF, 0xF3F5F0, 0xEAEFE8, 0xDFE8DC, 0xE4F0E2};
 
-// Velora forest (0xfdfffc / 0xf5f8f3 / 0x303831 / 0x287a3d / 0xdcecd6)
-// blended with solomd sepia's low-glare paper reading tone.
-constexpr HexPalette kEyeCare = {
-    0xF2F6EF, 0xF8FBF6, 0xD7E2D2, 0x2F3A32, 0x5D6B60, 0x8B998D,
-    0x3E7A54, 0xF7FCF7, 0xE8F0E5, 0xDCE9D7, 0xCFDFC9, 0xD5E8CE};
+// 素白: Word-like clean white page. Pure white canvas and cards, neutral dark
+// gray ink, hairline gray borders and a restrained Word-blue accent with a
+// pale-blue selection; no green or sepia tint on the reading surface.
+constexpr HexPalette kWordWhite = {
+    0xFFFFFF, 0xFFFFFF, 0xE1E4E8, 0x262626, 0x595959, 0x8C8C8C,
+    0x2B579A, 0xFFFFFF, 0xF3F4F6, 0xE9EBEE, 0xDADDE2, 0xD8E6F7};
 
 // Obsidian: a couture palette instead of the Dracula it used to borrow. Black
 // #1A1A1A carries the page, ivory #F5F0E8 the text, champagne #E0C9A6 the
@@ -119,7 +120,7 @@ const HexPalette& HexFor(Theme theme) {
         case Theme::GoldPrint: return kGoldPrint;
         case Theme::Paper:    return kPaper;
         case Theme::EyeCare:
-        default:              return kEyeCare;
+        default:              return kWordWhite;
     }
 }
 
@@ -135,7 +136,7 @@ wui::Color Rgb(unsigned hex) {
 const wchar_t* ThemeName(Theme theme) {
     switch (theme) {
         case Theme::Paper:   return L"宣纸";
-        case Theme::EyeCare: return L"薄荷";
+        case Theme::EyeCare: return L"素白";
         case Theme::Neon:    return L"霓虹蓝";
         case Theme::Bloom:   return L"晨樱";
         case Theme::Lilac:   return L"薰衣草";
@@ -149,7 +150,7 @@ const wchar_t* ThemeName(Theme theme) {
 const wchar_t* ThemeShortName(Theme theme) {
     switch (theme) {
         case Theme::Paper:   return L"宣纸";
-        case Theme::EyeCare: return L"薄荷";
+        case Theme::EyeCare: return L"素白";
         case Theme::Neon:    return L"霓虹";
         case Theme::Bloom:   return L"晨樱";
         case Theme::Lilac:   return L"薰衣";

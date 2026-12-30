@@ -2713,6 +2713,20 @@ TEST("theme: seven visible themes, no duplicates and GoldPrint excluded") {
     CHECK_EQ(seen.size(), 7u);
 }
 
+TEST("theme: 素白 uses a Word-like white page with blue accent") {
+    CHECK_EQ(std::wstring(ThemeName(Theme::EyeCare)), L"素白");
+    CHECK_EQ(std::wstring(ThemeShortName(Theme::EyeCare)), L"素白");
+    const wui::ThemePalette p = MakeThemePalette(Theme::EyeCare);
+    const auto color = [&](wui::Token t) { return p.colors[static_cast<int>(t)]; };
+    CHECK_NEAR(color(wui::Token::AppBackground).r, 1.0f, 0.001f);
+    CHECK_NEAR(color(wui::Token::AppBackground).g, 1.0f, 0.001f);
+    CHECK_NEAR(color(wui::Token::AppBackground).b, 1.0f, 0.001f);
+    CHECK_NEAR(color(wui::Token::CardBackground).r, 1.0f, 0.001f);
+    // Word blue: blue channel clearly dominates red.
+    CHECK(color(wui::Token::Accent).b > color(wui::Token::Accent).r + 0.3f);
+    CHECK(!ThemeIsDark(Theme::EyeCare));
+}
+
 TEST("sidebar: outline and footnotes stay in sync while the parser streams") {
     InstallServices();
     auto state = std::make_shared<AppState>();
@@ -3846,7 +3860,7 @@ TEST("workspace: each file keeps its own view mode across save/load") {
     saved.activeTab = 1;       // the active file is b.md -> instant mode
     saved.tabPaths = {L"C:\\notes\\a.md", L"C:\\notes\\b.md", L"C:\\notes\\c.md"};
     saved.tabModes = {Mode::Source, Mode::Preview, Mode::Split};
-    saved.statusMetricsVisible = false;
+    saved.statusMetricsLevel = AppState::kStatusMetricsFull;
     saved.sidebarRoot = L"D:\\docs\\项目";
     saved.fontScale = 1.4f;
 
@@ -3858,7 +3872,8 @@ TEST("workspace: each file keeps its own view mode across save/load") {
     CHECK_EQ(static_cast<int>(loaded.tabModes[1]), static_cast<int>(Mode::Preview));
     CHECK_EQ(static_cast<int>(loaded.tabModes[2]), static_cast<int>(Mode::Split));
     CHECK_EQ(static_cast<int>(loaded.activeTab), 1);
-    CHECK(!loaded.statusMetricsVisible);
+    CHECK_EQ(loaded.statusMetricsLevel, AppState::kStatusMetricsFull);
+    CHECK_EQ(PersistSettings{}.statusMetricsLevel, AppState::kStatusMetricsCharsOnly);
 
     // Settings written before per-file modes existed fall back to `mode`, and
     // a corrupt mode value is treated as split rather than applied verbatim.
@@ -3866,7 +3881,13 @@ TEST("workspace: each file keeps its own view mode across save/load") {
         "{\"mode\":2,\"tabPaths\":[\"C:/notes/a.md\"],\"activeTab\":0}");
     CHECK(legacy.tabModes.empty());
     CHECK_EQ(static_cast<int>(legacy.mode), static_cast<int>(Mode::Preview));
-    CHECK(legacy.statusMetricsVisible); // older settings keep metrics visible
+    CHECK_EQ(legacy.statusMetricsLevel, AppState::kStatusMetricsCharsOnly); // new profile defaults to chars only
+    CHECK_EQ(DeserializeSettings("{\"statusMetricsVisible\":true}").statusMetricsLevel,
+             AppState::kStatusMetricsFull);
+    const PersistSettings legacyHidden =
+        DeserializeSettings("{\"statusMetricsVisible\":false}");
+    CHECK_EQ(legacyHidden.statusMetricsLevel, AppState::kStatusMetricsCollapsed);
+    CHECK_EQ(DeserializeSettings("{\"statusMetricsLevel\":9}").statusMetricsLevel, 2);
     const PersistSettings odd = DeserializeSettings("{\"tabModes\":[0,9,-1]}");
     CHECK_EQ(odd.tabModes.size(), static_cast<size_t>(3));
     CHECK_EQ(static_cast<int>(odd.tabModes[1]), static_cast<int>(Mode::Split));
@@ -4635,11 +4656,12 @@ TEST("shortcuts help card: aligned rows, selection and copy button") {
     CHECK(!help.Active());
 }
 
-TEST("status bar: counters keep a fixed width and the mode chip folds them away") {
+TEST("status bar: far bottom-right chip cycles three metrics states") {
     InstallServices();
     auto state = MakeState("正文\n");
     state->menuExpanded = false;
     state->mode = Mode::Preview;
+    state->statusMetricsLevel = AppState::kStatusMetricsFull;
     StatusBarWidget bar(state);
     bar.Arrange(wui::Rect{0.0f, 758.0f, 1000.0f, 42.0f});
     const auto paint = [&]() {
@@ -4660,20 +4682,23 @@ TEST("status bar: counters keep a fixed width and the mode chip folds them away"
     const std::string before = paint();
     const std::string beforeText = statusText(before);
     const size_t beforeLen = beforeText.size();
-    const float chipX = bar.ModeChipRect().x;
+    const wui::Rect chipFixed = bar.ModeChipRect();
+    CHECK_NEAR(chipFixed.x, 944.0f, 0.5f);
+    CHECK_NEAR(chipFixed.Right(), 990.0f, 0.5f);
+    CHECK_NEAR(chipFixed.y, 768.0f, 0.5f);
     // Line 1 and column 1 are shown plainly; the slot keeps its width with
     // figure spaces, not with "0001".
     CHECK(beforeText.find("0001") == std::string::npos);
+    CHECK(Contains(beforeText, "帧"));
 
     // Typing changes several counters; none of them may resize the strip or
-    // drag the mode chip sideways.
+    // move the bottom-right mode chip.
     state->EditAt(state->buffer.LineEnd(0), 0, "更多文字");
     const std::string after = paint();
     CHECK_EQ(statusText(after).size(), beforeLen);
-    CHECK_NEAR(bar.ModeChipRect().x, chipX, 0.5f);
+    CHECK_NEAR(bar.ModeChipRect().x, chipFixed.x, 0.5f);
 
-    // Clicking the chip folds / unfolds the metrics and reports the change so
-    // the host can persist it.
+    // Clicking the chip cycles: full -> characters only -> collapsed -> full.
     int toggles = 0;
     bar.OnStatusToggle = [&]() { ++toggles; };
     const auto clickChip = [&]() {
@@ -4682,16 +4707,45 @@ TEST("status bar: counters keep a fixed width and the mode chip folds them away"
         bar.OnPointerUp(wui::Point{chip.x + chip.w * 0.5f, chip.y + chip.h * 0.5f});
     };
     clickChip();
-    CHECK(!state->statusMetricsVisible);
+    CHECK_EQ(state->statusMetricsLevel, AppState::kStatusMetricsCharsOnly);
     CHECK_EQ(toggles, 1);
+    const std::string charsOnly = paint();
+    CHECK(statusText(charsOnly).size() < beforeLen);
+    CHECK(Contains(statusText(charsOnly), "行"));
+    CHECK(statusText(charsOnly).find("帧") == std::string::npos);
+    CHECK(statusText(charsOnly).find("块") == std::string::npos);
+    CHECK(Contains(charsOnly, "预览"));
+    CHECK_NEAR(bar.ModeChipRect().x, chipFixed.x, 0.5f);
+
+    clickChip();
+    CHECK_EQ(state->statusMetricsLevel, AppState::kStatusMetricsCollapsed);
+    CHECK_EQ(toggles, 2);
     const std::string folded = paint();
     CHECK(folded.find(" 字符") == std::string::npos);
     CHECK(Contains(folded, "预览"));
+    CHECK_NEAR(bar.ModeChipRect().x, chipFixed.x, 0.5f);
 
     clickChip();
-    CHECK(state->statusMetricsVisible);
-    CHECK_EQ(toggles, 2);
+    CHECK_EQ(state->statusMetricsLevel, AppState::kStatusMetricsFull);
+    CHECK_EQ(toggles, 3);
     CHECK_EQ(statusText(paint()).size(), beforeLen);
+    CHECK_NEAR(bar.ModeChipRect().x, chipFixed.x, 0.5f);
+
+    state->menuExpanded = true;
+    paint();
+    CHECK_NEAR(bar.ModeChipRect().x, chipFixed.x, 0.5f);
+    clickChip();
+    CHECK_EQ(state->statusMetricsLevel, AppState::kStatusMetricsCharsOnly);
+    CHECK_NEAR(bar.ModeChipRect().x, chipFixed.x, 0.5f);
+
+    // Document zoom never enlarges the 源码/预览 chip or the status chrome.
+    state->fontScale = 1.6f;
+    CHECK_NEAR(bar.ModeChipRect().x, chipFixed.x, 0.5f);
+    CHECK_NEAR(bar.ModeChipRect().w, chipFixed.w, 0.5f);
+    const std::string zoomed = paint();
+    CHECK(Contains(zoomed, "text \"预览\""));
+    CHECK(Contains(zoomed, "size=11.5"));
+    CHECK(zoomed.find("size=18.4") == std::string::npos);
 }
 
 TEST("preview: typing on a fresh empty line does not shift the rows below") {
@@ -6652,7 +6706,7 @@ TEST("theme picker keyboard navigation and painted particles") {
     wui::RecordingPaintContext rec;
     picker.Paint(rec, MakeThemePalette(screenTheme));
     CHECK(rec.OpCount() > 120); // card surfaces, hairlines and sample text painted
-    CHECK(Contains(rec.Text(), "薄荷"));
+    CHECK(Contains(rec.Text(), "素白"));
 
     CHECK(picker.OnKeyDown(wui::KeyReturn, 0)); // commit EyeCare
     CHECK(picker.CommittedTheme() == Theme::EyeCare);
@@ -6866,6 +6920,272 @@ TEST("preview render: single tildes and product @ stay literal in prose") {
     // that ate the markers, and "OLED@60fps" became a mailto link.
     CHECK(Contains(ops, "2.5~15m/FOV 7~75"));
     CHECK(Contains(ops, "OLED@60fps"));
+}
+
+// ===========================================================================
+// 9. Long-document resilience: bounded parsing, rendering and persistence
+// ===========================================================================
+
+TEST("table: preview parsing caps pathological column counts") {
+    std::string md = "|";
+    std::string delim = "|";
+    std::string row = "|";
+    for (int c = 0; c < 400; ++c) {
+        md += " h" + std::to_string(c) + " |";
+        delim += " --- |";
+        row += " c" + std::to_string(c) + " |";
+    }
+    md += "\n" + delim + "\n" + row + "\n";
+
+    // Default parsing (used by the table editor) stays uncapped.
+    const TableData full = ParseTable(md);
+    CHECK_EQ(full.header.size(), 400u);
+    CHECK_EQ(full.align.size(), 400u);
+    CHECK_EQ(full.rows.size(), 1u);
+    if (!full.rows.empty()) CHECK_EQ(full.rows[0].size(), 400u);
+
+    // Preview parsing passes an upper bound so thousands of pipes in one row
+    // cannot allocate an unbounded cell grid.
+    const TableData capped = ParseTable(md, 128);
+    CHECK_EQ(capped.header.size(), 128u);
+    CHECK_EQ(capped.align.size(), 128u);
+    CHECK_EQ(capped.rows.size(), 1u);
+    if (!capped.rows.empty()) {
+        CHECK_EQ(capped.rows[0].size(), 128u);
+        CHECK_EQ(capped.header[0], std::wstring(L"h0"));
+        CHECK_EQ(capped.header[127], std::wstring(L"h127"));
+    }
+    // A smaller cap than the row width still returns exactly the cap.
+    const TableData four = ParseTable("| a | b | c | d | e |\n| --- | --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 | 5 |\n", 4);
+    CHECK_EQ(four.header.size(), 4u);
+    CHECK_EQ(four.rows.size(), 1u);
+    if (!four.rows.empty()) CHECK_EQ(four.rows[0].size(), 4u);
+}
+
+TEST("parser: long indented code runs with blank lines stay one block") {
+    // Alternating code and blank lines used to make each continuation line
+    // look ahead across the rest of the run (O(N^2)). Thousands of lines must
+    // still form a single indented code block ending right before the prose.
+    std::string md;
+    constexpr size_t kCodeLines = 4000;
+    md.reserve(kCodeLines * 16);
+    for (size_t i = 0; i < kCodeLines; ++i) {
+        md += "    code ";
+        md += std::to_string(i);
+        md += "\n\n";
+    }
+    md += "tail paragraph\n";
+    auto state = MakeState(md);
+    size_t blocks = 0;
+    const Block* code = nullptr;
+    for (const auto& b : state->doc.blocks) {
+        if (b.kind == BlockKind::Code) {
+            ++blocks;
+            if (!code) code = &b;
+        }
+    }
+    CHECK_EQ(blocks, 1u);
+    CHECK(code != nullptr);
+    if (code) {
+        CHECK(!code->fenced);
+        CHECK_EQ(code->lineBegin, 0u);
+        // The trailing blank line before the paragraph belongs to the gap, not
+        // the code block.
+        CHECK_EQ(code->lineEnd, kCodeLines * 2 - 1);
+    }
+}
+
+TEST("mermaid: gantt clamps huge durations and date spans") {
+    const std::string src =
+        "gantt\n"
+        "    dateFormat YYYY-MM-DD\n"
+        "    section S\n"
+        "    Long :a, 2026-01-01, 1000000000d\n"
+        "    Next :b, after a, 50000w\n"
+        "    Tiny :c, 2020-01-01, 1d\n"
+        "    Overflow : 99999999999999999999d\n";
+    MermaidGraph graph = ParseMermaid(src);
+    CHECK(graph.valid);
+    CHECK(graph.kind == MermaidKind::Gantt);
+    CHECK_EQ(graph.ganttTasks.size(), 4u);
+    if (graph.ganttTasks.size() == 4u) {
+        const auto& tasks = graph.ganttTasks;
+        CHECK(tasks[0].durationDays == 36600);
+        CHECK(tasks[1].durationDays == 36600);
+        // An overflowing numeric token is ignored as a duration rather than
+        // wrapping to a negative or huge value; the task keeps the default.
+        CHECK(tasks[3].durationDays == 1);
+        for (const auto& task : tasks) {
+            CHECK(task.durationDays >= 0);
+            CHECK(task.durationDays <= 36600);
+            CHECK(task.startDay >= 0);
+            CHECK(task.startDay <= 36600);
+        }
+    }
+    CHECK(graph.ganttDays > 0);
+    CHECK(graph.ganttDays <= 36600);
+
+    LayoutMermaid(graph, 600.0f, nullptr);
+    CHECK(graph.width > 0.0f);
+    CHECK(graph.height > 0.0f);
+    wui::RecordingPaintContext recorder;
+    const float painted = PaintMermaid(
+        recorder, graph, wui::Rect{0.0f, 0.0f, graph.width, graph.height},
+        DiagramDesignLightStyle());
+    CHECK(painted > 0.0f);
+    // Tick/grid loops step over the clamped span instead of drawing one
+    // operation per day (36,600 days would otherwise flood one paint).
+    const std::string& ops = recorder.Text();
+    const size_t lines = static_cast<size_t>(std::count(ops.begin(), ops.end(), '\n'));
+    CHECK(lines > 0u);
+    CHECK(lines < 5000u);
+}
+
+TEST("inline: deeply nested and marker-heavy text parses without crashing") {
+    std::string nested;
+    nested.append(256, '[');
+    nested += "x";
+    for (int i = 0; i < 256; ++i) nested += "](u)";
+    const auto deep = ParseInline(nested);
+    std::wstring deepText;
+    for (const auto& span : deep) deepText += span.text;
+    CHECK(Contains(wui::WideToUtf8(deepText), "x"));
+    CHECK(!deep.empty());
+
+    std::string wild;
+    for (int i = 0; i < 3000; ++i) wild += "*a ";
+    const auto markers = ParseInline(wild);
+    std::wstring markerText;
+    for (const auto& span : markers) markerText += span.text;
+    CHECK(markerText.find(L'a') != std::wstring::npos);
+    CHECK(markers.size() < wild.size() + 16);
+}
+
+TEST("math: deeply nested formula falls back to bounded text rendering") {
+    std::wstring deep;
+    deep.append(3000, L'{');
+    deep += L"x";
+    deep.append(3000, L'}');
+    wui::RecordingPaintContext rec;
+    PaintMath(rec, deep, wui::Rect{0.0f, 0.0f, 400.0f, 60.0f},
+              wui::Color{0, 0, 0, 1}, 20.0f, true);
+    CHECK(!rec.Text().empty());
+    CHECK(Contains(rec.Text(), "text "));
+    CHECK(Contains(rec.Text(), "x"));
+}
+
+TEST("preview: huge code block paints only visible lines but measures full height") {
+    InstallServices();
+    std::string md = "```\n";
+    for (int i = 0; i < 2000; ++i) {
+        md += "AA";
+        std::string num = std::to_string(i);
+        md += std::string(4 - num.size(), '0') + num + "\n";
+    }
+    md += "```\n";
+    auto state = MakeState(md);
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 400.0f});
+    preview.ForceLayout(wui::Size{640.0f, 400.0f});
+    wui::RecordingPaintContext rec;
+    preview.PaintTree(rec, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = rec.Text();
+    CHECK(Contains(ops, "AA0000"));
+    CHECK(!Contains(ops, "AA1999"));
+
+    // Printing measures the whole block even though interactive paint only
+    // constructs visible source lines.
+    preview.SetPrintBounds(wui::Rect{0.0f, 0.0f, 794.0f, 1123.0f});
+    const auto spans = preview.MeasurePrintSpans(MakeGoldPrintPalette());
+    float bottom = 0.0f;
+    for (const auto& span : spans) bottom = std::max(bottom, span.bottom);
+    CHECK(bottom > 30000.0f);
+}
+
+TEST("preview: 30000-line code block lays out within a frame budget") {
+    InstallServices();
+    std::string md = "```cpp\n";
+    for (int i = 0; i < 30000; ++i) {
+        md += "// line " + std::to_string(i) +
+              " pad pad pad pad pad pad 0123456789abcdefghijklmnopqrstuvwxyz\n";
+    }
+    md += "```\n";
+    auto state = MakeState(md);
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 900.0f, 700.0f});
+    preview.ForceLayout(wui::Size{900.0f, 700.0f});
+    wui::RecordingPaintContext rec;
+    const auto t0 = std::chrono::steady_clock::now();
+    preview.PaintTree(rec, MakeThemePalette(kDefaultTheme));
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(ms < 800.0);
+    const std::string& ops = rec.Text();
+    CHECK(Contains(ops, "// line 0"));
+    CHECK(!Contains(ops, "// line 29999"));
+}
+
+TEST("preview: pathological single code line is capped and paint stays bounded") {
+    InstallServices();
+    std::string md = "```\n";
+    md.append(300000, 'x');
+    md += "\n```\n";
+    auto state = MakeState(md);
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 400.0f});
+    preview.ForceLayout(wui::Size{640.0f, 400.0f});
+    wui::RecordingPaintContext rec;
+    preview.PaintTree(rec, MakeThemePalette(kDefaultTheme));
+    const std::string& ops = rec.Text();
+    CHECK(!ops.empty());
+    // Only viewport rows are emitted, not every wrapped chunk of the line.
+    CHECK(ops.size() < 2u * 1024u * 1024u);
+}
+
+TEST("draft: streaming JSON writer matches QuoteJson escaping across chunks") {
+    std::string original = "line1\nline2\r\n\t\"quote\" \\ slash \x01 ctrl\n";
+    original += "\xE4\xB8\xAD\xE6\x96\x87 UTF-8\n";
+    for (int i = 0; i < 300; ++i) {
+        original += "chunk filler \"" + std::to_string(i) + "\" \\\n";
+    }
+    TextBuffer buffer;
+    buffer.Assign(original);
+    const auto snapshot = buffer.Snapshot();
+    CHECK(snapshot != nullptr);
+    if (!snapshot) return;
+
+    std::ostringstream out;
+    const std::wstring path = L"C:\\docs\\a\"b\\note.md";
+    const std::wstring name = L"note\t\"x\".md";
+    WriteDraftJson(out, path, name, *snapshot, true, 123456, 789);
+    const std::string json = out.str();
+
+    // The streamed JSON is exactly what QuoteJson would have produced for the
+    // same fields, just without building the quoted copy in memory.
+    std::string expected = "{\n  \"path\": " + QuoteJson(wui::WideToUtf8(path)) +
+        ",\n  \"name\": " + QuoteJson(wui::WideToUtf8(name)) +
+        ",\n  \"content\": ";
+    // Verify via the parser below; this checks the non-content prefix too.
+    CHECK(json.rfind(expected, 0) == 0);
+
+    const JsonValue root = ParseJson(json);
+    const JsonValue* content = root.Find("content");
+    CHECK(content != nullptr);
+    if (content) {
+        CHECK(content->kind == JsonValue::Kind::String);
+        CHECK_EQ(content->text, original);
+    }
+    CHECK(root.StringOr("path") == wui::WideToUtf8(path));
+    CHECK(root.StringOr("name") == wui::WideToUtf8(name));
+    CHECK(root.BoolOr("dirty") == true);
+    CHECK_NEAR(root.NumberOr("mtime"), 123456.0, 0.01);
+    CHECK_NEAR(root.NumberOr("at"), 789.0, 0.01);
 }
 
 int main(int argc, char** argv) {

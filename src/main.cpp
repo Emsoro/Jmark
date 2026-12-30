@@ -35,7 +35,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.4.12.0";
+constexpr wchar_t kAppVersion[] = L"2.4.13.0";
 
 // Streaming parse budget: the millisecond limit is what bounds a frame; the
 // line cap is only a safety net so a fast machine is not held to 2000 lines
@@ -210,7 +210,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     state->sidebarOpen = settings.sidebarOpen;
     state->sidebarPage = settings.sidebarPage;
     state->menuExpanded = settings.menuExpanded;
-    state->statusMetricsVisible = settings.statusMetricsVisible;
+    state->statusMetricsLevel = settings.statusMetricsLevel;
     auto snapshotFromFile = [](const std::wstring& path) {
         AppState temp;
         if (!temp.OpenFile(path)) return DocSnapshot{};
@@ -279,7 +279,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         out.sidebarPage = state->sidebarPage;
         out.sidebarRoot = chosenRoot;
         out.menuExpanded = state->menuExpanded;
-        out.statusMetricsVisible = state->statusMetricsVisible;
+        out.statusMetricsLevel = state->statusMetricsLevel;
         for (size_t i = 0; i < tabs.size(); ++i) {
             if (tabs[i].filePath.empty()) continue;
             out.tabPaths.push_back(tabs[i].filePath);
@@ -500,12 +500,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
     auto saveDraftNow = [&]() {
         if (state->showWelcome || state->buffer.Size() == 0) return;
-        DraftState snapshot;
-        snapshot.path = state->filePath;
-        snapshot.name = state->fileName;
-        snapshot.content = state->buffer.Slice(0, state->buffer.Size());
-        snapshot.dirty = state->dirty;
-        SaveDraft(snapshot);
+        // Share the buffer chunks; the serializer escapes them straight to disk
+        // instead of copying the whole document through DraftState/QuoteJson.
+        const auto snapshot = state->buffer.Snapshot();
+        if (!snapshot) return;
+        SaveDraftSnapshot(state->filePath, state->fileName, *snapshot,
+                          state->dirty, 0);
         savedRevision = state->doc.revision;
     };
 

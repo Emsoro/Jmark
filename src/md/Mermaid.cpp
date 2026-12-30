@@ -3,10 +3,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <functional>
 #include <sstream>
 
 namespace jrim {
@@ -510,6 +510,11 @@ MermaidGraph ParseMindmap(const std::vector<std::string>& lines) {
 }
 
 // --- gantt parsing ---------------------------------------------------------
+// A hundred-year timeline is already far beyond any readable chart; clamping
+// keeps tick loops, float conversions and date arithmetic bounded even when a
+// document contains a huge duration or dates centuries apart.
+constexpr int kMaxGanttDays = 36600;
+
 MermaidGraph ParseGantt(const std::vector<std::string>& lines) {
     MermaidGraph graph;
     graph.kind = MermaidKind::Gantt;
@@ -571,19 +576,22 @@ MermaidGraph ParseGantt(const std::vector<std::string>& lines) {
                 continue;
             }
             if (part.size() >= 2 && std::isdigit(static_cast<unsigned char>(part[0]))) {
+                errno = 0;
                 char* end = nullptr;
                 const long n = std::strtol(part.c_str(), &end, 10);
-                if (end && *end) {
+                if (errno != ERANGE && end && end != part.c_str() && *end && !end[1]) {
                     const char unit = static_cast<char>(
                         std::tolower(static_cast<unsigned char>(*end)));
                     if (unit == 'd' || unit == 'w' || unit == 'h' ||
                         unit == 'm' || unit == 'y') {
-                        long days = n;
-                        if (unit == 'w') days = n * 7;
-                        else if (unit == 'h') days = std::max(1L, n / 8);
-                        else if (unit == 'm') days = n * 30;
-                        else if (unit == 'y') days = n * 365;
-                        task.durationDays = static_cast<int>(std::max(1L, days));
+                        long long days = n;
+                        if (unit == 'w') days = static_cast<long long>(n) * 7;
+                        else if (unit == 'h') days = std::max(1LL, static_cast<long long>(n) / 8);
+                        else if (unit == 'm') days = static_cast<long long>(n) * 30;
+                        else if (unit == 'y') days = static_cast<long long>(n) * 365;
+                        days = std::clamp(days, 1LL,
+                                          static_cast<long long>(kMaxGanttDays));
+                        task.durationDays = static_cast<int>(days);
                         continue;
                     }
                 }
@@ -614,7 +622,8 @@ MermaidGraph ParseGantt(const std::vector<std::string>& lines) {
     for (size_t i = 0; i < graph.ganttTasks.size(); ++i) {
         auto& task = graph.ganttTasks[i];
         if (task.hasDate) {
-            task.startDay = task.startDate - minSerial;
+            task.startDay = static_cast<int>(std::clamp<long long>(
+                static_cast<long long>(task.startDate) - minSerial, 0, kMaxGanttDays));
             resolved[i] = true;
         } else if (task.afterId.empty()) {
             task.startDay = 0;
@@ -629,8 +638,11 @@ MermaidGraph ParseGantt(const std::vector<std::string>& lines) {
                 if (!resolved[j] || graph.ganttTasks[j].id != graph.ganttTasks[i].afterId) {
                     continue;
                 }
-                graph.ganttTasks[i].startDay =
-                    graph.ganttTasks[j].startDay + graph.ganttTasks[j].durationDays;
+                const long long day =
+                    static_cast<long long>(graph.ganttTasks[j].startDay) +
+                    graph.ganttTasks[j].durationDays;
+                graph.ganttTasks[i].startDay = static_cast<int>(
+                    std::clamp(day, 0LL, static_cast<long long>(kMaxGanttDays)));
                 resolved[i] = true;
                 changed = true;
                 break;
@@ -643,7 +655,10 @@ MermaidGraph ParseGantt(const std::vector<std::string>& lines) {
     }
     int days = 1;
     for (const auto& task : graph.ganttTasks) {
-        days = std::max(days, task.startDay + std::max(1, task.durationDays));
+        const long long end = static_cast<long long>(task.startDay) +
+                              std::max(1, task.durationDays);
+        days = std::max(days, static_cast<int>(
+            std::min<long long>(end, kMaxGanttDays)));
     }
     graph.ganttDays = days;
     graph.valid = true;
@@ -823,26 +838,42 @@ void LayoutMindmap(MermaidGraph& graph, float maxWidth, const MermaidMeasure& me
     }
 
     float nextRow = 0.0f;
-    std::function<void(size_t)> assign = [&](size_t index) {
-        const auto& kids = children[index];
-        if (kids.empty()) {
-            const float center = nextRow * kRowH + kRowH * 0.5f;
-            nodes[index].y = center - nodes[index].h * 0.5f;
-            ++nextRow;
-        } else {
-            float sum = 0.0f;
-            for (size_t child : kids) {
-                assign(child);
-                sum += nodes[child].y + nodes[child].h * 0.5f;
-            }
-            const float center = sum / static_cast<float>(kids.size());
-            nodes[index].y = center - nodes[index].h * 0.5f;
-        }
+    // Iterative post-order traversal: a deeply nested mindmap must not consume
+    // one native stack frame per level (stack overflow cannot be caught).
+    std::vector<std::pair<size_t, bool>> stack;
+    const auto placeX = [&](size_t index) {
         const size_t depth = static_cast<size_t>(nodes[index].depth);
         nodes[index].x = colX[depth] + (colW[depth] - nodes[index].w) * 0.5f;
     };
     for (size_t i = 0; i < nodes.size(); ++i) {
-        if (nodes[i].parent >= nodes.size()) assign(i);
+        if (nodes[i].parent < nodes.size()) continue;
+        stack.emplace_back(i, false);
+        while (!stack.empty()) {
+            const auto [index, expanded] = stack.back();
+            stack.pop_back();
+            const auto& kids = children[index];
+            if (!expanded) {
+                if (kids.empty()) {
+                    const float center = nextRow * kRowH + kRowH * 0.5f;
+                    nodes[index].y = center - nodes[index].h * 0.5f;
+                    ++nextRow;
+                    placeX(index);
+                } else {
+                    stack.emplace_back(index, true);
+                    for (size_t k = kids.size(); k-- > 0;) {
+                        stack.emplace_back(kids[k], false);
+                    }
+                }
+            } else {
+                float sum = 0.0f;
+                for (size_t child : kids) {
+                    sum += nodes[child].y + nodes[child].h * 0.5f;
+                }
+                const float center = sum / static_cast<float>(kids.size());
+                nodes[index].y = center - nodes[index].h * 0.5f;
+                placeX(index);
+            }
+        }
     }
     graph.width = std::max(maxWidth, colX.back() + colW.back() + kMargin);
     graph.height = kMargin * 2.0f + nextRow * kRowH;
@@ -1115,9 +1146,8 @@ void PaintGantt(wui::PaintCtx& ctx, const MermaidGraph& graph, const wui::Rect& 
                  style.muted, 10.5f, wui::WeightSemiBold, wui::TextAlign::Left, L"Segoe UI");
 
     int tickStep = 1;
-    while (tickStep * dayW < 44.0f) tickStep *= 2;
-    for (int d = 0; d < graph.ganttDays; ++d) {
-        if (d % tickStep != 0) continue;
+    while (tickStep < (1 << 20) && tickStep * dayW < 44.0f) tickStep *= 2;
+    for (int d = 0; d < graph.ganttDays; d += tickStep) {
         int year = 0;
         unsigned month = 0, day = 0;
         CivilFromDays(graph.ganttStartDate + d, year, month, day);
@@ -1154,8 +1184,12 @@ void PaintGantt(wui::PaintCtx& ctx, const MermaidGraph& graph, const wui::Rect& 
     // Grid lines over the timeline.
     const float gridTop = headerY + kHeaderH;
     const float gridBottom = oy + graph.height - 16.0f;
-    for (int d = 0; d <= graph.ganttDays; ++d) {
+    for (int d = 0; d <= graph.ganttDays; d += tickStep) {
         const float x = timelineX + d * dayW;
+        ctx.DrawLine({x, gridTop}, {x, gridBottom}, style.rule, 1.0f);
+    }
+    if ((graph.ganttDays % tickStep) != 0) {
+        const float x = timelineX + graph.ganttDays * dayW;
         ctx.DrawLine({x, gridTop}, {x, gridBottom}, style.rule, 1.0f);
     }
 

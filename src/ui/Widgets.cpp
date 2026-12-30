@@ -34,8 +34,11 @@ constexpr float kTitleH = kTitleHeight;
 constexpr float kSidebarW = 260.0f;
 constexpr float kWinButtonW = 32.0f;
 constexpr float kWindowButtonsSpan = kWinButtonW * 3.0f;
-// The status strip is packed left to right: mark, wordmark, fold chevron, menus.
-// The chevron sits right after the wordmark instead of floating in a gap.
+// The status strip is packed left to right: mark, wordmark, fold chevron,
+// menus, then right-aligned metrics, with the 源码/预览 chip pinned to the far
+// bottom-right corner. The chip never moves when menus fold or metrics change.
+constexpr float kChipW = 46.0f;
+constexpr float kChipGap = 10.0f;
 constexpr float kMenuStart = 116.0f;
 constexpr float kMenuStep = 54.0f;
 constexpr float kMenuWidth = 44.0f;
@@ -282,7 +285,7 @@ void PaintScrollbar(wui::PaintCtx& ctx, const wui::Rect& b, float scroll,
 }
 
 // Syntax colours come from each theme's --syntax-* variables in the first
-// edition; EyeCare uses the forest/sepia reading palette instead.
+// edition; 素白 uses a Word-like neutral white page with standard code ink.
 wui::Color SyntaxColor(TokKind k, Theme theme) {
     const auto pick = [k](unsigned keyword, unsigned type, unsigned number,
                           unsigned string, unsigned comment, unsigned function,
@@ -309,8 +312,8 @@ wui::Color SyntaxColor(TokKind k, Theme theme) {
                                         0x187A50, 0x5E6E80, 0xA34700, 0x3E4C5C);
         case Theme::Paper:  return pick(0x2E7D5B, 0x2B6A8F, 0x8A6A32,
                                         0x3F7A4F, 0x7A857A, 0x6A5A3C, 0x8A5A3A);
-        case Theme::EyeCare:return pick(0x2F6B45, 0x2C6E8F, 0x8A5A2B,
-                                        0x3E7A4F, 0x78897B, 0x6A5A3C, 0x8A4A3A);
+        case Theme::EyeCare:return pick(0x0000FF, 0x267F99, 0x098658,
+                                        0xA31515, 0x008000, 0x795E26, 0xAF00DB);
         case Theme::GoldPrint:
             // 耀金打印：关键字/数字用低饱和深金，字符串用柔和橄榄，注释中性浅灰。
             return pick(0x8A6D3B, 0x8A6D3B, 0x8A6D3B, 0x5F6B52,
@@ -338,12 +341,12 @@ wui::Color CodeBlockBackground(Theme theme) {
         case Theme::Lilac:   return Rgb(0xF5F1FE);
         case Theme::Mocha:   return Rgb(0xFBF2EA);
         case Theme::Neon:    return Rgb(0xF1F6FD);
-        case Theme::EyeCare: return Rgb(0xECF3E8);
+        case Theme::EyeCare: return Rgb(0xF6F7F9);
         case Theme::Paper:   return Rgb(0xF6F8F3);
         case Theme::Dark:    return Rgb(0x211E19);
         case Theme::GoldPrint: return Rgb(0xF7F6F3);
     }
-    return Rgb(0xECF3E8);
+    return Rgb(0xF6F7F9);
 }
 
 wui::Color InlineCodeColor(Theme theme) {
@@ -352,12 +355,12 @@ wui::Color InlineCodeColor(Theme theme) {
         case Theme::Lilac:   return Rgb(0x6B21C8);
         case Theme::Mocha:   return Rgb(0x8A3E22);
         case Theme::Neon:    return Rgb(0x0B6BA8);
-        case Theme::EyeCare: return Rgb(0xA24B32);
+        case Theme::EyeCare: return Rgb(0x1F4E79);
         case Theme::Paper:   return Rgb(0x2E7D5B);
         case Theme::Dark:    return Rgb(0xE0C9A6);
         case Theme::GoldPrint: return Rgb(0x6B6863);
     }
-    return Rgb(0xA24B32);
+    return Rgb(0x1F4E79);
 }
 
 // Soft tinted capsule behind an inline code span (and behind raw markup while
@@ -740,6 +743,15 @@ struct CodeWrapLine {
     size_t byteEnd = 0;
 };
 
+// UTF-8-safe prefix for pathological cells/lines. Cut on a code point start so
+// the text conversion never starts with an orphan continuation byte.
+std::string Utf8Prefix(const std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return s;
+    size_t n = maxBytes;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+    return s.substr(0, n);
+}
+
 std::vector<CodeGlyph> CodeGlyphs(const std::string& line) {
     std::vector<CodeGlyph> out;
     for (size_t i = 0; i < line.size();) {
@@ -800,35 +812,54 @@ float CodeTopButtonsWidth(const Block& block, float scale) {
     return tagW + scale * 4.0f + copyW + scale * 8.0f;
 }
 
-// Greedy character wrap in kMono, using the same MeasureText as the painter,
-// the caret and the selection highlight so all three agree on the break points.
-// `firstMaxW` narrows only the first visual line (to clear the top-right pills).
+// kMono is monospace: measuring every growing prefix of a code line with DWrite
+// made a 30,000-line code block take >6 seconds to lay out (O(chars^2) string
+// copies plus one text layout per glyph). Cache the advance of each codepoint at
+// a given size and accumulate widths instead; that preserves the exact break
+// points while turning layout into O(chars) with at most a few hundred measures.
+float MonoGlyphAdvance(wchar_t ch, float fontSize) {
+    static std::unordered_map<uint64_t, float> cache;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &fontSize, sizeof(bits));
+    const uint64_t key = (static_cast<uint64_t>(bits) << 16) | static_cast<uint16_t>(ch);
+    if (const auto it = cache.find(key); it != cache.end()) return it->second;
+    const float base = MeasureText(L"a", fontSize, wui::WeightNormal, kMono);
+    const float withCh = MeasureText(std::wstring(1, ch) + L"a", fontSize,
+                                     wui::WeightNormal, kMono);
+    const float advance = withCh > base ? withCh - base : base;
+    if (cache.size() < 8192) cache.emplace(key, advance);
+    return advance;
+}
+
+// Greedy character wrap in kMono, using the same per-glyph advances as the
+// painter, the caret and the selection highlight so all three agree on the
+// break points. `firstMaxW` narrows only the first visual line (to clear the
+// top-right pills).
 std::vector<CodeWrapLine> WrapCodeGlyphs(const std::vector<CodeGlyph>& glyphs,
                                          float fontSize, float maxW,
                                          float firstMaxW = 0.0f) {
     if (firstMaxW <= 0.0f) firstMaxW = maxW;
     std::vector<CodeWrapLine> out;
-    std::wstring current;
+    bool hasCurrent = false;
+    float currentW = 0.0f;
     size_t gBegin = 0;
     size_t lastEnd = 0;
     for (size_t g = 0; g < glyphs.size(); ++g) {
         const wchar_t ch = glyphs[g].ch;
         if (ch == L'\n' || ch == L'\r') continue;
-        std::wstring next = current;
-        next.push_back(ch);
         const float limit = out.empty() ? firstMaxW : maxW;
-        if (!current.empty() && g > gBegin &&
-            MeasureText(next, fontSize, wui::WeightNormal, kMono) > limit) {
+        const float chW = MonoGlyphAdvance(ch, fontSize);
+        if (hasCurrent && g > gBegin && currentW + chW > limit) {
             out.push_back({gBegin, g, glyphs[gBegin].from, glyphs[g - 1].to});
-            current.clear();
+            hasCurrent = false;
+            currentW = 0.0f;
             gBegin = g;
-            next.clear();
-            next.push_back(ch);
         }
-        current = std::move(next);
+        hasCurrent = true;
+        currentW += chW;
         lastEnd = glyphs[g].to;
     }
-    if (!current.empty()) {
+    if (hasCurrent) {
         out.push_back({gBegin, glyphs.size(), glyphs[gBegin].from, lastEnd});
     } else if (out.empty()) {
         out.push_back({0, 0, 0, 0});
@@ -2636,7 +2667,8 @@ bool PreviewWidget::IsVerbatimEditing(const Block& block) const {
            (block.kind == BlockKind::Code && block.language == "mermaid");
 }
 
-std::vector<std::pair<size_t, size_t>> PreviewWidget::VerbatimSpans(const Block& block) const {
+std::vector<std::pair<size_t, size_t>> PreviewWidget::VerbatimSpans(const Block& block,
+                                                                   size_t maxLines) const {
     std::vector<std::pair<size_t, size_t>> spans;
     const size_t limit = state_->buffer.Size();
     if (block.kind == BlockKind::Code) {
@@ -2651,6 +2683,7 @@ std::vector<std::pair<size_t, size_t>> PreviewWidget::VerbatimSpans(const Block&
             if (fence.find("```") == 0 || fence.find("~~~") == 0) --last;
         }
         for (size_t line = first; line < last && line < state_->buffer.LineCount(); ++line) {
+            if (maxLines != 0 && spans.size() >= maxLines) break;
             const size_t lineStart = state_->buffer.LineStart(line);
             const size_t prefix = block.fenced
                 ? 0 : IndentedCodePrefix(state_->buffer.Line(line), block.listCol);
@@ -2663,6 +2696,7 @@ std::vector<std::pair<size_t, size_t>> PreviewWidget::VerbatimSpans(const Block&
     if (block.kind != BlockKind::Math) return spans;
     for (size_t line = block.lineBegin; line < block.lineEnd; ++line) {
         if (line >= state_->buffer.LineCount()) break;
+        if (maxLines != 0 && spans.size() >= maxLines) break;
         const size_t ls = state_->buffer.LineStart(line);
         size_t le = std::min(state_->buffer.LineEnd(line), limit);
         size_t a = ls;
@@ -2694,11 +2728,17 @@ std::vector<std::pair<size_t, size_t>> PreviewWidget::VerbatimSpans(const Block&
 std::vector<PreviewWidget::VerbatimVisualLine> PreviewWidget::WrapVerbatimSource(
     const Block& block, float maxW) const {
     std::vector<VerbatimVisualLine> out;
-    for (const auto& span : VerbatimSpans(block)) {
-        const std::string text = state_->buffer.Slice(span.first, span.second - span.first);
+    constexpr size_t kMaxLineBytes = 64u * 1024u;
+    constexpr size_t kMaxVisualLines = 20000u;
+    for (const auto& span : VerbatimSpans(block, kMaxVisualLines)) {
+        if (out.size() >= kMaxVisualLines) break;
+        const size_t len = span.second > span.first ? span.second - span.first : 0;
+        const std::string text = Utf8Prefix(
+            state_->buffer.Slice(span.first, std::min(len, kMaxLineBytes)), kMaxLineBytes);
         const size_t line = state_->buffer.LineOf(span.first);
         const auto wraps = WrapCodeGlyphs(CodeGlyphs(text), S(kMonoSize), maxW);
         for (const auto& w : wraps) {
+            if (out.size() >= kMaxVisualLines) break;
             out.push_back({line, span.first + w.byteBegin, span.first + w.byteEnd,
                            Widen(text.substr(w.byteBegin, w.byteEnd - w.byteBegin))});
         }
@@ -2707,10 +2747,14 @@ std::vector<PreviewWidget::VerbatimVisualLine> PreviewWidget::WrapVerbatimSource
 }
 
 void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float height) {
-    const auto spans = VerbatimSpans(block);
-    if (spans.empty()) return;
     const bool editing = IsVerbatimEditing(block);
     const bool diagram = block.kind == BlockKind::Code && block.language == "mermaid";
+    constexpr size_t kMaxCodeVisualLines = 20000u;
+    // Plain non-editing code only shows the first 20k visual lines (PaintBlock
+    // caps there too), so do not materialise spans for a million-line block.
+    const bool plainCode = !editing && !diagram && block.kind == BlockKind::Code;
+    const auto spans = VerbatimSpans(block, plainCode ? kMaxCodeVisualLines : 0u);
+    if (spans.empty()) return;
     // While editing, source lines are painted on a plain 21 DIP pitch in the
     // upper half of the box. Otherwise the bands cover the rendered area so a
     // click can still put the caret on the right source line.
@@ -2718,6 +2762,15 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
     float top = y;
     const float listIndent = ListContentIndent(block);
     float textLeft = TextLeft() + listIndent;
+    // Hit-testing only needs rows near the visible viewport; skipping the rest
+    // keeps a giant code block from allocating an EditRow per source line.
+    const float viewTop = Bounds().y - S(32.0f);
+    const float viewBottom = Bounds().Bottom() + S(32.0f);
+    const auto addRow = [&](EditRow&& e) {
+        if (e.top + e.height >= viewTop && e.top <= viewBottom) {
+            editRows_.push_back(std::move(e));
+        }
+    };
     if (editing) {
         pitch = S(21.0f);
         top = y + S(8.0f);
@@ -2739,7 +2792,7 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
             e.contentEnd = visual[i].end;
             e.kind = block.kind;
             e.mono = true;
-            editRows_.push_back(e);
+            addRow(std::move(e));
         }
         return;
     } else if (diagram || block.kind == BlockKind::Math) {
@@ -2753,42 +2806,69 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
     // EditRow so clicking, arrow keys and selection land on the wrapped row
     // the painter actually drew. Use TextWidth() as PaintBlock's `avail`.
     if (!editing && !diagram && block.kind == BlockKind::Code) {
-        const float maxW = std::max(S(24.0f), TextWidth() - listIndent - S(12.0f));
+        constexpr size_t kMaxCodeLineBytes = 64u * 1024u;
+        const float baseLeft = TextLeft();
+        const float avail = std::max(120.0f,
+            (Bounds().w - kScrollbarW) - (baseLeft - Bounds().x) * 2.0f - listIndent);
+        const float maxW = std::max(S(24.0f), avail - S(12.0f));
         const float firstMaxW = std::max(S(24.0f),
             maxW - CodeTopButtonsWidth(block, state_->fontScale));
-        size_t row = 0;
-        for (const auto& span : spans) {
-            const size_t line = state_->buffer.LineOf(span.first);
-            const size_t lineStart = state_->buffer.LineStart(line);
-            const std::string raw = state_->buffer.Line(line);
-            const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(raw, block.listCol);
-            const std::string text = prefix ? raw.substr(prefix) : raw;
-            const bool first = row == 0;
-            const auto wraps = WrapCodeGlyphs(CodeGlyphs(text), S(kMonoSize), maxW,
-                                              first ? firstMaxW : maxW);
-            for (const auto& wrap : wraps) {
-                EditRow e;
-                e.line = line;
-                e.top = top + pitch * static_cast<float>(row);
-                e.height = pitch;
-                e.pitch = pitch;
-                e.fontSize = S(kMonoSize);
-                e.weight = wui::WeightNormal;
-                e.textLeft = textLeft;
-                e.contentStart = lineStart + prefix + wrap.byteBegin;
-                e.contentEnd = lineStart + prefix + wrap.byteEnd;
-                e.kind = block.kind;
-                e.mono = true;
-                editRows_.push_back(e);
-                ++row;
+        const auto& layout = EnsureCodeLayout(block, maxW, firstMaxW, pitch);
+        const float visFirstF = std::max(0.0f, (viewTop - top) / pitch);
+        const float visLastF = std::min(static_cast<float>(layout.visualLines),
+                                        (viewBottom - top) / pitch);
+        if (visLastF > visFirstF && layout.lineCount > 0) {
+            const size_t visFirst = static_cast<size_t>(visFirstF);
+            const size_t visLast = std::min(layout.visualLines,
+                static_cast<size_t>(std::ceil(visLastF)));
+            const auto sourceAt = [&](size_t visual) {
+                const auto it = std::upper_bound(layout.visualBefore.begin(),
+                    layout.visualBefore.begin() + layout.lineCount, visual);
+                return static_cast<size_t>(it - layout.visualBefore.begin()) - 1;
+            };
+            const size_t iFirst = sourceAt(visFirst);
+            const size_t iLast = std::min(layout.lineCount - 1,
+                sourceAt(visLast > 0 ? visLast - 1 : 0));
+            size_t row = layout.visualBefore[iFirst];
+            for (size_t i = iFirst; i <= iLast; ++i) {
+                if (row >= kMaxCodeVisualLines) break;
+                const size_t line = layout.firstLine + i;
+                const size_t lineStart = state_->buffer.LineStart(line);
+                const std::string raw = state_->buffer.Line(line);
+                const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(raw, block.listCol);
+                const std::string text = Utf8Prefix(
+                    prefix ? raw.substr(prefix) : raw, kMaxCodeLineBytes);
+                const auto wraps = WrapCodeGlyphs(CodeGlyphs(text), S(kMonoSize),
+                                                  i == 0 ? firstMaxW : maxW);
+                for (const auto& wrap : wraps) {
+                    if (row >= kMaxCodeVisualLines) break;
+                    EditRow e;
+                    e.line = line;
+                    e.top = top + pitch * static_cast<float>(row);
+                    e.height = pitch;
+                    e.pitch = pitch;
+                    e.fontSize = S(kMonoSize);
+                    e.weight = wui::WeightNormal;
+                    e.textLeft = textLeft;
+                    e.contentStart = lineStart + prefix + wrap.byteBegin;
+                    e.contentEnd = lineStart + prefix + wrap.byteEnd;
+                    e.kind = block.kind;
+                    e.mono = true;
+                    addRow(std::move(e));
+                    ++row;
+                }
+                if (top + pitch * static_cast<float>(row) > viewBottom) break;
             }
         }
         return;
     }
     for (size_t i = 0; i < spans.size(); ++i) {
+        const float rowTop = top + pitch * static_cast<float>(i);
+        if (rowTop > viewBottom) break;
+        if (rowTop + pitch < viewTop) continue;
         EditRow e;
         e.line = state_->buffer.LineOf(spans[i].first);
-        e.top = top + pitch * static_cast<float>(i);
+        e.top = rowTop;
         e.height = pitch;
         e.pitch = pitch;
         e.fontSize = (block.kind == BlockKind::Math && !editing) ? S(16.0f) : S(kMonoSize);
@@ -2798,7 +2878,7 @@ void PreviewWidget::AddVerbatimEditRows(const Block& block, float y, float heigh
         e.contentEnd = spans[i].second;
         e.kind = block.kind;
         e.mono = true;
-        editRows_.push_back(e);
+        addRow(std::move(e));
     }
 }
 
@@ -3679,18 +3759,94 @@ void PreviewWidget::CancelComposition() {
     Invalidate(wui::AffectsRender);
 }
 
+const PreviewWidget::CodeLayoutEntry& PreviewWidget::EnsureCodeLayout(
+    const Block& block, float maxW, float firstMaxW, float codeLineH) {
+    const size_t blockIndex = static_cast<size_t>(&block - state_->doc.blocks.data());
+    const uint64_t revision = state_->doc.revision;
+    for (auto it = codeCache_.begin(); it != codeCache_.end(); ++it) {
+        if (it->block == blockIndex && it->revision == revision &&
+            it->maxW == maxW && it->firstMaxW == firstMaxW &&
+            it->codeLineH == codeLineH) {
+            codeCache_.splice(codeCache_.begin(), codeCache_, it);
+            return codeCache_.front();
+        }
+    }
+
+    constexpr size_t kMaxCodeLineBytes = 64u * 1024u;
+    constexpr size_t kMaxCodeVisualLines = 20000u;
+    size_t first = block.lineBegin + (block.fenced ? 1 : 0);
+    size_t last = block.lineEnd;
+    if (block.fenced && last > first) {
+        const std::string fence = state_->buffer.Line(last - 1);
+        if (fence.find("```") == 0 || fence.find("~~~") == 0) --last;
+    }
+    const size_t lines = last > first ? last - first : 0;
+    const Lang lang = LangFromString(block.language);
+
+    CodeLayoutEntry e;
+    e.block = blockIndex;
+    e.revision = revision;
+    e.maxW = maxW;
+    e.firstMaxW = firstMaxW;
+    e.codeLineH = codeLineH;
+    e.firstLine = first;
+    e.lineCount = lines;
+    e.visualBefore.assign(lines + 1, 0);
+    e.commentBefore.assign(lines + 1, 0);
+    bool inComment = false;
+    size_t visual = 0;
+    for (size_t i = 0; i < lines; ++i) {
+        e.visualBefore[i] = visual;
+        e.commentBefore[i] = inComment ? 1 : 0;
+        if (visual >= kMaxCodeVisualLines) continue;
+        const std::string rawLine = state_->buffer.Line(first + i);
+        const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(rawLine, block.listCol);
+        const std::string line = Utf8Prefix(
+            prefix ? rawLine.substr(prefix) : rawLine, kMaxCodeLineBytes);
+        const auto wraps = WrapCodeGlyphs(CodeGlyphs(line), S(kMonoSize),
+                                          i == 0 ? firstMaxW : maxW);
+        visual += std::min(wraps.size(), kMaxCodeVisualLines - visual);
+        HighlightLine(Widen(line), lang, inComment);
+    }
+    e.visualBefore[lines] = visual;
+    e.commentBefore[lines] = inComment ? 1 : 0;
+    e.visualLines = visual;
+
+    codeCache_.push_front(std::move(e));
+    // Keep the two most recent large code layouts even when intervening small
+    // blocks push the list over the LRU limit: re-measuring a 30,000-line block
+    // after a long scroll jump is still visible as a dropped frame.
+    while (codeCache_.size() > 12) {
+        size_t bigKept = 0;
+        auto victim = codeCache_.end();
+        for (auto it = std::prev(codeCache_.end()); ; --it) {
+            if (it->lineCount < 2000 || bigKept >= 2) { victim = it; break; }
+            ++bigKept;
+            if (it == codeCache_.begin()) break;
+        }
+        if (victim == codeCache_.end()) break;
+        codeCache_.erase(victim);
+    }
+    return codeCache_.front();
+}
+
 float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& palette,
                                 const Block& block, float y, float width,
-                                const InlineRefs* refs) {
+                                const InlineRefs* refs, float viewportTop,
+                                float viewportBottom, bool measureOnly) {
     const Theme theme = state_->theme;
     const float baseLeft = TextLeft();
     const float listIndent = ListContentIndent(block);
     const float left = baseLeft + listIndent;
     const float avail = std::max(120.0f,
         width - (baseLeft - Bounds().x) * 2.0f - listIndent);
-    const wui::Rect area{left, y, avail, 4000};
-    const std::string source = state_->buffer.Slice(block.contentStart,
-        std::max<size_t>(block.end > block.contentStart ? block.end - block.contentStart : 0, 0));
+    // Do not copy every block's source up front: code/table/mermaid blocks can
+    // be megabytes, and most branches below only need one small slice.
+    const auto sourceText = [&]() {
+        const size_t len = block.end > block.contentStart
+            ? block.end - block.contentStart : 0;
+        return state_->buffer.Slice(block.contentStart, len);
+    };
 
     BlockKind kind = block.kind;
     if (kind == BlockKind::Heading && !HeadingStyleValid(*state_, block)) {
@@ -3793,19 +3949,25 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             size_t last = block.lineEnd;
             if (block.fenced && last > first) {
                 const std::string fence = state_->buffer.Line(last - 1);
-                const std::string t = source.substr(0, 3);
                 if (fence.find("```") == 0 || fence.find("~~~") == 0) --last;
-                (void)t;
             }
-            const size_t lines = last > first ? last - first : 0;
             const float codeLineH = S(21.0f);
             if (block.language == "mermaid") {
+                constexpr size_t kMaxMermaidSource = 1024u * 1024u;
+                constexpr size_t kMaxMermaidLines = 4000u;
                 std::string code;
+                bool tooLarge = false;
                 for (size_t i = first; i < last; ++i) {
-                    code += state_->buffer.Line(i);
+                    if (i - first >= kMaxMermaidLines) { tooLarge = true; break; }
+                    const std::string text = state_->buffer.Line(i);
+                    if (code.size() + text.size() + 1 > kMaxMermaidSource) {
+                        tooLarge = true;
+                        break;
+                    }
+                    code += text;
                     code += '\n';
                 }
-                MermaidGraph graph = ParseMermaid(code);
+                MermaidGraph graph = tooLarge ? MermaidGraph{} : ParseMermaid(code);
                 if (graph.valid) {
                     const auto measure = [](const std::wstring& text, float fontSize) {
                         return MeasureText(text, fontSize, wui::WeightNormal, kUi);
@@ -3866,33 +4028,72 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 std::wstring wide;
                 std::vector<Tok> toks;
                 std::vector<CodeWrapLine> wraps;
+                size_t rowStart = 0;
             };
-            std::vector<CodeSourceLine> painted;
-            bool inComment = false;
-            const Lang lang = LangFromString(block.language);
-            for (size_t i = 0; i < lines; ++i) {
-                const std::string rawLine = state_->buffer.Line(first + i);
-                const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(rawLine, block.listCol);
-                const std::string line = prefix ? rawLine.substr(prefix) : rawLine;
-                CodeSourceLine sl;
-                sl.wide = Widen(line);
-                sl.toks = HighlightLine(sl.wide, lang, inComment);
-                sl.wraps = WrapCodeGlyphs(CodeGlyphs(line), S(kMonoSize), maxW,
-                                          i == 0 ? firstMaxW : maxW);
-                painted.push_back(std::move(sl));
-            }
-            size_t visualLines = 0;
-            for (const auto& sl : painted) visualLines += sl.wraps.size();
+            const auto& layout = EnsureCodeLayout(block, maxW, firstMaxW, codeLineH);
+            const size_t visualLines = layout.visualLines;
             const float h = codeLineH * static_cast<float>(std::max<size_t>(1, visualLines)) +
                             S(30.0f);
+            if (measureOnly) return h + S(8.0f);
+            constexpr size_t kMaxCodeLineBytes = 64u * 1024u;
+            constexpr size_t kMaxCodeVisualLines = 20000u;
+            const Lang lang = LangFromString(block.language);
+            const float visFirstF = std::max(0.0f,
+                (viewportTop - y - S(16.0f)) / codeLineH);
+            const float visLastF = std::min(static_cast<float>(visualLines),
+                (viewportBottom - y - S(16.0f)) / codeLineH);
+            std::vector<CodeSourceLine> painted;
+            if (visLastF > visFirstF && layout.lineCount > 0) {
+                const size_t visFirst = static_cast<size_t>(visFirstF);
+                const size_t visLast = std::min(visualLines,
+                    static_cast<size_t>(std::ceil(visLastF)));
+                const auto sourceAt = [&](size_t visual) {
+                    const auto it = std::upper_bound(layout.visualBefore.begin(),
+                        layout.visualBefore.begin() + layout.lineCount, visual);
+                    return static_cast<size_t>(it - layout.visualBefore.begin()) - 1;
+                };
+                const size_t iFirst = sourceAt(visFirst);
+                const size_t iLast = std::min(layout.lineCount - 1,
+                    sourceAt(visLast > 0 ? visLast - 1 : 0));
+                bool inComment = layout.commentBefore[iFirst] != 0;
+                for (size_t i = iFirst; i <= iLast; ++i) {
+                    const std::string rawLine = state_->buffer.Line(first + i);
+                    const size_t prefix = block.fenced ? 0 : IndentedCodePrefix(rawLine, block.listCol);
+                    const std::string line = Utf8Prefix(
+                        prefix ? rawLine.substr(prefix) : rawLine, kMaxCodeLineBytes);
+                    auto wraps = WrapCodeGlyphs(CodeGlyphs(line), S(kMonoSize),
+                                                i == 0 ? firstMaxW : maxW);
+                    if (wraps.size() > kMaxCodeVisualLines - layout.visualBefore[i]) {
+                        wraps.resize(kMaxCodeVisualLines - layout.visualBefore[i]);
+                    }
+                    if (wraps.empty()) continue;
+                    const size_t rowStart = layout.visualBefore[i];
+                    const size_t rowEnd = std::min(visualLines, layout.visualBefore[i + 1]);
+                    const float rowTop = y + S(16.0f) + static_cast<float>(rowStart) * codeLineH;
+                    const float rowBottom = y + S(16.0f) + static_cast<float>(rowEnd) * codeLineH;
+                    if (rowBottom >= viewportTop && rowTop <= viewportBottom) {
+                        CodeSourceLine sl;
+                        sl.wide = Widen(line);
+                        sl.toks = HighlightLine(sl.wide, lang, inComment);
+                        sl.wraps = std::move(wraps);
+                        sl.rowStart = rowStart;
+                        painted.push_back(std::move(sl));
+                    } else {
+                        HighlightLine(Widen(line), lang, inComment);
+                    }
+                }
+            }
             ctx.FillRoundRect(wui::Rect{left - S(8.0f), y, avail + S(16.0f), h}, S(6.0f),
                               CodeBlockBackground(theme));
-            size_t row = 0;
             for (const auto& sl : painted) {
+                size_t row = sl.rowStart;
                 for (const auto& wrap : sl.wraps) {
-                    float x = left + S(4.0f);
                     const float ly = y + S(16.0f) + static_cast<float>(row) * codeLineH;
                     ++row;
+                    // The source line intersects the viewport, but a wrapped
+                    // line can extend far below it; skip off-screen wraps.
+                    if (ly + codeLineH < viewportTop || ly > viewportBottom) continue;
+                    float x = left + S(4.0f);
                     size_t cursor = wrap.gBegin;
                     auto span = [&](size_t a, size_t z, TokKind kind) {
                         if (z <= a) return;
@@ -3922,7 +4123,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             return h + S(8.0f);
         }
         case BlockKind::Math: {
-            std::wstring expr = Widen(source);
+            constexpr size_t kMaxMathSourceBytes = 64u * 1024u;
+            std::wstring expr = Widen(Utf8Prefix(sourceText(), kMaxMathSourceBytes));
             const size_t close = expr.find(L"$$");
             if (close != std::wstring::npos) expr.erase(close);
             for (wchar_t& c : expr) {
@@ -3967,8 +4169,14 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             return h;
         }
         case BlockKind::Table: {
-            const TableData table = ParseTable(state_->buffer.Slice(block.start,
-                block.end - block.start));
+            constexpr size_t kMaxTableCols = 128u;
+            constexpr size_t kMaxTableCellBytes = 4096u;
+            constexpr size_t kMaxTableSourceBytes = 4u * 1024u * 1024u;
+            const size_t tableLen = block.end > block.start
+                ? std::min(block.end - block.start, kMaxTableSourceBytes) : 0;
+            const std::string tableSource = Utf8Prefix(
+                state_->buffer.Slice(block.start, tableLen), kMaxTableSourceBytes);
+            const TableData table = ParseTable(tableSource, kMaxTableCols);
             if (table.header.empty()) return 24.0f;
             const size_t cols = table.header.size();
             // Content-aware column widths (VSCode / GitHub `table-layout: auto`
@@ -3996,8 +4204,9 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                 const auto spans = TableCellSpans(lineText);
                 const int weight = r == 0 ? wui::WeightSemiBold : wui::WeightNormal;
                 for (size_t c = 0; c < cols && c < spans.size(); ++c) {
-                    const std::string cellText = lineText.substr(
-                        spans[c].contentBegin, spans[c].contentEnd - spans[c].contentBegin);
+                    const std::string cellText = Utf8Prefix(lineText.substr(
+                        spans[c].contentBegin,
+                        spans[c].contentEnd - spans[c].contentBegin), kMaxTableCellBytes);
                     // Measure the rendered text (markup stripped), not the raw
                     // source, so `**bold**` and `[text](url)` do not inflate width.
                     std::wstring visible;
@@ -4102,8 +4311,8 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                     if (c < spans.size() && spans[c].contentEnd > spans[c].contentBegin &&
                         cellW > 0.0f) {
                         const size_t cellBegin = spans[c].contentBegin;
-                        const std::string cellText = lineText.substr(
-                            cellBegin, spans[c].contentEnd - cellBegin);
+                        const std::string cellText = Utf8Prefix(lineText.substr(
+                            cellBegin, spans[c].contentEnd - cellBegin), kMaxTableCellBytes);
                         int alignInt = -1;
                         if (c < table.align.size()) alignInt = table.align[c];
                         // Wrap slightly inside the cell so DWrite never folds a
@@ -4356,6 +4565,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
             return table_.rect.h + S(22.0f);
         }
         case BlockKind::Quote: {
+            const std::string source = sourceText();
             const int level = std::min(block.level, 4);
             const float indent = S(kQuoteIndentStep) * static_cast<float>(level);
             const float barX = left + indent;
@@ -4387,6 +4597,7 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
         case BlockKind::Task:
         case BlockKind::Paragraph:
         default: {
+            const std::string source = sourceText();
             const size_t first = source.find_first_not_of(" \t\r\n");
             const size_t last = source.find_last_not_of(" \t\r\n");
             const std::string trimmed = first == std::string::npos
@@ -4589,6 +4800,22 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         float y = b.y + S(kPreviewTopPad) - state_->previewScroll + state_->rows.Prefix(row);
         if (y > b.Bottom()) break;
         const Block* block = state_->doc.BlockForLine(row);
+        // Code / math / table blocks are painted once at their first source row,
+        // with all continuation rows at height 0. If streaming parse or a row
+        // reset left stale non-zero heights on continuation rows, RenderedWindow
+        // can land inside the block: normalise those rows and anchor y to the
+        // block head, otherwise each paint would write the whole block height
+        // onto a different continuation row and grow ContentHeight without end.
+        if (block && row > block->lineBegin &&
+            (block->kind == BlockKind::Code || block->kind == BlockKind::Math ||
+             block->kind == BlockKind::Table)) {
+            const size_t hi = std::min(block->lineEnd, state_->rows.Count());
+            for (size_t l = block->lineBegin + 1; l < hi; ++l) {
+                if (state_->rows.Get(l) != 0.0f) state_->rows.Update(l, 0.0f);
+            }
+            y = b.y + S(kPreviewTopPad) - state_->previewScroll +
+                state_->rows.Prefix(block->lineBegin);
+        }
         if (!block) {
             editRows_.push_back(editRowFor(row, nullptr, y, h));
             const std::string line = state_->buffer.Line(row);
@@ -4611,7 +4838,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         ctx.PushClip(wui::Rect{b.x, clipY, b.w - kScrollbarW,
                                std::max(0.0f, b.Bottom() - clipY)});
         const float measured = PaintBlock(ctx, palette, *block, y, b.w - kScrollbarW,
-                                          &refs);
+                                          &refs, b.y, b.Bottom(), false);
         ctx.PopClip();
         const float rowHeight = measured > 0.0f ? measured : h;
         if (block->kind == BlockKind::Table) {
@@ -4647,8 +4874,13 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             }
             editRows_.push_back(std::move(e));
         }
-        if (measured > 0 && std::abs(measured - h) > 1.0f && row < state_->rows.Count()) {
-            state_->rows.Update(row, measured);
+        if (measured > 0 && block->lineBegin < state_->rows.Count() &&
+            std::abs(measured - state_->rows.Get(block->lineBegin)) > 1.0f) {
+            state_->rows.Update(block->lineBegin, measured);
+            const size_t hi = std::min(block->lineEnd, state_->rows.Count());
+            for (size_t l = block->lineBegin + 1; l < hi; ++l) {
+                if (state_->rows.Get(l) != 0.0f) state_->rows.Update(l, 0.0f);
+            }
         }
     }
 
@@ -4800,7 +5032,8 @@ std::vector<PreviewWidget::PrintSpan> PreviewWidget::MeasurePrintSpans(
             b.kind == BlockKind::DetailsTag) {
             continue;
         }
-        const float h = PaintBlock(nullCtx, palette, b, y, width, &refs);
+        const float h = PaintBlock(nullCtx, palette, b, y, width, &refs,
+                                   -1.0e30f, 1.0e30f, true);
         if (h <= 0.0f) continue; // 空 <p> 包装等零高度结构不占纸面空间
         printUnits_.push_back(PrintUnit{i, y, y + h});
         PrintMeta meta;
@@ -4850,7 +5083,11 @@ void PreviewWidget::PaintPrintSlice(wui::PaintCtx& ctx, const wui::ThemePalette&
         const float y = u.top - sliceTop + drawOffsetY;
         if (u.blockIndex != static_cast<size_t>(-1)) {
             if (u.blockIndex >= state_->doc.blocks.size()) continue;
-            PaintBlock(ctx, palette, state_->doc.blocks[u.blockIndex], y, width, &refs);
+            // Page-visible span within this block, in PaintBlock coordinates.
+            const float visibleTop = drawOffsetY;
+            const float visibleBottom = drawOffsetY + (sliceBottom - sliceTop);
+            PaintBlock(ctx, palette, state_->doc.blocks[u.blockIndex], y, width, &refs,
+                       visibleTop, visibleBottom, false);
         } else {
             PaintFootnoteList(ctx, palette, y, &refs);
         }
@@ -4941,8 +5178,9 @@ int StatusBarWidget::Hit(float x, float y) const {
 void StatusBarWidget::OnPointerDown(const wui::Point& p) {
     pressed_ = Hit(p.x, p.y);
     if (pressed_ == 16) {
-        // The leading mode chip doubles as the fold control for the metrics.
-        state_->statusMetricsVisible = !state_->statusMetricsVisible;
+        // The bottom-left 源码/预览 chip cycles three metrics states:
+        // collapsed -> characters + frame timings -> characters only.
+        state_->statusMetricsLevel = (state_->statusMetricsLevel + 1) % 3;
         statusText_.clear();
         statusTextWidth_ = 0.0f;
         pressed_ = 0;
@@ -5000,16 +5238,8 @@ bool StatusBarWidget::AdvanceAnimations(float dt) {
 
 wui::Rect StatusBarWidget::ModeChipRect() const {
     const wui::Rect b = Bounds();
-    const float statusX = state_->menuExpanded ? kMenuStart + kMenuStep * 4.0f - 4.0f
-                                               : kMenuStart;
-    const float statusW = b.w - statusX - 12.0f;
-    const wchar_t* mode = state_->mode == Mode::Source ? L"源码" :
-                          (state_->mode == Mode::Split ? L"分栏" : L"预览");
-    const float modeW = MeasureText(mode, 11.5f, wui::WeightNormal, kUi);
-    const float textW = state_->statusMetricsVisible ? statusTextWidth_ : modeW;
-    const float textStart = b.x + statusX + statusW - textW;
-    return wui::Rect{textStart - 4.0f, b.y + (b.h - 18.0f) * 0.5f,
-                     modeW + 8.0f, 18.0f};
+    return wui::Rect{b.Right() - kChipW - kChipGap,
+                     b.y + (b.h - 22.0f) * 0.5f, kChipW, 22.0f};
 }
 
 void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette) {
@@ -5106,27 +5336,33 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
     const size_t chars = state_->buffer.CharCount();
     const wchar_t* mode = state_->mode == Mode::Source ? L"源码" :
                           (state_->mode == Mode::Split ? L"分栏" : L"预览");
-    const float statusX = state_->menuExpanded ? kMenuStart + kMenuStep * 4.0f - 4.0f
-                                              : kMenuStart;
-    const float statusW = b.w - statusX - 12.0f;
+    const float statusX = state_->menuExpanded
+        ? kMenuStart + kMenuStep * 4.0f - 4.0f
+        : kMenuStart;
+    // Leave room for the chip pinned at the far right of the strip.
+    const float statusW = std::max(0.0f, b.w - statusX - kChipW - kChipGap * 2.0f);
+    const int level = std::clamp(state_->statusMetricsLevel, 0, 2);
     const auto now = std::chrono::steady_clock::now();
     const bool metricsChanged = statusWidth_ != statusW || statusLine_ != line ||
         statusCol_ != col || statusChars_ != chars || statusMode_ != state_->mode ||
-        statusMenu_ != state_->menuExpanded || statusVisible_ != state_->statusMetricsVisible;
+        statusMenu_ != state_->menuExpanded || statusLevel_ != level;
     if (metricsChanged || statusText_.empty() ||
         now - statusTextAt_ >= std::chrono::milliseconds(100)) {
-        std::wstring right = std::wstring(mode);
-        if (state_->statusMetricsVisible) {
+        std::wstring right;
+        if (level != AppState::kStatusMetricsCollapsed) {
             // Every number occupies a fixed-width slot (figure spaces, never
             // leading zeros), so counting one more character cannot change the
-            // strip width or drag the mode chip left and right.
-            right += L"    行 " + FixedSlot(static_cast<long long>(line), 4) +
+            // strip width or shift the fixed mode chip.
+            right = L"行 " + FixedSlot(static_cast<long long>(line), 4) +
                 L", 列 " + FixedSlot(static_cast<long long>(col), 4) + L"    " +
-                FixedSlot(static_cast<long long>(chars), 6) + L" 字符    " +
-                FixedSlot(static_cast<long long>(state_->parsedBlocks), 4) + L" 块    首屏 " +
-                FixedSlot(static_cast<long long>(state_->firstFrameMs), 4) + L" ms    解析 " +
-                FixedSlot(static_cast<long long>(state_->parseMs), 4) + L" ms    帧 " +
-                FixedSlot(static_cast<long long>(state_->frameMs), 4) + L" ms";
+                FixedSlot(static_cast<long long>(chars), 6) + L" 字符";
+            if (level == AppState::kStatusMetricsFull) {
+                right += L"    " +
+                    FixedSlot(static_cast<long long>(state_->parsedBlocks), 4) + L" 块    首屏 " +
+                    FixedSlot(static_cast<long long>(state_->firstFrameMs), 4) + L" ms    解析 " +
+                    FixedSlot(static_cast<long long>(state_->parseMs), 4) + L" ms    帧 " +
+                    FixedSlot(static_cast<long long>(state_->frameMs), 4) + L" ms";
+            }
         }
         // The status strip is a single line: when the window is narrow the tail
         // is ellipsised instead of wrapping onto a second row.
@@ -5145,21 +5381,25 @@ void StatusBarWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palet
         statusChars_ = chars;
         statusMode_ = state_->mode;
         statusMenu_ = state_->menuExpanded;
-        statusVisible_ = state_->statusMetricsVisible;
+        statusLevel_ = level;
         statusTextAt_ = now;
     }
-    // Mode chip: a small tinted pill behind the leading 源码/分栏/预览 word.
-    // It doubles as the fold button for the right-hand metrics.
+    // Fixed bottom-left chip: shows the current 源码/分栏/预览 mode and cycles
+    // the right-hand metrics through collapsed / full / chars-only on click.
     const wui::Rect chip = ModeChipRect();
-    if (statusW > chip.w + 8.0f) {
-        const bool chipHot = hover_ == 16 || pressed_ == 16;
-        ctx.FillRoundRect(chip, 4.0f,
-                          Token(chipHot ? wui::Token::ControlFill
-                                        : wui::Token::ControlFillHover));
+    const bool chipHot = hover_ == 16 || pressed_ == 16;
+    ctx.FillRoundRect(chip, 4.0f,
+                      Token(chipHot ? wui::Token::ControlFill
+                                    : wui::Token::ControlFillHover));
+    // Status chrome keeps a fixed 11.5 DIP font; Ctrl + wheel zoom scales the
+    // document only, never this button.
+    ctx.DrawText(mode, chip, Token(wui::Token::TextPrimary), 11.5f,
+                 wui::WeightNormal, wui::TextAlign::Center, kUi);
+    if (statusW > 0.0f) {
+        ctx.DrawText(statusText_, wui::Rect{b.x + statusX, b.y, statusW, b.h},
+                     Token(wui::Token::TextSecondary), 11.5f, wui::WeightNormal,
+                     wui::TextAlign::Right, kUi);
     }
-    ctx.DrawText(statusText_, wui::Rect{b.x + statusX, b.y, statusW, b.h},
-                 Token(wui::Token::TextSecondary), 11.5f, wui::WeightNormal,
-                 wui::TextAlign::Right, kUi);
 }
 
 // ===========================================================================

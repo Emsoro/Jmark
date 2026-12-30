@@ -370,7 +370,7 @@ bool Parser::ParseOne() {
     // only when another indented line follows; trailing blanks end the block.
     if (activeIndentCode_ >= 0) {
         Block& b = doc_.blocks[static_cast<size_t>(activeIndentCode_)];
-        const auto continuesCode = [&](const std::string& s) {
+        const auto continuesCode = [&](std::string_view s) {
             const Indent ind = LeadingIndent(s);
             if (ind.columns < 4 || ind.bytes >= s.size()) return false;
             if (b.listCol > 0) {
@@ -381,11 +381,18 @@ bool Parser::ParseOne() {
         };
         if (trimmed.empty()) {
             bool more = false;
-            for (size_t next = line + 1; next < lineCount; ++next) {
-                const std::string peek = buffer_.Line(next);
-                if (TrimView(peek).empty()) continue;
-                more = continuesCode(peek);
-                break;
+            if (line < indentCodeBlankUntil_) {
+                more = indentCodeBlankMore_;
+            } else {
+                size_t next = line + 1;
+                for (; next < lineCount; ++next) {
+                    const std::string peek = buffer_.Line(next);
+                    if (TrimView(peek).empty()) continue;
+                    more = continuesCode(peek);
+                    break;
+                }
+                indentCodeBlankUntil_ = next;
+                indentCodeBlankMore_ = more;
             }
             if (more) {
                 b.lineEnd = line + 1;
@@ -395,10 +402,11 @@ bool Parser::ParseOne() {
                 return true;
             }
             activeIndentCode_ = -1;
+            indentCodeBlankUntil_ = 0;
             ++doc_.scanLine;
             return true;
         }
-        if (continuesCode(std::string(raw))) {
+        if (continuesCode(raw)) {
             b.lineEnd = line + 1;
             b.end = after;
             if (line < doc_.lineToBlock.size()) doc_.lineToBlock[line] = activeIndentCode_;
@@ -406,6 +414,7 @@ bool Parser::ParseOne() {
             return true;
         }
         activeIndentCode_ = -1;
+        indentCodeBlankUntil_ = 0;
     }
 
     if (trimmed.empty()) { ++doc_.scanLine; return true; }
@@ -529,6 +538,8 @@ bool Parser::ParseOne() {
             b.contentStart = lineStart + indent.bytes;
             Mark(b);
             activeIndentCode_ = static_cast<int>(doc_.blocks.size() - 1);
+            indentCodeBlankUntil_ = 0;
+            indentCodeBlankMore_ = false;
             ++doc_.scanLine;
             return true;
         }

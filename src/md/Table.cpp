@@ -8,7 +8,7 @@
 namespace jrim {
 namespace {
 
-std::vector<std::wstring> SplitRow(const std::string& line) {
+std::vector<std::wstring> SplitRow(const std::string& line, size_t maxCells = 0) {
     std::wstring w = wui::Utf8ToWide(line);
     const size_t first = w.find(L'|');
     if (first == std::wstring::npos) return {};
@@ -31,6 +31,7 @@ std::vector<std::wstring> SplitRow(const std::string& line) {
     std::vector<std::wstring> cells;
     std::wstring cell;
     size_t codeTicks = 0;
+    bool truncated = false;
     for (size_t i = a; i < b; ++i) {
         if (w[i] == L'`') {
             size_t runEnd = i;
@@ -60,13 +61,21 @@ std::vector<std::wstring> SplitRow(const std::string& line) {
                 cell.push_back(w[i]);
                 continue;
             }
+            if (maxCells != 0 && cells.size() + 1 >= maxCells) {
+                // Already holding the last allowed cell: ignore the rest of
+                // the row instead of allocating thousands of extra cells.
+                cells.push_back(cell);
+                cell.clear();
+                truncated = true;
+                break;
+            }
             cells.push_back(cell);
             cell.clear();
         } else {
             cell.push_back(w[i]);
         }
     }
-    cells.push_back(cell);
+    if (!truncated) cells.push_back(cell);
     for (auto& c : cells) {
         size_t s = 0, e = c.size();
         while (s < e && c[s] == L' ') ++s;
@@ -97,7 +106,7 @@ std::string AlignMarker(int a) {
 
 } // namespace
 
-TableData ParseTable(const std::string& markdown) {
+TableData ParseTable(const std::string& markdown, size_t maxColumns) {
     TableData t;
     std::vector<std::string> lines;
     size_t pos = 0;
@@ -108,8 +117,8 @@ TableData ParseTable(const std::string& markdown) {
         pos = nl + 1;
     }
     if (lines.empty()) return t;
-    t.header = SplitRow(lines[0]);
-    const auto delim = SplitRow(lines.size() > 1 ? lines[1] : std::string{});
+    t.header = SplitRow(lines[0], maxColumns);
+    const auto delim = SplitRow(lines.size() > 1 ? lines[1] : std::string{}, maxColumns);
     for (const auto& c : delim) {
         if (!c.empty() && c.front() == L':' && c.back() == L':') t.align.push_back(0);
         else if (!c.empty() && c.back() == L':') t.align.push_back(1);
@@ -117,7 +126,7 @@ TableData ParseTable(const std::string& markdown) {
     }
     for (size_t i = 2; i < lines.size(); ++i) {
         if (lines[i].find('|') == std::string::npos) continue;
-        t.rows.push_back(SplitRow(lines[i]));
+        t.rows.push_back(SplitRow(lines[i], maxColumns));
     }
     const size_t width = t.header.size();
     t.align.resize(width, -1);

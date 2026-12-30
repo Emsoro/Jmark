@@ -410,6 +410,10 @@ void ConsumeDelimiter(Piece& p, int use, bool fromFront) {
 }
 
 void ResolveEmphasis(std::vector<Piece>& pieces) {
+    // Cap the backwards delimiter search so a line packed with unmatched
+    // markers cannot turn one inline parse into an O(n^2) stall. Real prose
+    // matches its nearest opener almost immediately and never reaches this.
+    size_t budget = 4096 + pieces.size() * 16;
     for (size_t closer = 0; closer < pieces.size(); ++closer) {
         Piece& c = pieces[closer];
         if (!c.delim || !c.canClose || c.count <= 0) continue;
@@ -419,6 +423,8 @@ void ResolveEmphasis(std::vector<Piece>& pieces) {
         while (c.count > 0) {
             bool found = false;
             for (size_t o = closer; o-- > 0;) {
+            if (budget == 0) return; // unmatched markers stay literal
+            --budget;
             Piece& opener = pieces[o];
             if (!opener.delim || !opener.canOpen || opener.count <= 0 ||
                 opener.mark != c.mark) {
@@ -580,6 +586,8 @@ bool HtmlTagAt(const std::string& s, size_t at, size_t& end, std::wstring& alt) 
     return true;
 }
 
+constexpr int kMaxInlineDepth = 32;
+
 } // namespace
 
 std::string NormaliseLabel(const std::string& label) {
@@ -597,8 +605,16 @@ std::string NormaliseLabel(const std::string& label) {
     return out;
 }
 
+std::vector<InlineSpan> ParseInlineImpl(const std::string& input, const InlineRefs* refs,
+                                        size_t revealAt, int depth);
+
 std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* refs,
                                     size_t revealAt) {
+    return ParseInlineImpl(input, refs, revealAt, 0);
+}
+
+std::vector<InlineSpan> ParseInlineImpl(const std::string& input, const InlineRefs* refs,
+                                        size_t revealAt, int depth) {
     // A backslash at the end of a line is a hard line break, not literal text.
     // The line has already been split from the buffer, so consume it here.
     std::string adjusted = input;
@@ -697,8 +713,14 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                 if (ParseLinkTarget(s, close + 1, targetEnd, &dest)) {
                     flush();
                     std::wstring alt;
-                    for (const auto& part : ParseInline(s.substr(i + 2, close - i - 2), refs)) {
-                        alt += part.text;
+                    if (depth < kMaxInlineDepth) {
+                        for (const auto& part : ParseInlineImpl(
+                                 s.substr(i + 2, close - i - 2), refs,
+                                 static_cast<size_t>(-1), depth + 1)) {
+                            alt += part.text;
+                        }
+                    } else {
+                        alt = wui::Utf8ToWide(s.substr(i + 2, close - i - 2));
                     }
                     Piece badge = Synthesised(L"[图] " + alt, kLink, i, targetEnd);
                     badge.rawBegin = i;
@@ -737,9 +759,10 @@ std::vector<InlineSpan> ParseInline(const std::string& input, const InlineRefs* 
                         dest = found->second;
                     }
                 }
-                if (resolved) {
+                if (resolved && depth < kMaxInlineDepth) {
                     flush();
-                    auto inner = ParseInline(s.substr(i + 1, close - i - 1), refs);
+                    auto inner = ParseInlineImpl(s.substr(i + 1, close - i - 1), refs,
+                                                 static_cast<size_t>(-1), depth + 1);
                     for (auto& part : inner) {
                         // The recursive parse saw a substring; shift its source
                         // ranges back onto the original document.

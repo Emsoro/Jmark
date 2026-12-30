@@ -30,6 +30,8 @@ public:
         activeDetails_ = -1;
         pendingListCol_ = 0;
         pendingListLevel_ = 0;
+        indentCodeBlankUntil_ = 0;
+        indentCodeBlankMore_ = false;
     }
 
 private:
@@ -42,6 +44,10 @@ private:
     char fenceChar_ = 0;
     int fenceLen_ = 0;
     int activeIndentCode_ = -1; // block index of an open indented code block
+    // Blank-line lookahead cache for the open indented code block: avoids
+    // rescanning the same run of blank lines once per blank line (O(N^2)).
+    size_t indentCodeBlankUntil_ = 0;
+    bool indentCodeBlankMore_ = false;
     int activeTable_ = -1;  // block index of a table with more rows
     int activeMath_ = -1;   // block index of an unterminated $$ fence
     int activeDetails_ = -1; // index into doc_.details of the open group

@@ -111,9 +111,12 @@ struct AppState {
     bool sidebarOpen = false;
     int sidebarPage = 0; // 0 = files, 1 = outline
     bool menuExpanded = true;
-    // Status bar: click the leading mode chip to fold away the right-hand
-    // metrics (characters / blocks / timings). Persisted across sessions.
-    bool statusMetricsVisible = true;
+    // Status bar metrics cycle on clicking the bottom-left 源码/预览 chip:
+    // 0 = collapsed, 1 = characters + frame timings, 2 = characters only.
+    static constexpr int kStatusMetricsCollapsed = 0;
+    static constexpr int kStatusMetricsFull = 1;
+    static constexpr int kStatusMetricsCharsOnly = 2;
+    int statusMetricsLevel = kStatusMetricsCharsOnly;
     // Ctrl + wheel zoom for the source editor and the preview. Global (not per
     // tab) so switching documents does not change the reading size.
     float fontScale = 1.0f;

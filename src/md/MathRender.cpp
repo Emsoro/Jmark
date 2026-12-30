@@ -234,7 +234,11 @@ bool IsPlainToken(const std::wstring& s) {
     return !s.empty();
 }
 
-std::wstring Convert(const std::wstring& s, bool multiline);
+// Ceiling on macro/group nesting in the Unicode fallback renderer. Beyond it
+// the raw source is returned verbatim instead of recursing further; stack
+// overflow is not catchable and must be prevented structurally.
+constexpr int kMaxMathDepth = 48;
+std::wstring ConvertImpl(const std::wstring& s, bool multiline, int depth);
 
 std::wstring Parenthesise(const std::wstring& s) {
     return IsPlainToken(s) ? s : L"(" + s + L")";
@@ -280,9 +284,10 @@ std::wstring SupLabel(const std::wstring& display) {
     return L"(" + text + L")";
 }
 
-std::wstring Fraction(const std::wstring& numLatex, const std::wstring& denLatex) {
-    const std::wstring num = Trim(Convert(numLatex, false));
-    const std::wstring den = Trim(Convert(denLatex, false));
+std::wstring Fraction(const std::wstring& numLatex, const std::wstring& denLatex,
+                      int depth) {
+    const std::wstring num = Trim(ConvertImpl(numLatex, false, depth + 1));
+    const std::wstring den = Trim(ConvertImpl(denLatex, false, depth + 1));
     return Parenthesise(num) + L"/" + Parenthesise(den);
 }
 
@@ -507,7 +512,7 @@ std::wstring JoinLines(const std::vector<std::wstring>& lines, bool multiline) {
 }
 
 std::wstring ConvertEnvironment(const std::wstring& envName, const std::wstring& body,
-                                bool multiline) {
+                                bool multiline, int depth) {
     std::wstring env = envName;
     if (!env.empty() && env.back() == L'*') env.pop_back();
 
@@ -523,7 +528,7 @@ std::wstring ConvertEnvironment(const std::wstring& envName, const std::wstring&
         std::vector<std::wstring> cells = SplitCells(row);
         std::vector<std::wstring> rendered;
         for (const std::wstring& cell : cells) {
-            rendered.push_back(Trim(Convert(cell, false)));
+            rendered.push_back(Trim(ConvertImpl(cell, false, depth + 1)));
         }
         std::wstring line;
         if (matrixLike || cases) {
@@ -565,28 +570,28 @@ std::wstring ConvertEnvironment(const std::wstring& envName, const std::wstring&
 }
 
 void HandleCommand(const std::wstring& name, const std::wstring& s, size_t& i,
-                   std::wstring& out, bool multiline) {
+                   std::wstring& out, bool multiline, int depth) {
     // --- fractions ---------------------------------------------------------
     if (name == L"frac" || name == L"dfrac" || name == L"tfrac" || name == L"cfrac") {
         const std::wstring a = ReadGroup(s, i);
         const std::wstring b = ReadGroup(s, i);
-        out += Fraction(a, b);
+        out += Fraction(a, b, depth);
         return;
     }
     // --- roots -------------------------------------------------------------
     if (name == L"sqrt") {
         const std::wstring index = ReadOptionalBracket(s, i);
-        const std::wstring radicand = Convert(ReadGroup(s, i), false);
+        const std::wstring radicand = ConvertImpl(ReadGroup(s, i), false, depth + 1);
         const std::wstring inner = radicand.size() > 1 ? L"(" + radicand + L")" : radicand;
-        out += index.empty() ? L"" : SupLabel(Convert(index, false));
+        out += index.empty() ? L"" : SupLabel(ConvertImpl(index, false, depth + 1));
         out += L"√";
         out += inner;
         return;
     }
     // --- binomial ----------------------------------------------------------
     if (name == L"binom" || name == L"dbinom" || name == L"tbinom") {
-        const std::wstring a = Trim(Convert(ReadGroup(s, i), false));
-        const std::wstring b = Trim(Convert(ReadGroup(s, i), false));
+        const std::wstring a = Trim(ConvertImpl(ReadGroup(s, i), false, depth + 1));
+        const std::wstring b = Trim(ConvertImpl(ReadGroup(s, i), false, depth + 1));
         out += L"C(" + a + L"," + b + L")";
         return;
     }
@@ -603,26 +608,26 @@ void HandleCommand(const std::wstring& name, const std::wstring& s, size_t& i,
         return;
     }
     if (name == L"mathbb") {
-        out += MapBlackboard(Convert(ReadGroup(s, i), false));
+        out += MapBlackboard(ConvertImpl(ReadGroup(s, i), false, depth + 1));
         return;
     }
     if (name == L"mathcal" || name == L"mathscr") {
-        out += MapScriptAlphabet(Convert(ReadGroup(s, i), false));
+        out += MapScriptAlphabet(ConvertImpl(ReadGroup(s, i), false, depth + 1));
         return;
     }
     if (name == L"mathbf" || name == L"boldsymbol" || name == L"bm" ||
         name == L"pmb") {
-        out += MapBold(Convert(ReadGroup(s, i), false));
+        out += MapBold(ConvertImpl(ReadGroup(s, i), false, depth + 1));
         return;
     }
     if (name == L"mathrm" || name == L"mathit" || name == L"mathsf" ||
         name == L"mathtt" || name == L"mathfrak" || name == L"mathnormal") {
-        out += Convert(ReadGroup(s, i), false);
+        out += ConvertImpl(ReadGroup(s, i), false, depth + 1);
         return;
     }
     // --- accents -----------------------------------------------------------
     const auto accent = [&](wchar_t mark, bool eachChar) {
-        out += ApplyAccent(Convert(ReadGroup(s, i), false), mark, eachChar);
+        out += ApplyAccent(ConvertImpl(ReadGroup(s, i), false, depth + 1), mark, eachChar);
     };
     if (name == L"hat" || name == L"widehat") { accent(0x0302, false); return; }
     if (name == L"bar") { accent(0x0304, false); return; }
@@ -638,12 +643,12 @@ void HandleCommand(const std::wstring& name, const std::wstring& s, size_t& i,
     if (name == L"breve") { accent(0x0306, false); return; }
     if (name == L"mathring" || name == L"ring") { accent(0x030A, false); return; }
     if (name == L"overbrace" || name == L"underbrace") {
-        out += Convert(ReadGroup(s, i), false);
+        out += ConvertImpl(ReadGroup(s, i), false, depth + 1);
         return;
     }
     if (name == L"overset" || name == L"stackrel" || name == L"underset") {
-        const std::wstring top = Trim(Convert(ReadGroup(s, i), false));
-        const std::wstring base = Convert(ReadGroup(s, i), false);
+        const std::wstring top = Trim(ConvertImpl(ReadGroup(s, i), false, depth + 1));
+        const std::wstring base = ConvertImpl(ReadGroup(s, i), false, depth + 1);
         out += base;
         out += Script(top, name != L"underset");
         return;
@@ -690,7 +695,7 @@ void HandleCommand(const std::wstring& name, const std::wstring& s, size_t& i,
         }
         const std::wstring body = s.substr(bodyStart, endStart - bodyStart);
         i = endAfter;
-        out += ConvertEnvironment(envRaw, body, multiline);
+        out += ConvertEnvironment(envRaw, body, multiline, depth);
         return;
     }
     if (name == L"end") {
@@ -727,11 +732,11 @@ void HandleCommand(const std::wstring& name, const std::wstring& s, size_t& i,
     }
     if (name == L"textcolor") {
         ReadGroup(s, i); // colour name
-        out += Convert(ReadGroup(s, i), false);
+        out += ConvertImpl(ReadGroup(s, i), false, depth + 1);
         return;
     }
     if (name == L"boxed") {
-        out += L"[" + Convert(ReadGroup(s, i), false) + L"]";
+        out += L"[" + ConvertImpl(ReadGroup(s, i), false, depth + 1) + L"]";
         return;
     }
     if (name == L"tag") {
@@ -740,7 +745,7 @@ void HandleCommand(const std::wstring& name, const std::wstring& s, size_t& i,
         return;
     }
     if (name == L"pmod" || name == L"pod") {
-        const std::wstring arg = Convert(ReadGroup(s, i), false);
+        const std::wstring arg = ConvertImpl(ReadGroup(s, i), false, depth + 1);
         out += name == L"pmod" ? L" (mod " + arg + L")" : L" (" + arg + L")";
         return;
     }
@@ -753,7 +758,7 @@ void HandleCommand(const std::wstring& name, const std::wstring& s, size_t& i,
         const std::wstring body = ReadGroup(s, i);
         std::vector<std::wstring> lines;
         for (const std::wstring& row : SplitRows(body)) {
-            const std::wstring line = Trim(Convert(row, false));
+            const std::wstring line = Trim(ConvertImpl(row, false, depth + 1));
             if (!line.empty()) lines.push_back(line);
         }
         out += JoinLines(lines, false);
@@ -812,7 +817,8 @@ void HandleCommand(const std::wstring& name, const std::wstring& s, size_t& i,
     out += name;
 }
 
-std::wstring Convert(const std::wstring& s, bool multiline) {
+std::wstring ConvertImpl(const std::wstring& s, bool multiline, int depth) {
+    if (depth > kMaxMathDepth) return s;
     std::wstring out;
     for (size_t i = 0; i < s.size();) {
         const wchar_t c = s[i];
@@ -824,7 +830,7 @@ std::wstring Convert(const std::wstring& s, bool multiline) {
                 while (j < s.size() && ::iswalpha(s[j])) ++j;
                 const std::wstring name = s.substr(i, j - i);
                 i = j;
-                HandleCommand(name, s, i, out, multiline);
+                HandleCommand(name, s, i, out, multiline, depth);
                 continue;
             }
             const wchar_t next = s[i++];
@@ -857,7 +863,7 @@ std::wstring Convert(const std::wstring& s, bool multiline) {
         if (c == L'^' || c == L'_') {
             ++i;
             const std::wstring g = ReadGroup(s, i);
-            out += Script(Convert(g, false), c == L'^');
+            out += Script(ConvertImpl(g, false, depth + 1), c == L'^');
             continue;
         }
         if (c == L'&') {
@@ -887,6 +893,10 @@ std::wstring Convert(const std::wstring& s, bool multiline) {
     return out;
 }
 
+std::wstring Convert(const std::wstring& s, bool multiline) {
+    return ConvertImpl(s, multiline, 0);
+}
+
 } // namespace
 
 std::wstring MathToDisplay(const std::wstring& latex, bool multiline) {
@@ -913,10 +923,27 @@ std::unordered_map<std::wstring, MathBitmap>& MathCache() {
     return cache;
 }
 
+// MicroTeX's parser recurses over nested groups; a stack overflow is a fatal
+// process exit that no catch(...) can intercept, so reject pathological nesting
+// before handing the formula to the typesetter and use the bounded text path.
+bool MathSourceTooDeep(const std::wstring& s) {
+    if (s.size() > 64u * 1024u) return true;
+    int depth = 0;
+    for (wchar_t c : s) {
+        if (c == L'{' || c == L'[' || c == L'(') {
+            if (++depth > 64) return true;
+        } else if (c == L'}' || c == L']' || c == L')') {
+            if (depth > 0) --depth;
+        }
+    }
+    return false;
+}
+
 // Returns the rendered formula at `logicalSize`, or nullptr when MicroTeX cannot
 // typeset it (missing resources, malformed source), in which case the caller
 // falls back to the Unicode-text renderer.
 const MathBitmap* GetMathBitmap(const std::wstring& latex, float logicalSize, uint32_t argb) {
+    if (MathSourceTooDeep(latex)) return nullptr;
     std::wstring key = latex;
     key += L"|";
     key += std::to_wstring(static_cast<int>(std::lround(logicalSize * 4.0f)));

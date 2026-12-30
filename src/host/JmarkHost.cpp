@@ -570,31 +570,48 @@ void JmarkHost::Paint() {
     if (!app_->target || !root_) return;
     RECT rc{};
     GetClientRect(hwnd_, &rc);
-    root_->ForceLayout(wui::Size{static_cast<float>(rc.right - rc.left) / scale_,
-                                 static_cast<float>(rc.bottom - rc.top) / scale_});
+    // A failing layout or paint must never unwind through WndProc: an uncaught
+    // C++ exception across DispatchMessageW terminates the process and leaves
+    // the window half-painted (blank) because EndDraw never runs.
+    try {
+        root_->ForceLayout(wui::Size{static_cast<float>(rc.right - rc.left) / scale_,
+                                     static_cast<float>(rc.bottom - rc.top) / scale_});
+    } catch (...) {
+        return;
+    }
     const Theme theme = options_.theme ? options_.theme() : kDefaultTheme;
     const wui::ThemePalette palette = MakeThemePalette(theme);
     const wui::Color bg = palette.colors[static_cast<int>(wui::Token::AppBackground)];
-    app_->target->BeginDraw();
-    app_->target->Clear(D2D1::ColorF(bg.r, bg.g, bg.b, 1.0f));
-    D2DPaintContext ctx(*app_, palette);
-    root_->PaintTree(ctx, palette);
+    bool inDraw = false;
+    try {
+        app_->target->BeginDraw();
+        inDraw = true;
+        app_->target->Clear(D2D1::ColorF(bg.r, bg.g, bg.b, 1.0f));
+        D2DPaintContext ctx(*app_, palette);
+        root_->PaintTree(ctx, palette);
 
-    // A normal popup keeps a rounded stroke; maximized fills the screen square.
-    const float frameRadius = IsZoomed(hwnd_) ? 0.0f : 9.0f;
-    const float frameW = static_cast<float>(rc.right - rc.left) / scale_;
-    const float frameH = static_cast<float>(rc.bottom - rc.top) / scale_;
-    ctx.StrokeRect(wui::Rect{0.5f, 0.5f, frameW - 1.0f, frameH - 1.0f},
-                   palette.colors[static_cast<int>(wui::Token::TextDisabled)], 1.0f,
-                   frameRadius);
-    // Painted last, outside the root's overlay slot: a tooltip is informational
-    // only and must not take pointer or keyboard focus from the document.
-    if (tooltip_ && tooltip_->Active()) tooltip_->Paint(ctx, palette);
-    const HRESULT hr = app_->target->EndDraw();
-    if (hr == D2DERR_RECREATE_TARGET) {
-        app_->target.Reset();
-        app_->brushes.clear();
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        // A normal popup keeps a rounded stroke; maximized fills the screen square.
+        const float frameRadius = IsZoomed(hwnd_) ? 0.0f : 9.0f;
+        const float frameW = static_cast<float>(rc.right - rc.left) / scale_;
+        const float frameH = static_cast<float>(rc.bottom - rc.top) / scale_;
+        ctx.StrokeRect(wui::Rect{0.5f, 0.5f, frameW - 1.0f, frameH - 1.0f},
+                       palette.colors[static_cast<int>(wui::Token::TextDisabled)], 1.0f,
+                       frameRadius);
+        // Painted last, outside the root's overlay slot: a tooltip is informational
+        // only and must not take pointer or keyboard focus from the document.
+        if (tooltip_ && tooltip_->Active()) tooltip_->Paint(ctx, palette);
+        const HRESULT hr = app_->target->EndDraw();
+        inDraw = false;
+        if (FAILED(hr)) {
+            // Device loss can surface as errors other than D2DERR_RECREATE_TARGET.
+            // Drop the target so the next paint recreates it instead of staying blank.
+            app_->target.Reset();
+            app_->brushes.clear();
+            if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+        }
+    } catch (...) {
+        if (inDraw && app_->target) app_->target->EndDraw();
+        OutputDebugStringW(L"JmarkHost::Paint swallowed an exception\n");
     }
 }
 
@@ -1079,6 +1096,10 @@ void JmarkHost::GetWindowFrame(int& x, int& y, int& w, int& h, bool& maximized) 
 LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     JmarkHost* self = instance_;
     if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
+    // No C++ exception may unwind through DispatchMessageW: that terminates the
+    // process. Every message handler (timer frame, input, commands) runs under
+    // this boundary; stack overflows are prevented at their recursive sites.
+    try {
     switch (msg) {
     case WM_CREATE:
         SetTimer(hwnd, 1, 16, nullptr);
@@ -1194,7 +1215,11 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd, &ps);
-        self->Paint();
+        try {
+            self->Paint();
+        } catch (...) {
+            OutputDebugStringW(L"JmarkHost::WM_PAINT swallowed an exception\n");
+        }
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -1240,6 +1265,15 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 root->IsCaptionPoint(pt.x / self->scale_, pt.y / self->scale_)) {
                 self->ToggleMaximize();
                 return 0;
+            }
+        }
+        // A quick second press on the bottom-left 源码/预览 chip arrives as
+        // WM_LBUTTONDBLCLK; forward it so all three metrics states stay clickable
+        // without waiting for the double-click timeout.
+        if (auto* w = self->Hit(pt.x, pt.y)) {
+            if (dynamic_cast<StatusBarWidget*>(w)) {
+                self->DispatchPointer(WM_LBUTTONDOWN, pt.x, pt.y);
+                self->DispatchPointer(WM_LBUTTONUP, pt.x, pt.y);
             }
         }
         return 0;
@@ -1391,6 +1425,10 @@ LRESULT CALLBACK JmarkHost::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
+    } catch (...) {
+        OutputDebugStringW(L"JmarkHost::WndProc swallowed an exception\n");
+        return 0;
+    }
 }
 
 } // namespace jrim

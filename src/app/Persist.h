@@ -3,6 +3,7 @@
 // %USERPROFILE%\.jmark in three small JSON files: settings / recent / draft.
 #pragma once
 
+#include <iosfwd>
 #include <string>
 #include <utility>
 #include <vector>
@@ -44,7 +45,8 @@ struct PersistSettings {
     // Directory panel root chosen via 文件 → 打开文件夹; empty = follow the active document.
     std::wstring sidebarRoot;
     bool menuExpanded = true;
-    bool statusMetricsVisible = true;
+    // 0 = collapsed, 1 = characters + frame timings, 2 = characters only.
+    int statusMetricsLevel = 2;
     // Last window frame, in physical pixels. winW/winH == 0 means "not saved".
     int winX = 0, winY = 0, winW = 0, winH = 0;
     bool maximized = false;
@@ -86,6 +88,15 @@ void PushRecent(std::vector<RecentEntry>& recent, const std::wstring& path,
 
 bool LoadDraft(DraftState& draft);
 void SaveDraft(const DraftState& draft);
+// Streaming draft writer: serialises the shared buffer chunks straight into
+// draft.json without materialising the whole document or a quoted JSON copy.
+void SaveDraftSnapshot(const std::wstring& path, const std::wstring& name,
+                       const BufferSnapshot& content, bool dirty, long long mtime);
+// Pure streaming JSON writer behind SaveDraftSnapshot, split out so tests can
+// verify the escaped output without touching the user's draft file.
+void WriteDraftJson(std::ostream& out, const std::wstring& path,
+                    const std::wstring& name, const BufferSnapshot& content,
+                    bool dirty, long long mtime, long long at);
 void ClearDraft();
 
 } // namespace jrim
