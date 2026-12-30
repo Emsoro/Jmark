@@ -4204,15 +4204,68 @@ TEST("fuzz: random live input keeps the caret and document in step") {
                          beforeText.substr(0, before) + utf8 + beforeText.substr(before));
                 CHECK_EQ(state->caret, before + utf8.size());
             } else if (pick == 6) {
+                // Enter continues a non-empty bullet item and turns an empty
+                // one into a blank paragraph (Typora-style list editing).
+                const size_t line = state->buffer.LineOf(before);
+                const size_t ls = state->buffer.LineStart(line);
+                const size_t le = state->buffer.LineEnd(line);
+                const std::string lineText = state->buffer.Line(line);
+                const size_t ind = lineText.find_first_not_of(' ');
+                const bool bullet = ind != std::string::npos &&
+                    lineText.compare(ind, 2, "- ") == 0 && before >= ls + ind + 2;
+                std::string expected;
+                size_t expectedCaret = before + 1;
+                if (bullet && lineText.find_first_not_of(" \t", ind + 2) == std::string::npos) {
+                    expected = beforeText.substr(0, ls) + beforeText.substr(le);
+                    expectedCaret = ls;
+                } else if (bullet) {
+                    expected = beforeText.substr(0, before) + "\n" +
+                               lineText.substr(0, ind) + "- " + beforeText.substr(before);
+                    expectedCaret = before + 1 + ind + 2;
+                } else {
+                    expected = beforeText.substr(0, before) + "\n" + beforeText.substr(before);
+                }
                 CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
-                CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
-                         beforeText.substr(0, before) + "\n" + beforeText.substr(before));
-                CHECK_EQ(state->caret, before + 1);
+                CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()), expected);
+                CHECK_EQ(state->caret, expectedCaret);
             } else if (pick == 7 && before > 0) {
-                const size_t prev = state->buffer.PrevCodePoint(before);
-                CHECK(preview.OnKeyDown(wui::KeyBack, 0));
-                CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
-                         beforeText.substr(0, prev) + beforeText.substr(before));
+                const size_t line = state->buffer.LineOf(before);
+                const size_t ls = state->buffer.LineStart(line);
+                const std::string lineText = state->buffer.Line(line);
+                const size_t ind = lineText.find_first_not_of(' ');
+                const bool atMarkerEnd = ind != std::string::npos &&
+                    lineText.compare(ind, 2, "- ") == 0 && before == ls + ind + 2;
+                const std::string prevLine = line > 0 ? state->buffer.Line(line - 1) : std::string();
+                const size_t prevInd = prevLine.find_first_not_of(' ');
+                const bool prevBullet = prevInd != std::string::npos &&
+                    prevLine.compare(prevInd, 2, "- ") == 0;
+                if (atMarkerEnd) {
+                    std::string replacement = lineText.substr(0, ind);
+                    if (lineText.find_first_not_of(" \t", ind + 2) == std::string::npos &&
+                        prevBullet && prevInd <= ind) {
+                        replacement.assign(prevInd + 2, ' ');
+                    }
+                    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+                    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+                             beforeText.substr(0, ls) + replacement + beforeText.substr(before));
+                    CHECK_EQ(state->caret, ls + replacement.size());
+                } else if (line > 0 && !lineText.empty() &&
+                           lineText.find_first_not_of(" \t") == std::string::npos &&
+                           (prevBullet || (state->doc.BlockForLine(line - 1) &&
+                                           state->doc.BlockForLine(line - 1)->listCol > 0))) {
+                    // Empty indented paragraph under a list item: one
+                    // Backspace removes the whole line and rejoins the item.
+                    const size_t le = state->buffer.LineEnd(line);
+                    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+                    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+                             beforeText.substr(0, ls - 1) + beforeText.substr(le));
+                    CHECK_EQ(state->caret, ls - 1);
+                } else {
+                    const size_t prev = state->buffer.PrevCodePoint(before);
+                    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+                    CHECK_EQ(state->buffer.Slice(0, state->buffer.Size()),
+                             beforeText.substr(0, prev) + beforeText.substr(before));
+                }
             } else {
                 // Navigation never rewrites the document; it only moves the caret.
                 static const int kKeys[] = {wui::KeyLeft, wui::KeyRight,
@@ -7186,6 +7239,243 @@ TEST("draft: streaming JSON writer matches QuoteJson escaping across chunks") {
     CHECK(root.BoolOr("dirty") == true);
     CHECK_NEAR(root.NumberOr("mtime"), 123456.0, 0.01);
     CHECK_NEAR(root.NumberOr("at"), 789.0, 0.01);
+}
+
+TEST("preview: unordered list Enter continues, Backspace nests and switches bullet") {
+    InstallServices();
+    auto state = MakeState("");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    const auto type = [&](const char* text) {
+        for (char c : std::string(text)) {
+            CHECK(preview.OnChar(static_cast<wchar_t>(static_cast<unsigned char>(c))));
+        }
+    };
+    const auto text = [&]() { return state->buffer.Slice(0, state->buffer.Size()); };
+
+    type("- ");
+    type("A");
+    CHECK_EQ(text(), std::string("- A"));
+
+    CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
+    CHECK_EQ(text(), std::string("- A\n- "));
+    CHECK_EQ(state->caret, state->buffer.LineEnd(1));
+
+    // Backspace drops the marker but leaves the caret one level below the item.
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(text(), std::string("- A\n  "));
+    CHECK_EQ(state->caret, state->buffer.LineEnd(1));
+
+    // Typing a bullet there creates a nested item with the next bullet symbol.
+    type("- ");
+    CHECK_EQ(text(), std::string("- A\n  - "));
+    type("B");
+    CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
+    CHECK_EQ(text(), std::string("- A\n  - B\n  - "));
+
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(text(), std::string("- A\n  - B\n    "));
+    type("- ");
+    CHECK_EQ(text(), std::string("- A\n  - B\n    - "));
+    type("C");
+
+    state->ParseBudget(100, 10.0);
+    wui::RecordingPaintContext rec;
+    preview.PaintTree(rec, MakeThemePalette(kDefaultTheme));
+    CHECK(Contains(rec.Text(), wui::WideToUtf8(L"•")));
+    CHECK(Contains(rec.Text(), wui::WideToUtf8(L"◦")));
+    CHECK(Contains(rec.Text(), wui::WideToUtf8(L"▪")));
+}
+
+TEST("preview: ordered list auto-increments and exits on empty Enter") {
+    InstallServices();
+    auto state = MakeState("1. 一");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    state->caret = state->buffer.LineEnd(0);
+    const auto type = [&](const char* text) {
+        for (char c : std::string(text)) {
+            CHECK(preview.OnChar(static_cast<wchar_t>(static_cast<unsigned char>(c))));
+        }
+    };
+    const auto text = [&]() { return state->buffer.Slice(0, state->buffer.Size()); };
+
+    CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
+    CHECK_EQ(text(), std::string("1. 一\n2. "));
+    preview.CommitComposition(L"二");
+    CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
+    CHECK_EQ(text(), std::string("1. 一\n2. 二\n3. "));
+
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(text(), std::string("1. 一\n2. 二\n   "));
+    type("1. ");
+    CHECK_EQ(text(), std::string("1. 一\n2. 二\n   1. "));
+    preview.CommitComposition(L"子");
+    CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
+    CHECK_EQ(text(), std::string("1. 一\n2. 二\n   1. 子\n   2. "));
+
+    // Enter on an empty item leaves an empty paragraph instead of a marker.
+    CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
+    CHECK_EQ(text(), std::string("1. 一\n2. 二\n   1. 子\n"));
+    CHECK_EQ(state->caret, state->buffer.LineStart(3));
+    CHECK_EQ(state->buffer.Line(3), std::string());
+}
+
+TEST("preview: Ctrl+[ and Tab move list levels and exit the list") {
+    InstallServices();
+    auto state = MakeState("- a\n  - b\n");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    state->caret = state->buffer.LineStart(1) + 4;
+    const auto text = [&]() { return state->buffer.Slice(0, state->buffer.Size()); };
+
+    CHECK(preview.OnKeyDown(0xDB, wui::ModCtrl)); // Ctrl+[
+    CHECK_EQ(text(), std::string("- a\n- b\n"));
+    CHECK_EQ(state->caret, state->buffer.LineStart(1) + 2);
+
+    CHECK(preview.OnKeyDown(0xDB, wui::ModCtrl)); // exit top-level list
+    CHECK_EQ(text(), std::string("- a\nb\n"));
+    CHECK_EQ(state->caret, state->buffer.LineStart(1));
+
+    state->Undo();
+    CHECK_EQ(text(), std::string("- a\n- b\n"));
+    state->Undo();
+    CHECK_EQ(text(), std::string("- a\n  - b\n"));
+
+    state->caret = state->buffer.LineStart(1) + 4;
+    CHECK(preview.OnKeyDown(wui::KeyTab, 0));
+    CHECK_EQ(text(), std::string("- a\n    - b\n"));
+    CHECK(preview.OnKeyDown(wui::KeyTab, wui::ModShift));
+    CHECK_EQ(text(), std::string("- a\n  - b\n"));
+
+    // Source-mode Ctrl+[ also exits a top-level list item.
+    state->mode = Mode::Source;
+    state->caret = state->buffer.LineStart(0) + 2;
+    state->ApplyFormat(FormatCommand::Outdent);
+    CHECK_EQ(text(), std::string("a\n  - b\n"));
+}
+
+TEST("preview: second Backspace on an empty indented list line rejoins the item") {
+    InstallServices();
+    auto state = MakeState("");
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    preview.ForceLayout(wui::Size{640.0f, 700.0f});
+    preview.SetFocused(true);
+    {
+        wui::RecordingPaintContext warm;
+        preview.PaintTree(warm, MakeThemePalette(kDefaultTheme));
+    }
+    const auto type = [&](const char* text) {
+        for (char c : std::string(text)) {
+            CHECK(preview.OnChar(static_cast<wchar_t>(static_cast<unsigned char>(c))));
+        }
+    };
+    const auto text = [&]() { return state->buffer.Slice(0, state->buffer.Size()); };
+    const auto paint = [&]() {
+        state->ParseBudget(100, 10.0);
+        wui::RecordingPaintContext frame;
+        preview.PaintTree(frame, MakeThemePalette(kDefaultTheme));
+    };
+
+    // Enter on an empty item exits the list at the leftmost of the current
+    // line, not on the next line.
+    type("- ");
+    CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
+    CHECK_EQ(text(), std::string());
+    CHECK_EQ(state->caret, 0u);
+    paint();
+    const float leftmostX = preview.ImeCaret().x;
+
+    type("- ");
+    type("12345");
+    CHECK(preview.OnKeyDown(wui::KeyReturn, 0));
+    CHECK_EQ(text(), std::string("- 12345\n- "));
+    paint();
+    const float textColumnX = preview.ImeCaret().x;
+    CHECK(textColumnX > leftmostX + 15.0f);
+
+    // First Backspace drops the marker and keeps the caret aligned with "1".
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(text(), std::string("- 12345\n  "));
+    CHECK_EQ(state->caret, state->buffer.LineEnd(1));
+    paint();
+    CHECK_NEAR(preview.ImeCaret().x, textColumnX, 1.0f);
+
+    // Second Backspace removes the empty indented line and returns to the
+    // end of the previous list item in one step.
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(text(), std::string("- 12345"));
+    CHECK_EQ(state->caret, state->buffer.LineEnd(0));
+    paint();
+    CHECK(preview.ImeCaret().x > textColumnX + 15.0f);
+
+    // With a following item the empty line is removed without joining texts.
+    state->SetText("- 12345\n  \n- next");
+    state->caret = state->buffer.LineEnd(1);
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(text(), std::string("- 12345\n- next"));
+    CHECK_EQ(state->caret, state->buffer.LineEnd(0));
+
+    // Even if the caret is partway through the indentation, one Backspace
+    // removes the whole empty line instead of eating spaces one by one.
+    state->SetText("- 12345\n  ");
+    state->caret = state->buffer.LineStart(1) + 1;
+    CHECK(preview.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(text(), std::string("- 12345"));
+    CHECK_EQ(state->caret, state->buffer.LineEnd(0));
+
+    // Ctrl+[ on the empty indented line outdents it to an empty paragraph.
+    state->SetText("- 12345\n  ");
+    state->caret = state->buffer.LineEnd(1);
+    CHECK(preview.OnKeyDown(0xDB, wui::ModCtrl));
+    CHECK_EQ(text(), std::string("- 12345\n"));
+    CHECK_EQ(state->caret, state->buffer.LineStart(1));
+
+    // Source pane follows the same rules.
+    state->SetText("- ");
+    state->caret = state->buffer.Size();
+    SourceEditorWidget editor(state);
+    editor.Arrange(wui::Rect{0.0f, 0.0f, 640.0f, 700.0f});
+    const auto typeInEditor = [&](const char* s) {
+        for (char c : std::string(s)) {
+            CHECK(editor.OnChar(static_cast<wchar_t>(static_cast<unsigned char>(c))));
+        }
+    };
+    typeInEditor("12345");
+    CHECK(editor.OnKeyDown(wui::KeyReturn, 0));
+    CHECK_EQ(text(), std::string("- 12345\n- "));
+    CHECK(editor.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(text(), std::string("- 12345\n  "));
+    CHECK(editor.OnKeyDown(wui::KeyBack, 0));
+    CHECK_EQ(text(), std::string("- 12345"));
+    CHECK_EQ(state->caret, state->buffer.LineEnd(0));
 }
 
 int main(int argc, char** argv) {

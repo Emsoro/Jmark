@@ -225,6 +225,16 @@ struct AppState {
     // Applies a Markdown format / insert command at the current caret/selection.
     void ApplyFormat(FormatCommand cmd);
 
+    // Typora-style list editing for the live preview: Enter continues an
+    // ordered/unordered/task item (incrementing its number), Backspace at the
+    // start of an item drops its marker while keeping the child indentation,
+    // Enter on an empty item exits the list, and indent/outdent move one list
+    // level (outdenting a top-level item removes its marker). All edits go
+    // through EditAt so undo, find offsets and incremental parsing follow.
+    bool HandleListEnter();
+    bool HandleListBackspace();
+    bool HandleListIndent(bool outdent, bool topLevelOnly = false);
+
     void MarkDirty();
 
     // Source editor pitch; the preview lays text out on its own rhythm.

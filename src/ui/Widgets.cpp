@@ -799,6 +799,29 @@ float ListContentIndent(const Block& block) {
     return 20.0f * static_cast<float>(std::min(block.listLevel, 6)) + 22.0f;
 }
 
+// An indentation-only line under a list item has no Block of its own (blank
+// lines are skipped by the parser), but it is the paragraph Typora leaves when
+// Backspace removes an empty item's marker. Keep its caret aligned with the
+// item's text column instead of jumping back to the left margin; a truly empty
+// line (Enter exiting the list) stays at column 0.
+float BlankListIndent(const AppState& state, size_t line) {
+    const std::string text = state.buffer.Line(line);
+    size_t spaces = 0;
+    while (spaces < text.size() && (text[spaces] == ' ' || text[spaces] == '\t')) ++spaces;
+    if (spaces == 0 || spaces != text.size()) return 0.0f;
+    for (size_t l = line; l-- > 0;) {
+        const Block* b = state.doc.BlockForLine(l);
+        if (!b) continue;
+        if (b->listCol <= 0) return 0.0f;
+        const int level = (b->kind == BlockKind::Bullet ||
+                           b->kind == BlockKind::Ordered ||
+                           b->kind == BlockKind::Task)
+            ? b->level : b->listLevel;
+        return 20.0f * static_cast<float>(std::min(level, 6)) + 22.0f;
+    }
+    return 0.0f;
+}
+
 // Width reserved at the top-right of a code box for the language pill and the
 // "复制" button; the first wrapped line avoids it so text never paints over them.
 float CodeTopButtonsWidth(const Block& block, float scale) {
@@ -2011,6 +2034,14 @@ bool SourceEditorWidget::OnPointerWheel(float deltaLines) {
 bool SourceEditorWidget::OnKeyDown(int vk, int modifiers) {
     const bool ctrl = (modifiers & wui::ModCtrl) != 0;
     const bool shift = (modifiers & wui::ModShift) != 0;
+    const bool plainCtrl = ctrl && (modifiers & (wui::ModShift | wui::ModAlt)) == 0;
+    const auto listEdit = [&](bool ok) {
+        if (!ok) return false;
+        state_->caretColumn = -1;
+        caretRowRevision_ = ~0ULL;
+        RevealCaret();
+        return true;
+    };
     const size_t caret = state_->caret;
     const wui::ThemePalette palette{};
     const float textLeft = Bounds().x + 8.0f;
@@ -2060,6 +2091,9 @@ bool SourceEditorWidget::OnKeyDown(int vk, int modifiers) {
             }
             return true;
         }
+        // Typora-style list level controls also apply to the source pane.
+        if (plainCtrl && vk == 0xDB) return listEdit(state_->HandleListIndent(true));
+        if (plainCtrl && vk == 0xDD) return listEdit(state_->HandleListIndent(false));
         return false; // file accelerators belong to the host
     }
 
@@ -2123,6 +2157,8 @@ bool SourceEditorWidget::OnKeyDown(int vk, int modifiers) {
         state_->caretColumn = preferred;
         return true;
     }
+    if (vk == wui::KeyBack && state_->selAnchor == static_cast<size_t>(-1) &&
+        listEdit(state_->HandleListBackspace())) return true;
     if (vk == wui::KeyBack || vk == wui::KeyDelete) {
         size_t a = caret, b = caret;
         if (state_->selAnchor != static_cast<size_t>(-1)) {
@@ -2140,7 +2176,10 @@ bool SourceEditorWidget::OnKeyDown(int vk, int modifiers) {
         }
         return true;
     }
+    if (vk == wui::KeyReturn && listEdit(state_->HandleListEnter())) return true;
     if (vk == wui::KeyReturn) { InsertText("\n"); return true; }
+    if (vk == wui::KeyTab && state_->selAnchor == static_cast<size_t>(-1) &&
+        listEdit(state_->HandleListIndent(shift))) return true;
     if (vk == wui::KeyTab) { InsertText("    "); return true; }
     return false;
 }
@@ -3611,6 +3650,21 @@ bool PreviewWidget::OnKeyDown(int vk, int modifiers) {
         Invalidate(wui::AffectsRender);
         return true;
     };
+    const bool plainCtrl = (modifiers & wui::ModCtrl) != 0 &&
+                           (modifiers & (wui::ModShift | wui::ModAlt)) == 0;
+    const auto listEdit = [&](bool ok) {
+        if (!ok) return false;
+        SyncCaretView();
+        Invalidate(wui::AffectsRender);
+        return true;
+    };
+    // Typora-style list level controls: Ctrl+[ / Ctrl+] and Tab / Shift+Tab.
+    // Non-list lines fall through to the global Outdent / Indent commands.
+    if (plainCtrl && vk == 0xDB) return listEdit(state_->HandleListIndent(true));
+    if (plainCtrl && vk == 0xDD) return listEdit(state_->HandleListIndent(false));
+    if (vk == wui::KeyTab && (modifiers & wui::ModCtrl) == 0) {
+        return listEdit(state_->HandleListIndent((modifiers & wui::ModShift) != 0));
+    }
     // Backspace / Delete first remove the whole selection when one is active
     // (whether it was dragged in the preview or selected with Ctrl+A), rather
     // than deleting a single code point at the caret and leaving the rest.
@@ -3620,6 +3674,8 @@ bool PreviewWidget::OnKeyDown(int vk, int modifiers) {
         const size_t b = std::max(state_->caret, state_->selAnchor);
         if (b > a) return commit(a, b - a, "");
     }
+    if (vk == wui::KeyBack && state_->selAnchor == static_cast<size_t>(-1) &&
+        listEdit(state_->HandleListBackspace())) return true;
     if (vk == wui::KeyBack && state_->caret > 0) {
         const size_t prev = state_->buffer.PrevCodePoint(state_->caret);
         return commit(prev, state_->caret - prev, "");
@@ -3628,6 +3684,7 @@ bool PreviewWidget::OnKeyDown(int vk, int modifiers) {
         const size_t next = state_->buffer.NextCodePoint(state_->caret);
         return commit(state_->caret, next - state_->caret, "");
     }
+    if (vk == wui::KeyReturn && listEdit(state_->HandleListEnter())) return true;
     if (vk == wui::KeyReturn) return commit(state_->caret, 0, "\n");
     if (vk == wui::KeyLeft && state_->caret > 0) {
         state_->caret = state_->buffer.PrevCodePoint(state_->caret);
@@ -4655,7 +4712,12 @@ float PreviewWidget::PaintBlock(wui::PaintCtx& ctx, const wui::ThemePalette& pal
                     ctx.DrawText(number, wui::Rect{xx - 8, y, 28, 22}, markerColor,
                                  size, wui::WeightSemiBold, wui::TextAlign::Right, kUi);
                 } else {
-                    ctx.DrawText(L"•", wui::Rect{xx, y, 22, 22}, markerColor,
+                    // Typora-style bullet symbols by nesting level: disc,
+                    // hollow circle, square, repeating at deeper levels.
+                    static const wchar_t kBullets[] = {L'•', L'◦', L'▪'};
+                    const int level = std::max(0, block.level) % 3;
+                    ctx.DrawText(std::wstring(1, kBullets[level]),
+                                 wui::Rect{xx, y, 22, 22}, markerColor,
                                  13.0f, wui::WeightBold, wui::TextAlign::Center, kUi);
                 }
                 xx += 22;
@@ -4726,6 +4788,13 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             } else if (block->kind == BlockKind::Quote) {
                 e.textLeft += S(kQuoteIndentStep) * static_cast<float>(std::min(block->level, 4)) +
                               S(kQuoteTextGap);
+            }
+        } else {
+            const float indent = BlankListIndent(*state_, row);
+            if (indent > 0.0f) {
+                e.textLeft += indent;
+                const std::string line = state_->buffer.Line(row);
+                e.contentStart += line.size(); // leading spaces belong to the gutter
             }
         }
         return e;

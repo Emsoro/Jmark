@@ -879,6 +879,210 @@ void AppState::ToggleMark() {
     else findMarks.push_back(match);
 }
 
+namespace {
+
+// Leading indentation plus a Markdown list marker, mirroring Parser.cpp's
+// list recogniser (2 visual columns per nesting level).
+struct ListPrefix {
+    bool list = false;
+    bool ordered = false;
+    bool task = false;
+    char bullet = '-';
+    char orderedDelim = '.';
+    int ordinal = 1;
+    size_t indentBytes = 0;
+    size_t indentCols = 0;
+    size_t prefixBytes = 0;  // indent + marker, in bytes
+    size_t contentCols = 0;  // visual column where the item's text starts
+    std::string indentText;
+};
+
+ListPrefix ParseListPrefix(std::string_view line) {
+    ListPrefix out;
+    size_t i = 0;
+    size_t cols = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) {
+        if (line[i] == '\t') cols = (cols / 4 + 1) * 4;
+        else ++cols;
+        ++i;
+    }
+    out.indentBytes = i;
+    out.indentCols = cols;
+    out.indentText = std::string(line.substr(0, i));
+    if (i >= line.size()) return out;
+
+    size_t p = i;
+    const char c = line[p];
+    if (c == '-' || c == '*' || c == '+') {
+        if (p + 1 >= line.size() || (line[p + 1] != ' ' && line[p + 1] != '\t')) return out;
+        out.bullet = c;
+        p += 2;
+        if (p + 3 < line.size() && line[p] == '[' &&
+            (line[p + 1] == ' ' || line[p + 1] == 'x' || line[p + 1] == 'X') &&
+            line[p + 2] == ']' && (line[p + 3] == ' ' || line[p + 3] == '\t')) {
+            out.task = true;
+            p += 4;
+        }
+    } else if (c >= '0' && c <= '9') {
+        size_t q = p;
+        unsigned long ordinal = 0;
+        while (q < line.size() && line[q] >= '0' && line[q] <= '9') {
+            ordinal = std::min<unsigned long>(
+                100000, ordinal * 10 + static_cast<unsigned long>(line[q] - '0'));
+            ++q;
+        }
+        if (q >= line.size() || (line[q] != '.' && line[q] != ')') ||
+            q + 1 >= line.size() || (line[q + 1] != ' ' && line[q + 1] != '\t')) {
+            return out;
+        }
+        out.ordered = true;
+        out.ordinal = static_cast<int>(ordinal);
+        out.orderedDelim = line[q];
+        p = q + 2;
+    } else {
+        return out;
+    }
+    out.list = true;
+    out.prefixBytes = p;
+    out.contentCols = cols + (p - i);
+    return out;
+}
+
+bool IsVerbatimOrTableLine(const Doc& doc, size_t line) {
+    const Block* b = doc.BlockForLine(line);
+    return b && (b->kind == BlockKind::Code || b->kind == BlockKind::Math ||
+                 b->kind == BlockKind::Table);
+}
+
+bool IsListContextLine(const Doc& doc, const TextBuffer& buffer, size_t line) {
+    const Block* b = doc.BlockForLine(line);
+    if (b && b->listCol > 0) return true;
+    return line > 0 && ParseListPrefix(buffer.Line(line - 1)).list;
+}
+
+} // namespace
+
+bool AppState::HandleListEnter() {
+    if (selAnchor != static_cast<size_t>(-1)) {
+        const size_t a = std::min(caret, selAnchor);
+        const size_t b = std::max(caret, selAnchor);
+        if (b > a) EditAt(a, b - a, "");
+    }
+    const size_t at = std::min(caret, buffer.Size());
+    const size_t line = buffer.LineOf(at);
+    const size_t ls = buffer.LineStart(line);
+    const size_t le = buffer.LineEnd(line);
+    if (IsVerbatimOrTableLine(doc, line)) return false;
+
+    const std::string text = buffer.Line(line);
+    const size_t rel = at - ls;
+    const ListPrefix info = ParseListPrefix(text);
+    if (!info.list || rel < info.prefixBytes) return false;
+
+    if (text.find_first_not_of(" \t\r\n", info.prefixBytes) == std::string::npos) {
+        // Typora: Enter on an empty item cancels the marker and leaves an
+        // empty paragraph, so a second Enter ends the list.
+        EditAt(ls, le - ls, "");
+        return true;
+    }
+
+    std::string prefix = info.indentText;
+    if (info.ordered) {
+        prefix += std::to_string(std::min(info.ordinal + 1, 100000));
+        prefix += info.orderedDelim;
+        prefix += ' ';
+    } else if (info.task) {
+        prefix += info.bullet;
+        prefix += " [ ] ";
+    } else {
+        prefix += info.bullet;
+        prefix += ' ';
+    }
+    const std::string tail = text.substr(rel);
+    EditAt(at, le - at, "\n" + prefix + tail);
+    caret = at + 1 + prefix.size();
+    return true;
+}
+
+bool AppState::HandleListBackspace() {
+    const size_t at = std::min(caret, buffer.Size());
+    const size_t line = buffer.LineOf(at);
+    const size_t ls = buffer.LineStart(line);
+    const size_t le = buffer.LineEnd(line);
+    if (IsVerbatimOrTableLine(doc, line)) return false;
+
+    const std::string text = buffer.Line(line);
+    const ListPrefix info = ParseListPrefix(text);
+    if (info.list && at == ls + info.prefixBytes) {
+        const bool emptyItem =
+            text.find_first_not_of(" \t\r\n", info.prefixBytes) == std::string::npos;
+        std::string indent;
+        if (emptyItem) {
+            // Stay one level below the preceding item (its content column), so
+            // typing a bullet next creates a nested item with the next symbol.
+            if (line > 0) {
+                const ListPrefix prev = ParseListPrefix(buffer.Line(line - 1));
+                if (prev.list && prev.indentCols <= info.indentCols) {
+                    indent.assign(std::min<size_t>(64, prev.contentCols), ' ');
+                }
+            }
+        } else {
+            indent = info.indentText;
+        }
+        EditAt(ls, info.prefixBytes, indent);
+        return true;
+    }
+
+    // Typora deletes an empty indentation-only paragraph inside a list in one
+    // step: remove the line and put the caret back at the previous line's end,
+    // instead of eating its spaces one by one. Applies from anywhere on that
+    // line, including after a previous Backspace already removed one space.
+    if (line > 0 && !text.empty() &&
+        text.find_first_not_of(" \t\r\n") == std::string::npos &&
+        IsListContextLine(doc, buffer, line)) {
+        EditAt(ls - 1, (le - ls) + 1, "");
+        return true;
+    }
+    return false;
+}
+
+bool AppState::HandleListIndent(bool outdent, bool topLevelOnly) {
+    const size_t at = std::min(caret, buffer.Size());
+    const size_t line = buffer.LineOf(at);
+    const size_t ls = buffer.LineStart(line);
+    if (IsVerbatimOrTableLine(doc, line)) return false;
+
+    const std::string text = buffer.Line(line);
+    const ListPrefix info = ParseListPrefix(text);
+    if (!info.list && !IsListContextLine(doc, buffer, line)) return false;
+    const size_t rel = at - ls;
+
+    if (outdent) {
+        if (info.list && info.indentCols < 2) {
+            EditAt(ls, info.prefixBytes, "");
+            caret = ls + (rel >= info.prefixBytes ? rel - info.prefixBytes : 0);
+            return true;
+        }
+        if (topLevelOnly) return false;
+        size_t remove = 0;
+        size_t cols = 0;
+        while (remove < text.size() && cols < 2 &&
+               (text[remove] == ' ' || text[remove] == '\t')) {
+            if (text[remove] == '\t') cols = (cols / 4 + 1) * 4;
+            else ++cols;
+            ++remove;
+        }
+        if (remove == 0) return false;
+        EditAt(ls, remove, "");
+        caret = ls + (rel >= remove ? rel - remove : 0);
+        return true;
+    }
+    if (topLevelOnly) return false;
+    EditAt(ls, 0, "  ");
+    caret = ls + 2 + rel;
+    return true;
+}
+
 void AppState::ApplyFormat(FormatCommand cmd) {
     const size_t a = selAnchor == static_cast<size_t>(-1)
         ? caret : std::min(caret, selAnchor);
@@ -923,7 +1127,6 @@ void AppState::ApplyFormat(FormatCommand cmd) {
     const auto toggleLinePrefix = [&](const std::string& prefix) {
         const size_t line = buffer.LineOf(std::min(caret, buffer.Size()));
         const size_t ls = buffer.LineStart(line);
-        const size_t le = buffer.LineEnd(line);
         const std::string text = buffer.Line(line);
         const size_t rel = caret > ls ? std::min(caret - ls, text.size()) : 0;
         if (text.compare(0, prefix.size(), prefix) == 0) {
@@ -1087,7 +1290,11 @@ void AppState::ApplyFormat(FormatCommand cmd) {
         case FormatCommand::InsertBulletList:   toggleLinePrefix("- "); break;
         case FormatCommand::InsertTaskList:     toggleLinePrefix("- [ ] "); break;
         case FormatCommand::Indent:   changeIndent(false); break;
-        case FormatCommand::Outdent:  changeIndent(true); break;
+        case FormatCommand::Outdent:
+            // Ctrl+[ on a top-level list item exits the list; indented lines
+            // keep the existing four-space outdent.
+            if (hasSel || !HandleListIndent(true, true)) changeIndent(true);
+            break;
     }
 }
 
