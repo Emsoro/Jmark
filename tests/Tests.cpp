@@ -7478,6 +7478,56 @@ TEST("preview: second Backspace on an empty indented list line rejoins the item"
     CHECK_EQ(state->caret, state->buffer.LineEnd(0));
 }
 
+TEST("preview: scrolling to the end of a large document paints the last blocks") {
+    InstallServices();
+    std::string md;
+    for (int i = 0; i < 40; ++i) {
+        const std::string n = std::to_string(i);
+        md += "## Section " + n + "\n";
+        md += "Paragraph " + n +
+              " with **bold**, *italic*, `code` and [link](https://example.com/" + n +
+              ") and 中文内容 padding to stress inline layout.\n";
+        md += "- item A\n- item B\n";
+        md += "```cpp\nint value = " + n + ";\n```\n";
+        md += "| col1 | col2 | col3 |\n| --- | --- | --- |\n| a | b | c |\n";
+        md += "> quoted line " + n + "\n";
+    }
+    auto state = MakeState(md);
+    while (!state->parser->Done()) state->ParseBudget(size_t{1} << 20, 100.0);
+    state->mode = Mode::Preview;
+    state->showWelcome = false;
+    PreviewWidget preview(state);
+    preview.Arrange(wui::Rect{0.0f, 0.0f, 900.0f, 700.0f});
+    preview.ForceLayout(wui::Size{900.0f, 700.0f});
+    preview.SetFocused(true);
+    // Scrollbar bottom uses the parser's estimated total before any of these
+    // rows have been measured by PaintBlock.
+    state->previewScroll = state->rows.Total() + 10.0f - 700.0f;
+    const float initialScroll = state->previewScroll;
+    std::string lastOps;
+    float prevScroll = -1.0f;
+    float prevTotal = -1.0f;
+    for (int pass = 0; pass < 8; ++pass) {
+        wui::RecordingPaintContext rec;
+        preview.PaintTree(rec, MakeThemePalette(kDefaultTheme));
+        lastOps = rec.Text();
+        const float scroll = state->previewScroll;
+        const float total = state->rows.Total();
+        if (pass > 0 && std::abs(scroll - prevScroll) < 0.5f &&
+            std::abs(total - prevTotal) < 0.5f) break;
+        prevScroll = scroll;
+        prevTotal = total;
+    }
+    // Measured heights replace the estimates; re-pinning the bottom must bring
+    // the last section, paragraph and quote into the viewport.
+    CHECK(state->previewScroll > initialScroll);
+    CHECK(std::abs(state->previewScroll -
+                   (state->rows.Total() + 10.0f - 700.0f)) < 2.0f);
+    CHECK(Contains(lastOps, "Section 39"));
+    CHECK(Contains(lastOps, "Paragraph 39 with"));
+    CHECK(Contains(lastOps, "quoted line 39"));
+}
+
 int main(int argc, char** argv) {
     InstallServices();
     return test::RunAll(argc > 1 ? argv[1] : nullptr);

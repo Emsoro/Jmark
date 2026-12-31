@@ -61,6 +61,22 @@ constexpr float kA4ContentW = 820.0f; // ~210 mm at 96 DPI; no paper chrome, jus
 constexpr float kToolH = 0.0f; // toolbar commands now live in the menus
 constexpr float kStatusH = 42.0f;
 constexpr float kPreviewTopPad = 10.0f;
+
+// Measures a block's painted height without emitting any draw commands. Used
+// to converge row heights for rows that are currently below the viewport.
+class NullPaintContext final : public wui::PaintCtx {
+public:
+    void FillRect(const wui::Rect&, const wui::Color&) override {}
+    void FillRoundRect(const wui::Rect&, float, const wui::Color&) override {}
+    void StrokeRect(const wui::Rect&, const wui::Color&, float, float) override {}
+    void FillEllipse(const wui::Rect&, const wui::Color&) override {}
+    void DrawLine(const wui::Point&, const wui::Point&, const wui::Color&, float) override {}
+    void DrawBitmap(const wui::Bitmap*, const wui::Rect&, const wui::Rect*) override {}
+    void DrawText(const std::wstring&, const wui::Rect&, const wui::Color&, float, int,
+                  wui::TextAlign, const std::wstring&, bool) override {}
+    void PushClip(const wui::Rect&) override {}
+    void PopClip() override {}
+};
 // Typography is scaled from a 16 DIP body base (kBodySize); other sizes track
 // it proportionally so the whole preview stays balanced when zoomed.
 constexpr float kMonoSize = 15.0f;
@@ -3202,6 +3218,7 @@ float PreviewWidget::ContentHeight() const {
 void PreviewWidget::ApplyScroll(float value) {
     const float max = std::max(0.0f, ContentHeight() - Bounds().h);
     state_->previewScroll = std::clamp(value, 0.0f, max);
+    bottomPasses_ = 0;
     if (state_->mode == Mode::Split && state_->scrollSync) {
         const float srcMax = std::max(0.0f,
             static_cast<float>(state_->buffer.LineCount()) * LineH() - Bounds().h);
@@ -4801,6 +4818,18 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     };
 
     const auto visible = RenderedWindow(state_->rows, state_->previewScroll, b.h, 2);
+    // PaintBlock reports the real height of a block, which can be much larger
+    // than the parser's fast estimate. When the scrollbar is pinned to the
+    // document end, correcting those estimates grows the total height; keep
+    // the bottom pinned across frames so the last blocks come into view.
+    const float totalBefore = state_->rows.Total();
+    const float maxBefore = std::max(0.0f, totalBefore + S(kPreviewTopPad) - b.h);
+    const bool wasAtBottom = maxBefore > 0.0f &&
+        state_->previewScroll >= maxBefore - 2.0f;
+    const auto topFor = [&](size_t row) {
+        return b.y + S(kPreviewTopPad) - state_->previewScroll +
+               state_->rows.Prefix(row);
+    };
     // Highlight / selection bands must sit UNDER the glyphs; painting them
     // after the text tinted the letters and made matches hard to read. When
     // any band can appear, run a lightweight layout pass first (no text draws),
@@ -4815,8 +4844,7 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             if (row < layoutThrough) continue;
             const float h = state_->rows.Get(row);
             if (h <= 0.0f) continue;
-            const float y = b.y + S(kPreviewTopPad) - state_->previewScroll +
-                            state_->rows.Prefix(row);
+            const float y = topFor(row);
             if (y > b.Bottom()) break;
             const Block* block = state_->doc.BlockForLine(row);
             if (!block) {
@@ -4862,12 +4890,16 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
     // their block (a stray marker with a heading-sized caret next to it).
     // Remember where the painted block ends.
     size_t paintedThrough = 0;
+    NullPaintContext nullCtx;
     for (size_t row = visible.first; row < visible.last; ++row) {
         if (row < paintedThrough) continue;
         const float h = state_->rows.Get(row);
         if (h <= 0.0f) continue;
-        float y = b.y + S(kPreviewTopPad) - state_->previewScroll + state_->rows.Prefix(row);
-        if (y > b.Bottom()) break;
+        float y = topFor(row);
+        // Rows below the fold are still measured with a null context: when a
+        // large document's estimates are too small, correcting them grows the
+        // total and lets the bottom-pinned scroll bring these rows into view.
+        const bool onScreen = y <= b.Bottom();
         const Block* block = state_->doc.BlockForLine(row);
         // Code / math / table blocks are painted once at their first source row,
         // with all continuation rows at height 0. If streaming parse or a row
@@ -4882,15 +4914,16 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
             for (size_t l = block->lineBegin + 1; l < hi; ++l) {
                 if (state_->rows.Get(l) != 0.0f) state_->rows.Update(l, 0.0f);
             }
-            y = b.y + S(kPreviewTopPad) - state_->previewScroll +
-                state_->rows.Prefix(block->lineBegin);
+            y = topFor(block->lineBegin);
         }
         if (!block) {
-            editRows_.push_back(editRowFor(row, nullptr, y, h));
-            const std::string line = state_->buffer.Line(row);
-            ctx.DrawText(Widen(line), wui::Rect{TextLeft(), y, TextWidth(), h},
-                         Token(wui::Token::TextPrimary), S(kBodySize), wui::WeightNormal,
-                         wui::TextAlign::Left, kUi);
+            if (onScreen) {
+                editRows_.push_back(editRowFor(row, nullptr, y, h));
+                const std::string line = state_->buffer.Line(row);
+                ctx.DrawText(Widen(line), wui::Rect{TextLeft(), y, TextWidth(), h},
+                             Token(wui::Token::TextPrimary), S(kBodySize), wui::WeightNormal,
+                             wui::TextAlign::Left, kUi);
+            }
             continue;
         }
         paintedThrough = std::max(paintedThrough, block->lineEnd);
@@ -4904,21 +4937,24 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
         // Leave a few pixels above the row so large glyph ascenders are not
         // shaved by the axis-aligned clip at the top of the viewport.
         const float clipY = std::max(y - 8.0f, b.y);
-        ctx.PushClip(wui::Rect{b.x, clipY, b.w - kScrollbarW,
-                               std::max(0.0f, b.Bottom() - clipY)});
-        const float measured = PaintBlock(ctx, palette, *block, y, b.w - kScrollbarW,
-                                          &refs, b.y, b.Bottom(), false);
-        ctx.PopClip();
+        if (onScreen) {
+            ctx.PushClip(wui::Rect{b.x, clipY, b.w - kScrollbarW,
+                                   std::max(0.0f, b.Bottom() - clipY)});
+        }
+        const float measured = PaintBlock(onScreen ? static_cast<wui::PaintCtx&>(ctx)
+                                                   : static_cast<wui::PaintCtx&>(nullCtx),
+                                          palette, *block, y, b.w - kScrollbarW,
+                                          &refs, b.y, b.Bottom(), !onScreen);
+        if (onScreen) ctx.PopClip();
         const float rowHeight = measured > 0.0f ? measured : h;
-        if (block->kind == BlockKind::Table) {
+        if (onScreen && block->kind == BlockKind::Table) {
             AddTableEditRows(*block, y, rowHeight);
-        } else if (block->kind == BlockKind::Code || block->kind == BlockKind::Math) {
+        } else if (onScreen && (block->kind == BlockKind::Code ||
+                                block->kind == BlockKind::Math)) {
             // Code (incl. Mermaid) and formulas paint many source lines as one
             // block; map each line separately so it can be clicked and edited.
             AddVerbatimEditRows(*block, y, rowHeight);
-        } else if (block->kind == BlockKind::DetailsSummary) {
-            // The header toggles its group on click; it has no caret row.
-        } else {
+        } else if (onScreen && block->kind != BlockKind::DetailsSummary) {
             EditRow e = editRowFor(row, block, y, rowHeight);
             // Record the painted word boxes, so hit-testing and the selection
             // highlight work per visual row. The width has to be the one PaintBlock
@@ -4951,6 +4987,16 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
                 if (state_->rows.Get(l) != 0.0f) state_->rows.Update(l, 0.0f);
             }
         }
+    }
+    // If we were pinned to the document end, keep the bottom pinned as measured
+    // heights replace the parser's estimates. One extra pass lays out the rows
+    // that just came into view; the loop converges once their heights are final.
+    if (wasAtBottom && bottomPasses_ < 8 &&
+        state_->rows.Total() > totalBefore + 0.5f) {
+        state_->previewScroll =
+            std::max(0.0f, state_->rows.Total() + S(kPreviewTopPad) - b.h);
+        ++bottomPasses_;
+        Invalidate(wui::AffectsRender);
     }
 
     // Collected footnote list: below the last document row, ordered by the
@@ -5014,20 +5060,6 @@ void PreviewWidget::OnPaint(wui::PaintCtx& ctx, const wui::ThemePalette& palette
 // PDF 导出/打印：块高测量（空上下文）与按区间绘制
 // ===========================================================================
 namespace {
-
-class NullPaintContext final : public wui::PaintCtx {
-public:
-    void FillRect(const wui::Rect&, const wui::Color&) override {}
-    void FillRoundRect(const wui::Rect&, float, const wui::Color&) override {}
-    void StrokeRect(const wui::Rect&, const wui::Color&, float, float) override {}
-    void FillEllipse(const wui::Rect&, const wui::Color&) override {}
-    void DrawLine(const wui::Point&, const wui::Point&, const wui::Color&, float) override {}
-    void DrawBitmap(const wui::Bitmap*, const wui::Rect&, const wui::Rect*) override {}
-    void DrawText(const std::wstring&, const wui::Rect&, const wui::Color&, float, int,
-                  wui::TextAlign, const std::wstring&, bool) override {}
-    void PushClip(const wui::Rect&) override {}
-    void PopClip() override {}
-};
 
 struct PrintingGuard {
     bool& flag;

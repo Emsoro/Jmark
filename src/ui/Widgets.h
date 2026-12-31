@@ -488,6 +488,7 @@ private:
     std::list<CodeLayoutEntry> codeCache_;
     size_t revealLine_ = static_cast<size_t>(-1);
     int revealPasses_ = 0;
+    int bottomPasses_ = 0;
     std::wstring composition_;
     float caretX_ = 0.0f;
     float caretY_ = 0.0f;
