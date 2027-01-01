@@ -19,6 +19,7 @@
 
 #include "Core.h"
 #include "Demo.h"
+#include "DocxExport.h"
 #include "FileAssoc.h"
 #include "FolderOps.h"
 #include "Persist.h"
@@ -35,7 +36,7 @@ namespace {
 
 // The version lives in CMakeLists.txt (project VERSION) and reaches the exe's
 // VERSIONINFO from there; keep this in step with it so 关于 and 文件属性 agree.
-constexpr wchar_t kAppVersion[] = L"2.4.14.0";
+constexpr wchar_t kAppVersion[] = L"2.4.15.0";
 
 // Streaming parse budget: the millisecond limit is what bounds a frame; the
 // line cap is only a safety net so a fast machine is not held to 2000 lines
@@ -403,6 +404,42 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                         error.empty() ? L"导出 PDF 失败，请检查输出路径和 Microsoft Print to PDF 是否可用。"
                                       : error;
                     MessageBoxW(hwnd, msg.c_str(), L"导出 PDF 失败", MB_OK | MB_ICONWARNING);
+                }
+                break;
+            }
+            case Command::ExportDocx: {
+                wui::FileDialogRequest req;
+                req.title = L"导出为 Word 文档";
+                req.defaultExtension = L"docx";
+                std::wstring baseName = state->fileName.empty() ? L"未命名" : state->fileName;
+                const size_t dot = baseName.find_last_of(L'.');
+                if (dot != std::wstring::npos && dot > 0) baseName.resize(dot);
+                req.suggestedName = baseName + L".docx";
+                req.filters = {{L"Word 文档 (*.docx)", L"*.docx"}};
+                if (!state->filePath.empty()) {
+                    req.initialPath =
+                        std::filesystem::path(state->filePath).parent_path().wstring();
+                }
+                const auto picked = ShowNativeSaveDialog(req, host->Window());
+                if (!picked.accepted || picked.paths.empty()) break;
+
+                HCURSOR prevCursor = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+                std::wstring error;
+                const bool exported =
+                    ExportDocxFile(state, picked.paths.front(), {}, &error);
+                SetCursor(prevCursor);
+
+                HWND hwnd = host->Window();
+                if (exported) {
+                    MessageBoxW(hwnd,
+                                (L"已导出可编辑的 Word 文档（公式可直接编辑、Mermaid 为矢量 SVG）：\n" +
+                                 picked.paths.front()).c_str(),
+                                L"导出 Word", MB_OK | MB_ICONINFORMATION);
+                } else {
+                    const std::wstring msg =
+                        error.empty() ? L"导出 Word 失败，请检查输出路径。"
+                                      : error;
+                    MessageBoxW(hwnd, msg.c_str(), L"导出 Word 失败", MB_OK | MB_ICONWARNING);
                 }
                 break;
             }
@@ -796,6 +833,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                          menuItem(L"另存为…", L"Ctrl+Shift+S", Command::SaveAs),
                          separator(),
                          menuItem(L"导出为 PDF…", L"Ctrl+P", Command::ExportPdf),
+                         menuItem(L"导出为 Word…", nullptr, Command::ExportDocx),
                          separator(),
                          menuItem(L"退出", nullptr, Command::Exit)};
                 break;

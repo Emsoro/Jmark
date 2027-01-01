@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Jmark VERSION 2.4.14.0 LANGUAGES C CXX)
+project(Jmark VERSION 2.4.15.0 LANGUAGES C CXX)
 
 # The project version also feeds the executable's VERSIONINFO, so the file
 # properties of Jmark.exe report the same number as the docs.
@@ -190,6 +190,7 @@ add_executable(Jmark WIN32
     src/app/Shortcuts.cpp
     src/app/UpdateCheck.cpp
     src/export/CommandListPaintContext.cpp
+    src/export/DocxExport.cpp
     src/export/PdfExport.cpp
     src/host/JmarkHost.cpp
     src/md/Buffer.cpp
@@ -241,6 +242,7 @@ add_executable(JmarkTests
     src/app/Persist.cpp
     src/app/Shortcuts.cpp
     src/app/UpdateCheck.cpp
+    src/export/DocxExport.cpp
     src/md/Buffer.cpp
     src/md/Parser.cpp
     src/md/Highlight.cpp

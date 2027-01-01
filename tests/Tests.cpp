@@ -27,9 +27,12 @@
 #include <string>
 #include <vector>
 
+#include <tinyxml2.h>
+
 #include "AppState.h"
 #include "Buffer.h"
 #include "Demo.h"
+#include "DocxExport.h"
 #include "Highlight.h"
 #include "Layout.h"
 #include "MathRender.h"
@@ -7526,6 +7529,168 @@ TEST("preview: scrolling to the end of a large document paints the last blocks")
     CHECK(Contains(lastOps, "Section 39"));
     CHECK(Contains(lastOps, "Paragraph 39 with"));
     CHECK(Contains(lastOps, "quoted line 39"));
+}
+
+// ---------------------------------------------------------------------------
+// DOCX 导出（无头）：直接检查生成的 OPC 包与 WordprocessingML。
+// ---------------------------------------------------------------------------
+
+// 从 store（不压缩）ZIP 字节里取出一个部件。
+std::string ExtractZipEntry(const std::string& zip, const std::string& name) {
+    const size_t n = zip.size();
+    if (n < 22) return {};
+    // 从尾部找 EOCD 签名
+    size_t eocd = std::string::npos;
+    for (size_t i = n - 22;; --i) {
+        if (zip[i] == 'P' && zip[i + 1] == 'K' && zip[i + 2] == 5 && zip[i + 3] == 6) {
+            eocd = i;
+            break;
+        }
+        if (i == 0 || n - i > 66000) break;
+    }
+    if (eocd == std::string::npos) return {};
+    const auto u16 = [&](size_t at) {
+        return static_cast<uint16_t>(static_cast<unsigned char>(zip[at]) |
+                                     (static_cast<unsigned char>(zip[at + 1]) << 8));
+    };
+    const auto u32 = [&](size_t at) {
+        uint32_t v = 0;
+        for (int k = 3; k >= 0; --k) {
+            v = (v << 8) | static_cast<unsigned char>(zip[at + k]);
+        }
+        return v;
+    };
+    const uint16_t entryCount = u16(eocd + 10);
+    const uint32_t directoryOffset = u32(eocd + 16);
+    size_t p = directoryOffset;
+    for (uint16_t e = 0; e < entryCount;
+         ++e, p += 46 + u16(p + 28) + u16(p + 30) + u16(p + 32)) {
+        if (p + 46 > n || zip[p] != 'P' || zip[p + 1] != 'K') return {};
+        const uint16_t nameLen = u16(p + 28);
+        const std::string entryName = zip.substr(p + 46, nameLen);
+        if (entryName != name) continue;
+        const uint32_t localOffset = u32(p + 42);
+        if (localOffset + 30 > n) return {};
+        const uint16_t extraLen = u16(localOffset + 28);
+        const uint32_t size = u32(p + 24);
+        const size_t dataAt = localOffset + 30 + nameLen + extraLen;
+        if (dataAt + size > n) return {};
+        return zip.substr(dataAt, size);
+    }
+    return {};
+}
+
+std::string ExportDocxToString(const std::string& markdown) {
+    const auto state = MakeState(markdown);
+    const fs::path target = fs::temp_directory_path() /
+                            ("jmark_docx_test_" +
+                             std::to_string(GetCurrentProcessId()) + ".docx");
+    std::wstring error;
+    const bool ok = ExportDocxFile(state, target.wstring(), {}, &error);
+    if (!ok) {
+        CHECK_EQ(error, std::wstring(L""));
+        return {};
+    }
+    std::string bytes;
+    {
+        std::ifstream in(target, std::ios::binary);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        bytes = ss.str();
+    }
+    std::error_code ec;
+    fs::remove(target, ec);
+    return bytes;
+}
+
+TEST("docx: headings, inline styles and lists map to WordprocessingML") {
+    const std::string zip = ExportDocxToString(
+        "# Title\n\nBody with **bold**, *italic*, ~~strike~~, `code`, ==mark== and "
+        "[a link](https://example.com).\n\n- bullet one\n- bullet two\n\n"
+        "3. ordered three\n4. ordered four\n\n> quoted text\n\n---\n\n"
+        "- [ ] open task\n- [x] done task\n");
+    CHECK(!zip.empty());
+    CHECK(Contains(zip, "word/document.xml"));
+    const std::string document = ExtractZipEntry(zip, "word/document.xml");
+    // XML 良构
+    {
+        tinyxml2::XMLDocument doc;
+        CHECK_EQ(doc.Parse(document.data(), document.size()), tinyxml2::XML_SUCCESS);
+    }
+    CHECK(Contains(document, "<w:pStyle w:val=\"Heading1\"/>"));
+    CHECK(Contains(document, "<w:b/>"));
+    CHECK(Contains(document, "<w:i/>"));
+    CHECK(Contains(document, "<w:strike/>"));
+    CHECK(Contains(document, "w:fill="));           // 代码/高亮底纹
+    CHECK(Contains(document, "<w:hyperlink r:id=\"rId"));
+    CHECK(Contains(document, "w:numPr"));           // 列表
+    CHECK(Contains(document, "w:pBdr"));            // 引用左线 / 水平线
+    const std::string numbering = ExtractZipEntry(zip, "word/numbering.xml");
+    CHECK(Contains(numbering, "<w:startOverride w:val=\"3\"/>"));
+    const std::string styles = ExtractZipEntry(zip, "word/styles.xml");
+    CHECK(Contains(styles, "w:styleId=\"Heading1\""));
+    // XML 转义（<simple> 会被行内解析器识别为 HTML 标签，这里用裸字符验证）
+    const std::string escaped = ExportDocxToString("Plain & simple < raw > text\n");
+    CHECK(Contains(ExtractZipEntry(escaped, "word/document.xml"), "&amp;"));
+    CHECK(Contains(ExtractZipEntry(escaped, "word/document.xml"), "&lt;"));
+}
+
+TEST("docx: tables produce grid columns and header shading") {
+    const std::string zip = ExportDocxToString(
+        "| name | value | note |\n| --- | :---: | ---: |\n| alpha | 1 | x |\n"
+        "| beta | 22 | y |\n");
+    const std::string document = ExtractZipEntry(zip, "word/document.xml");
+    CHECK(Contains(document, "<w:tbl>"));
+    CHECK(Contains(document, "<w:tblHeader/>"));
+    CHECK(Contains(document, "w:jc w:val=\"right\""));
+    CHECK(Contains(document, "w:jc w:val=\"center\""));
+    tinyxml2::XMLDocument doc;
+    CHECK_EQ(doc.Parse(document.data(), document.size()), tinyxml2::XML_SUCCESS);
+}
+
+TEST("docx: math converts to editable OMML") {
+    const std::string zip = ExportDocxToString(
+        "Inline $a^2 + b^2$ and block:\n\n$$\n\\frac{x}{y} + \\sqrt{z}\n$$\n");
+    const std::string document = ExtractZipEntry(zip, "word/document.xml");
+    CHECK(Contains(document, "<m:oMath>"));
+    CHECK(Contains(document, "<m:oMathPara>")); // 块级公式
+    CHECK(Contains(document, "<m:f><m:num>"));  // 分式
+    CHECK(Contains(document, "<m:rad>"));       // 根式
+    CHECK(Contains(document, "<m:sSup>"));      // 上标
+    // LaTeX 未知命令降级为等宽文本，不产生残缺 XML
+    const std::string bad = ExportDocxToString("$$\\nosuchcommand{x}$$\n");
+    tinyxml2::XMLDocument doc;
+    CHECK_EQ(doc.Parse(ExtractZipEntry(bad, "word/document.xml").data(),
+                       ExtractZipEntry(bad, "word/document.xml").size()),
+             tinyxml2::XML_SUCCESS);
+}
+
+TEST("docx: footnotes use native Word footnotes") {
+    const std::string zip = ExportDocxToString(
+        "Text has a note[^1] and another[^b].\n\n[^1]: first note\n\n"
+        "[^b]: second note\n");
+    const std::string document = ExtractZipEntry(zip, "word/document.xml");
+    CHECK(Contains(document, "<w:footnoteReference w:id=\"1\"/>"));
+    CHECK(Contains(document, "<w:footnoteReference w:id=\"2\"/>"));
+    const std::string footnotes = ExtractZipEntry(zip, "word/footnotes.xml");
+    CHECK(Contains(footnotes, "<w:footnote w:id=\"1\">"));
+    CHECK(Contains(footnotes, "first note"));
+    CHECK(Contains(footnotes, "second note"));
+}
+
+TEST("docx: mermaid exports as an SVG part wired through svgBlip") {
+    const std::string zip = ExportDocxToString(
+        "```mermaid\nflowchart LR\nA[Start] --> B{Choice}\nB -->|yes| C[End]\n```\n");
+    const std::string document = ExtractZipEntry(zip, "word/document.xml");
+    CHECK(Contains(document, "asvg:svgBlip"));
+    CHECK(Contains(document, "<wp:extent"));
+    const std::string svg = ExtractZipEntry(zip, "word/media/image1.svg");
+    CHECK(Contains(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\""));
+    CHECK(Contains(svg, "<text")); // 节点文字在 SVG 里
+    CHECK(Contains(svg, "Start"));
+    // 占位 PNG 部件存在（OOXML 结构必需件，非视觉回退）
+    const std::string png = ExtractZipEntry(zip, "word/media/image2.png");
+    CHECK(png.size() > 8 && static_cast<unsigned char>(png[0]) == 0x89);
 }
 
 int main(int argc, char** argv) {
